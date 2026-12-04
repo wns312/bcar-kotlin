@@ -2,20 +2,20 @@ package jyk.bcar.automation.job.act.target
 
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.options.WaitUntilState
+import jyk.bcar.asset.CarImageProvider
 import jyk.bcar.automation.job.act.JobAct
+import jyk.bcar.domain.Car
 import jyk.bcar.domain.CategoryTree
 import jyk.bcar.domain.UploadSource
 import jyk.bcar.port.UploadQuotaExhausted
-import kotlinx.coroutines.reactive.awaitFirstOrNull
 import org.slf4j.LoggerFactory
-import org.springframework.web.reactive.function.client.WebClient
 import java.nio.file.Path
 import java.util.Base64
 
 /** 등록 폼 한 장을 채운다. submit=false면 결제 직전에 멈춘다 */
 class UploadCar(
     private val page: Page,
-    private val webClient: WebClient,
+    private val images: CarImageProvider,
 ) : JobAct<UploadCarRequest, Unit> {
     companion object {
         private const val FORM = "#post-form"
@@ -135,7 +135,7 @@ class UploadCar(
         fill("sale_price", input.price.toString())
         fill("description", input.comment)
 
-        attachImages(detail.images)
+        attachImages(car)
         usePoints()
 
         if (!input.submit) {
@@ -189,22 +189,15 @@ class UploadCar(
     }
 
     /** 소스 이미지는 다른 도메인이라 페이지 안에서 fetch하면 CORS에 막힌다. 앱이 받아서 base64로 넘긴다 */
-    private suspend fun attachImages(images: List<String>) {
-        val encoded = images.take(MAX_IMAGES).mapNotNull { url ->
-            val bytes = webClient
-                .get()
-                .uri(url)
-                .retrieve()
-                .bodyToMono(ByteArray::class.java)
-                .awaitFirstOrNull()
-                ?: return@mapNotNull null
+    private suspend fun attachImages(car: Car) {
+        val encoded = images.load(car, MAX_IMAGES).map { image ->
             mapOf(
-                "base64" to Base64.getEncoder().encodeToString(bytes),
-                "ext" to url.substringAfterLast('.', "jpg").take(4),
+                "base64" to Base64.getEncoder().encodeToString(image.bytes),
+                "ext" to image.extension,
             )
         }
         if (encoded.isEmpty()) {
-            logger.warn("이미지를 하나도 받지 못했다 (${images.size}건 시도)")
+            logger.warn("이미지를 하나도 받지 못했다 (${car.detail?.images.orEmpty().size}건 시도)")
             return
         }
 

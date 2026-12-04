@@ -114,3 +114,9 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 
 - 개발 Batch에서 실제 차량 한 대의 사진 19장을 보관했다. R2 원본 합계는 2,244,532바이트로, 장당 평균 약 118KB다. 아래 추정은 이 차량 한 대에서 얻은 평균을 사용한다.
 - `bcar-image-storage`는 R2 Standard 등급이다. 총 저장량을 한 달 유지하고 계정의 무료 10GB-month를 사용할 수 있다고 가정한다. 월 저장료는 과금 단위로 올림한 GB-month에서 무료분을 차감한 뒤 $0.015를 곱한다. 조건부 PUT에서 이미 저장된 파일을 발견해 HTTP 412를 받아도 쓰기 요청 수에 포함된다. [Cloudflare R2 요금표](https://developers.cloudflare.com/r2/pricing/)
+
+### 등록용 사진 공급자 비교
+
+- 등록 폼은 `CarImageProvider`를 통해 사진을 받는다. 기본 공급자는 기존 URL의 앞 16장을 원래 순서로 받는다. `upload.image-shadow.enabled=true`인 환경에서는 이 바이트의 SHA-256과 매물 번호·차량번호·원천 URL·원래 사진 순서를 사용해 보관된 버전을 찾는다. 같은 URL이 A→B→A로 바뀌어도 현재 원천의 A와 일치하는 버전을 비교한다.
+- 비교 모드는 이미 다운받은 사진으로 키를 만들어 DynamoDB를 한 번에 읽고, 해당 R2 원본의 길이·형식·해시를 확인한다. 비교 로그에 일치 수, 참조 미등록 수, R2 원본 누락 수를 남긴다. 등록 폼에는 원천에서 읽은 사진을 전달한다.
+- 비교 모드는 기본 비활성이다. 검증용 환경에 `upload.image-shadow.reference-table`과 `upload.image-shadow.r2`의 버킷·엔드포인트·키를 설정한다. 해당 참조 테이블의 `dynamodb:BatchGetItem`과 버킷의 Object Read 권한을 사용한다. 운영에서 R2 바이트를 등록에 사용하기 전에는 기존 채널 재사용 권한과 비교 결과를 확인한다.
