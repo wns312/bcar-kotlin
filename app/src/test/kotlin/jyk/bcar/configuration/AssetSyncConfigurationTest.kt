@@ -1,12 +1,42 @@
 package jyk.bcar.configuration
 
+import jyk.bcar.automation.job.AutomationJob
+import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
+import org.springframework.boot.ApplicationArguments
+import org.springframework.boot.DefaultApplicationArguments
 import org.springframework.boot.context.properties.bind.Binder
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource
+import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import java.net.URI
 import kotlin.test.assertEquals
 
 class AssetSyncConfigurationTest {
+    @Test
+    fun registersTheProductionJobOnlyForTheDedicatedBatchProfile() {
+        val runner = ApplicationContextRunner()
+            .withUserConfiguration(AssetSyncConfiguration::class.java)
+            .withBean(ApplicationArguments::class.java, { DefaultApplicationArguments("--car-number=12가1234") })
+            .withBean(DynamoDbProperties::class.java, { DynamoDbProperties("bcar-prod-cars") })
+            .withPropertyValues(
+                "job=asset-sync",
+                "bcar.asset.reference-table=bcar-prod-asset-references",
+                "bcar.asset.r2.endpoint=https://account.r2.cloudflarestorage.com",
+                "bcar.asset.r2.bucket=bcar-image-storage",
+                "bcar.asset.r2.access-key-id=test-id",
+                "bcar.asset.r2.secret-access-key=test-key",
+            )
+
+        runner.withInitializer { it.environment.setActiveProfiles("prod") }.run {
+            assertThat(it).doesNotHaveBean(AutomationJob::class.java)
+        }
+        val assetBatch = runner.withInitializer { it.environment.setActiveProfiles("prod", "asset-sync-prod") }
+        assetBatch.run { assertThat(it).hasSingleBean(AutomationJob::class.java) }
+        assetBatch.withPropertyValues("job=collect-draft").run {
+            assertThat(it).doesNotHaveBean(AutomationJob::class.java)
+        }
+    }
+
     @Test
     fun bindsExplicitApprovalsAndTheCommonBucket() {
         val url = "https://example.com/photos/1.png"
