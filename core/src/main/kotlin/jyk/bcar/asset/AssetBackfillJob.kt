@@ -1,0 +1,70 @@
+package jyk.bcar.asset
+
+import jyk.bcar.automation.job.result.JobResult
+import kotlinx.coroutines.CancellationException
+
+data class AssetBackfillRow(
+    val carNumber: String,
+    val vehicle: AssetVehicle?,
+)
+
+data class AssetBackfillPage(
+    val rows: List<AssetBackfillRow>,
+    val hasMore: Boolean,
+)
+
+/** Advances the checkpoint only after processing a vehicle's entire set of photos. */
+class AssetBackfillJob(
+    private val fetcher: AssetImageFetcher,
+    private val archive: ArchiveAsset,
+    private val requestsFor: (AssetVehicle) -> List<AssetImageRequest>,
+) {
+    suspend fun execute(
+        page: AssetBackfillPage,
+        advance: suspend (carNumber: String?, complete: Boolean) -> Unit,
+    ): JobResult {
+        val counts = AssetBackfillCounts()
+        for (row in page.rows) {
+            val vehicle = row.vehicle
+            if (vehicle != null) {
+                val requests = requestsFor(vehicle)
+                counts.excluded += vehicle.imageUrls.count(String::isNotBlank) - requests.size
+                for (request in requests) {
+                    try {
+                        val image = fetcher.fetch(request.source, request.baseUri)
+                        archive.execute(request.source, image.bytes, image.contentType, image.fetchedUrl)
+                        counts.archived++
+                        counts.archivedBytes += image.bytes.size
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: AssetSourceHttpException) {
+                        if (ex.status != 404 && ex.status != 410) {
+                            return counts.result("paused on source HTTP ${ex.status}", success = false)
+                        }
+                        counts.missing++
+                    } catch (ex: Exception) {
+                        return counts.result("paused on ${ex.javaClass.simpleName}", success = false)
+                    }
+                }
+            }
+            advance(row.carNumber, false)
+            counts.vehicles++
+        }
+        if (!page.hasMore) advance(null, true)
+        return counts.result(if (page.hasMore) "run again with the same ID to continue" else "scan complete")
+    }
+}
+
+private class AssetBackfillCounts {
+    var vehicles = 0
+    var archived = 0
+    var archivedBytes = 0L
+    var excluded = 0
+    var missing = 0
+
+    fun result(state: String, success: Boolean = true): JobResult = object : JobResult {
+        override val success = success
+        override val message = "backfill: scanned $vehicles rows, archived $archived images ($archivedBytes bytes), " +
+            "$missing missing at source, $excluded URLs outside the allowlist, $state"
+    }
+}

@@ -12,6 +12,8 @@ import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
+import software.amazon.awssdk.services.dynamodb.model.ScanRequest
+import software.amazon.awssdk.services.dynamodb.model.ScanResponse
 import java.net.URI
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -48,6 +50,32 @@ class DynamoDbAssetVehicleReaderTest {
 
         assertFailsWith<IllegalStateException> { reader.findByListingId("123") }
         assertEquals("plate-a", reader.findByCarNumber("plate-a")?.carNumber)
+    }
+
+    @Test
+    fun backfillKeepsCursorsForSkippedRowsAndOnlyIncludesInactiveWhenRequested() = runTest {
+        doAnswer {
+            val request = it.getArgument<ScanRequest>(0)
+            assertEquals("cars", request.tableName())
+            assertEquals(key("previous"), request.exclusiveStartKey())
+            assertEquals(2, request.limit())
+            assertTrue(request.consistentRead())
+            ScanResponse
+                .builder()
+                .items(
+                    car("123", listOf("/a.jpg")) + key("a") + ("isActive" to AttributeValue.fromBool(false)),
+                    key("_lock") + ("isActive" to AttributeValue.fromBool(true)),
+                ).lastEvaluatedKey(key("_lock"))
+                .build()
+        }.`when`(client).scan(any(ScanRequest::class.java))
+
+        val activeOnly = reader.backfillPage("previous", 2, includeInactive = false)
+        val all = reader.backfillPage("previous", 2, includeInactive = true)
+        assertEquals(listOf("a", "_lock"), activeOnly.rows.map(AssetBackfillRow::carNumber))
+        assertTrue(activeOnly.rows.all { it.vehicle == null })
+        assertEquals(AssetVehicle("a", "123", listOf("/a.jpg")), all.rows.first().vehicle)
+        assertEquals(null, all.rows.last().vehicle)
+        assertTrue(all.hasMore)
     }
 
     private fun stubCars(cars: Map<String, Map<String, AttributeValue>>) {

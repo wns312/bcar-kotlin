@@ -51,6 +51,15 @@ resource "aws_iam_role_policy" "asset_sync" {
       },
       {
         Effect   = "Allow"
+        Action   = ["dynamodb:UpdateItem"]
+        Resource = aws_dynamodb_table.asset_references[0].arn
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["asset-backfill:*"] }
+          Null                      = { "dynamodb:LeadingKeys" = "false" }
+        }
+      },
+      {
+        Effect   = "Allow"
         Action   = ["dynamodb:Query", "dynamodb:DeleteItem"]
         Resource = aws_dynamodb_table.asset_references[0].arn
         Condition = {
@@ -61,7 +70,7 @@ resource "aws_iam_role_policy" "asset_sync" {
       ], var.asset_vehicle_lookup_enabled ? [
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem"]
+        Action   = ["dynamodb:GetItem", "dynamodb:Scan"]
         Resource = aws_dynamodb_table.cars.arn
       },
       {

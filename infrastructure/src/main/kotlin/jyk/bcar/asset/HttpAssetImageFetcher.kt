@@ -2,6 +2,7 @@ package jyk.bcar.asset
 
 import io.netty.handler.codec.http.HttpHeaderNames
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.reactor.awaitSingle
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -23,6 +24,7 @@ class HttpAssetImageFetcher internal constructor(
     private val maxBytes: Int,
     private val timeout: Duration,
     private val upgradeHttp: Boolean = false,
+    private val requestDelay: Duration = Duration.ZERO,
     private val get: (URI) -> HttpClient.ResponseReceiver<*>,
 ) : AssetImageFetcher {
     constructor(
@@ -31,12 +33,14 @@ class HttpAssetImageFetcher internal constructor(
         maxBytes: Int = 10 * 1024 * 1024,
         timeout: Duration = Duration.ofSeconds(20),
         upgradeHttp: Boolean = false,
+        requestDelay: Duration = Duration.ZERO,
     ) : this(
         allowedHosts,
         canFetch,
         maxBytes,
         timeout,
         upgradeHttp,
+        requestDelay,
         sourceClient().let { client -> { uri -> client.get().uri(uri) } },
     )
 
@@ -46,6 +50,7 @@ class HttpAssetImageFetcher internal constructor(
         require(this.allowedHosts.isNotEmpty() && this.allowedHosts.all { DNS_HOST.matches(it) })
         require(maxBytes > 0)
         require(timeout.toMillis() > 0)
+        require(!requestDelay.isNegative)
     }
 
     override suspend fun fetch(source: AssetSource, baseUri: URI): FetchedAssetImage {
@@ -55,11 +60,16 @@ class HttpAssetImageFetcher internal constructor(
         return FetchedAssetImage(bytes, contentType, fetchedUri.toASCIIString())
     }
 
+    fun accepts(request: AssetImageRequest): Boolean = runCatching {
+        resolve(request.baseUri, request.source.sourceUrl)
+    }.isSuccess
+
     private suspend fun download(source: AssetSource, baseUri: URI): Pair<URI, ByteArray> {
         var uri = resolve(baseUri, source.sourceUrl)
         var redirects = 0
         while (true) {
             check(canFetch(source, uri)) { "Asset collection is not authorized" }
+            delay(requestDelay.toMillis())
             when (val response = request(uri)) {
                 is Response.Body -> return uri to response.bytes
                 is Response.Redirect -> {

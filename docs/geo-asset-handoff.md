@@ -89,3 +89,16 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - `--asset-dry-run=true`를 붙이면 차량 조회와 저장된 사진 개수만 확인한다. 사진 다운로드와 아카이브 쓰기는 실제 실행에서 수행한다.
 - 실제 실행에는 수집·보관이 승인된 `bcar.asset.vehicle-source.base-uri`와 `bcar.asset.vehicle-source.allowed-image-hosts`를 설정한다. DB의 HTTP 주소도 승인된 호스트의 HTTPS로 요청한다. DynamoDB에는 `thebestcar:{detailPageNum}`, 차량번호, 입력 URL, 실제 응답 URL, 사진 순서를 기록한다.
 - 원천 매물 번호 변경 이후에는 기존 사진을 새 번호에 연결하지 않도록 상세 데이터를 재수집 대상으로 돌린다. 기존에 저장된 사진 주소가 원천의 최신 사진인지, 과거에도 정확한 매물과 연결돼 있었는지는 별도 확인이 필요하다.
+
+### 기존 차량 사진을 묶음으로 수집
+
+- 개발 Batch의 `--job=asset-sync --next=false --asset-backfill=initial-dev`는 DynamoDB 차량 레코드를 기본 10건씩 읽고, 그중 활성 차량의 승인된 사진 URL을 순서대로 처리한다. `--asset-backfill-limit=1`부터 `25`까지 한 실행에서 읽는 레코드 수를 조절할 수 있다. 권한이 확인된 비활성 차량까지 대상으로 삼을 때는 별도 실행 ID와 `--asset-backfill-include-inactive=true`를 사용한다.
+- 단건 수집과 동일한 `bcar.asset.vehicle-source.base-uri`, `bcar.asset.vehicle-source.allowed-image-hosts`를 전달한다. `--asset-dry-run=true`를 붙이면 첫 묶음의 차량·사진 수를 읽기 전용으로 확인한다.
+- 실제 실행은 차량별 완료 위치를 참조 테이블의 `asset-backfill:{실행 ID}`에 저장한다. 같은 실행 ID와 원천 설정으로 이어서 제출한다. 같은 실행 ID에 대한 동시 동작을 막는다. Batch가 강제 종료되어 실행 잠금이 남으면 처음 잠금을 획득한 시각에서 최대 35분 뒤에 같은 ID로 재개할 수 있다.
+- 각 원천 HTTP 요청 전에 1초를 대기한다. 404·410은 원본이 없는 사진으로 집계하고 다음 사진을 처리한다. 403·429 및 기타 오류는 해당 차량에서 중단한다. 이전에 완료한 차량은 넘어가며, 재개한 차량에서 다시 받은 사진은 동일 바이트일 경우 기존 R2 물체와 참조를 재사용한다. 실행 결과는 사진 수와 처리 바이트를 출력한다. 처리 바이트에는 재사용한 파일도 포함된다.
+- 진행 중인 차량 테이블을 읽으므로 최초 수집은 특정 시점의 스냅샷을 보장하지 않는다. 스캔 시작 후 추가·변경된 레코드는 이후 신규·변경 수집 단계에서 처리한다.
+
+### 사진 저장 비용 실측
+
+- 개발 Batch에서 실제 차량 한 대의 사진 19장을 보관했다. R2 원본 합계는 2,244,532바이트로, 장당 평균 약 118KB다. 아래 추정은 이 차량 한 대에서 얻은 평균을 사용한다.
+- `bcar-image-storage`는 R2 Standard 등급이다. 총 저장량을 한 달 유지하고 계정의 무료 10GB-month를 사용할 수 있다고 가정한다. 월 저장료는 과금 단위로 올림한 GB-month에서 무료분을 차감한 뒤 $0.015를 곱한다. 조건부 PUT에서 이미 저장된 파일을 발견해 HTTP 412를 받아도 쓰기 요청 수에 포함된다. [Cloudflare R2 요금표](https://developers.cloudflare.com/r2/pricing/)
