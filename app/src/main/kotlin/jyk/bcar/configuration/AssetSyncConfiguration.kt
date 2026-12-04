@@ -10,6 +10,7 @@ import jyk.bcar.asset.AssetType
 import jyk.bcar.asset.AssetVehicle
 import jyk.bcar.asset.DynamoDbAssetBackfillCheckpoint
 import jyk.bcar.asset.DynamoDbAssetReferenceRepository
+import jyk.bcar.asset.DynamoDbAssetRequestGate
 import jyk.bcar.asset.DynamoDbAssetVehicleReader
 import jyk.bcar.asset.HttpAssetImageFetcher
 import jyk.bcar.asset.R2AssetArchiveStorage
@@ -51,8 +52,12 @@ class AssetSyncConfiguration {
         val backfillLimit = args.assetIdentifier("asset-backfill-limit")?.let {
             requireNotNull(it.toIntOrNull()) { "--asset-backfill-limit must be a number" }
         }
+        val shard = args.assetIdentifier("asset-backfill-shard")?.let {
+            requireNotNull(it.toIntOrNull()) { "--asset-backfill-shard must be a number" }
+        }
         val includeInactive = args.boolOption("asset-backfill-include-inactive", default = false)
-        if (environment.matchesProfiles("asset-sync-prod")) {
+        val production = environment.matchesProfiles("asset-sync-prod")
+        if (production) {
             require(!probe && listingId == null && settings.images.isEmpty()) {
                 "Production asset sync accepts --car-number or --asset-backfill"
             }
@@ -64,6 +69,14 @@ class AssetSyncConfiguration {
             "--asset-backfill requires a run ID of 1 to 40 letters, digits or hyphens"
         }
         require(backfillLimit == null || backfillLimit in 1..25) { "--asset-backfill-limit must be 1 to 25" }
+        require(
+            shard == null ||
+                production &&
+                backfillId != null &&
+                shard in 0 until DynamoDbAssetVehicleReader.BACKFILL_SHARDS &&
+                backfillLimit == null &&
+                !includeInactive,
+        ) { "Shard mode requires a production active-vehicle backfill and a shard index of 0 to 999" }
         val inputs = listOf(probe, carNumber != null, listingId != null, backfillId != null, settings.images.isNotEmpty())
         require(inputs.count { it } == 1) {
             "Select exactly one input: --car-number, --listing-id, --asset-backfill, --asset-probe=true, or bcar.asset.images"
@@ -77,6 +90,7 @@ class AssetSyncConfiguration {
             override val name = "asset-sync"
 
             override suspend fun execute(): JobResult = DynamoDbCarRepository.defaultClient().use { dynamo ->
+                val requestGate = if (production) DynamoDbAssetRequestGate(dynamo, settings.referenceTable) else null
                 when {
                     probe -> runProbe(settings, dynamo)
                     backfillId != null -> backfill(
@@ -84,9 +98,11 @@ class AssetSyncConfiguration {
                         dynamo,
                         dynamoDbProperties.carsTable,
                         backfillId,
-                        backfillLimit ?: 10,
+                        if (shard != null) 25 else backfillLimit ?: 10,
                         includeInactive,
                         dryRun,
+                        shard,
+                        requestGate,
                     )
                     carNumber != null || listingId != null -> lookupAndArchive(
                         settings,
@@ -95,6 +111,7 @@ class AssetSyncConfiguration {
                         carNumber,
                         listingId,
                         dryRun,
+                        requestGate,
                     )
                     else -> archiveApprovedImages(settings, dynamo)
                 }
@@ -110,6 +127,8 @@ class AssetSyncConfiguration {
         limit: Int,
         includeInactive: Boolean,
         dryRun: Boolean,
+        shard: Int?,
+        requestGate: DynamoDbAssetRequestGate?,
     ): JobResult {
         val source = requireNotNull(settings.vehicleSource) {
             "Configure the approved bcar.asset.vehicle-source before backfilling images"
@@ -119,13 +138,14 @@ class AssetSyncConfiguration {
             source.allowedImageHosts,
             { _, _ -> true }, // Only requests selected below are submitted. The fetcher checks each redirect's host.
             upgradeHttp = true,
-            requestDelay = Duration.ofSeconds(1),
+            requestDelay = if (requestGate == null) Duration.ofSeconds(1) else Duration.ZERO,
+            requestGate = requestGate,
         )
 
         fun requestsFor(vehicle: AssetVehicle) = vehicle.imageRequests(source.baseUri).filter(fetcher::accepts)
 
         if (dryRun) {
-            val page = reader.backfillPage(null, limit, includeInactive)
+            val page = reader.backfillPage(null, limit, includeInactive, shard)
             val photosPerVehicle = page.rows.mapNotNull { it.vehicle }.map { requestsFor(it).size }
             return AssetLookupResult(
                 "backfill preview: ${page.rows.size} rows, ${photosPerVehicle.count { it > 0 }} vehicles with " +
@@ -144,23 +164,40 @@ class AssetSyncConfiguration {
                 .sorted()
                 .joinToString(","),
         ).joinToString("\n")
-        val scopeId = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(scope.encodeToByteArray()))
-        val checkpoint = DynamoDbAssetBackfillCheckpoint(dynamo, settings.referenceTable, runId)
+        val shardScope = shard?.let { "\nshard=$it/${DynamoDbAssetVehicleReader.BACKFILL_SHARDS}" }.orEmpty()
+        val scopeId = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest((scope + shardScope).encodeToByteArray()))
+        val checkpoint = DynamoDbAssetBackfillCheckpoint(
+            dynamo,
+            settings.referenceTable,
+            shard?.let { "shard:$runId:$it" } ?: runId,
+            leaseDuration = Duration.ofMinutes(if (shard == null) 35 else 95),
+        )
         return checkpoint.use(scopeId) { after, complete, advance ->
             if (complete) return@use AssetLookupResult("backfill scan was already complete")
-            val page = reader.backfillPage(after, limit, includeInactive)
             r2Client(settings.r2).use { s3 ->
-                val approved = page.rows
-                    .mapNotNull { it.vehicle }
-                    .flatMap(::requestsFor)
-                    .map(AssetImageRequest::source)
-                    .toSet()
+                val approved = mutableSetOf<AssetSource>()
                 val archive = ArchiveAsset(
                     { it in approved },
                     R2AssetArchiveStorage(s3, settings.r2.bucket),
                     DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable),
                 )
-                AssetBackfillJob(fetcher, archive, ::requestsFor).execute(page, advance)
+                var cursor = after
+                AssetBackfillJob(fetcher, archive, ::requestsFor).executePages(
+                    readPage = {
+                        reader.backfillPage(cursor, limit, includeInactive, shard).also { page ->
+                            approved.clear()
+                            page.rows
+                                .mapNotNull { it.vehicle }
+                                .flatMap(::requestsFor)
+                                .mapTo(approved, AssetImageRequest::source)
+                        }
+                    },
+                    advance = { carNumber, done ->
+                        advance(carNumber, done)
+                        cursor = carNumber
+                    },
+                    singlePage = shard == null,
+                )
             }
         }
     }
@@ -172,6 +209,7 @@ class AssetSyncConfiguration {
         carNumber: String?,
         listingId: String?,
         dryRun: Boolean,
+        requestGate: DynamoDbAssetRequestGate?,
     ): JobResult {
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
         val vehicle = requireNotNull(
@@ -192,6 +230,7 @@ class AssetSyncConfiguration {
             source.allowedImageHosts,
             { image, _ -> image in approved },
             upgradeHttp = true,
+            requestGate = requestGate,
         )
         return archive(settings, dynamo, requests, fetcher)
     }

@@ -22,8 +22,32 @@ class AssetBackfillJob(
     suspend fun execute(
         page: AssetBackfillPage,
         advance: suspend (carNumber: String?, complete: Boolean) -> Unit,
+    ): JobResult = executePages({ page }, advance, singlePage = true)
+
+    suspend fun executePages(
+        readPage: suspend () -> AssetBackfillPage,
+        advance: suspend (carNumber: String?, complete: Boolean) -> Unit,
+        singlePage: Boolean = false,
     ): JobResult {
         val counts = AssetBackfillCounts()
+        do {
+            val page = readPage()
+            check(!page.hasMore || page.rows.isNotEmpty()) { "Backfill page cannot advance its checkpoint" }
+            val failure = collectPage(page, counts, advance)
+            if (failure != null) return failure
+            if (!page.hasMore) {
+                advance(null, true)
+                return counts.result("scan complete")
+            }
+        } while (!singlePage)
+        return counts.result("run again with the same ID to continue")
+    }
+
+    private suspend fun collectPage(
+        page: AssetBackfillPage,
+        counts: AssetBackfillCounts,
+        advance: suspend (String?, Boolean) -> Unit,
+    ): JobResult? {
         for (row in page.rows) {
             val vehicle = row.vehicle
             if (vehicle != null) {
@@ -50,8 +74,7 @@ class AssetBackfillJob(
             advance(row.carNumber, false)
             counts.vehicles++
         }
-        if (!page.hasMore) advance(null, true)
-        return counts.result(if (page.hasMore) "run again with the same ID to continue" else "scan complete")
+        return null
     }
 }
 

@@ -34,22 +34,24 @@ class DynamoDbAssetVehicleReader(
         matches.firstOrNull()
     }
 
-    suspend fun backfillPage(after: String?, limit: Int, includeInactive: Boolean): AssetBackfillPage = withContext(Dispatchers.IO) {
-        val page = client.scan {
-            it
-                .tableName(tableName)
-                .limit(limit)
-                .consistentRead(true)
-                .projectionExpression("carNumber, detailPageNum, detail.images, isActive")
-            after?.let { key -> it.exclusiveStartKey(mapOf("carNumber" to AttributeValue.fromS(key))) }
+    suspend fun backfillPage(after: String?, limit: Int, includeInactive: Boolean, shard: Int? = null): AssetBackfillPage =
+        withContext(Dispatchers.IO) {
+            val page = client.scan {
+                it
+                    .tableName(tableName)
+                    .limit(limit)
+                    .consistentRead(true)
+                    .projectionExpression("carNumber, detailPageNum, detail.images, isActive")
+                after?.let { key -> it.exclusiveStartKey(mapOf("carNumber" to AttributeValue.fromS(key))) }
+                shard?.let { segment -> it.segment(segment).totalSegments(BACKFILL_SHARDS) }
+            }
+            val rows = page.items().map { item ->
+                val carNumber = item.getValue("carNumber").s()
+                val eligible = item["isActive"]?.bool() == true || includeInactive && item["isActive"]?.bool() == false
+                AssetBackfillRow(carNumber, if (eligible) item.toVehicle(carNumber) else null)
+            }
+            AssetBackfillPage(rows, page.lastEvaluatedKey().isNotEmpty())
         }
-        val rows = page.items().map { item ->
-            val carNumber = item.getValue("carNumber").s()
-            val eligible = item["isActive"]?.bool() == true || includeInactive && item["isActive"]?.bool() == false
-            AssetBackfillRow(carNumber, if (eligible) item.toVehicle(carNumber) else null)
-        }
-        AssetBackfillPage(rows, page.lastEvaluatedKey().isNotEmpty())
-    }
 
     private fun readCar(carNumber: String): AssetVehicle? {
         if (carNumber.isBlank() || carNumber.startsWith("_")) return null
@@ -74,5 +76,9 @@ class DynamoDbAssetVehicleReader(
             .orEmpty()
             .map { it.s().orEmpty() }
         return AssetVehicle(carNumber, listingId, imageUrls)
+    }
+
+    companion object {
+        const val BACKFILL_SHARDS = 1000
     }
 }

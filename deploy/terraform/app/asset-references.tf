@@ -98,6 +98,16 @@ resource "aws_iam_role_policy" "asset_sync" {
         Action   = ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"]
         Resource = aws_secretsmanager_secret.asset_r2[0].arn
       }
+      ] : [], local.prod_asset_sync ? [
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:UpdateItem"]
+        Resource = aws_dynamodb_table.asset_references[0].arn
+        Condition = {
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["asset-request-gate:thebestcar"] }
+          Null                        = { "dynamodb:LeadingKeys" = "false" }
+        }
+      }
     ] : [])
   })
 }
@@ -125,6 +135,33 @@ resource "aws_batch_job_definition" "asset_sync" {
 
   timeout {
     attempt_duration_seconds = 1800
+  }
+
+  tags = local.tags
+}
+
+resource "aws_batch_job_definition" "asset_shard" {
+  count                 = local.prod_asset_sync ? 1 : 0
+  name                  = "${local.name_prefix}-asset-shard-job"
+  type                  = "container"
+  platform_capabilities = ["FARGATE"]
+  container_properties = jsonencode(merge(local.container_properties, {
+    jobRoleArn = aws_iam_role.asset_sync[0].arn
+    command    = ["--job=asset-sync", "--next=false"]
+    environment = [
+      {
+        name  = "SPRING_PROFILES_ACTIVE"
+        value = "prod,asset-sync-prod"
+      }
+    ]
+  }))
+
+  retry_strategy {
+    attempts = 1
+  }
+
+  timeout {
+    attempt_duration_seconds = 5400
   }
 
   tags = local.tags

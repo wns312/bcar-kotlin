@@ -104,6 +104,12 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - Cloudflare R2의 **Account API token**을 만들고 **Object Read & Write**를 `bcar-image-storage` 한 버킷으로 제한한다. 발급한 Access Key ID와 Secret Access Key, R2 HTTPS 엔드포인트, 버킷 이름을 운영 전용 시크릿의 `bcar.asset.r2.access-key-id`, `bcar.asset.r2.secret-access-key`, `bcar.asset.r2.endpoint`, `bcar.asset.r2.bucket`에 넣는다. [Cloudflare R2 인증 안내](https://developers.cloudflare.com/r2/api/tokens/)
 - 첫 운영 실행은 승인된 호스트와 기존 상세 페이지 기준 주소를 지정하고, `--job=asset-sync --next=false --asset-backfill=prod-pilot --asset-backfill-limit=2 --asset-dry-run=true`로 대상으로 잡힌 차량과 사진 수를 확인한다. 같은 실행 ID로 실수집 한 건씩 두 번 실행해 처리 시간·바이트, 참조 기록과 진행 위치를 확인한 뒤 전체 수집 범위를 검토한다.
 
+### 운영 활성 차량 병렬 수집
+
+- Step Functions의 `bcar-prod-asset-backfill`을 수동으로 시작한다. 두 작업으로 시험할 때의 입력은 `{"runId":"prod-active-initial","firstShard":0,"lastShard":1,"maxConcurrency":2}`다. 전체 실행은 구간 0~999를 지정한다. DynamoDB가 차량번호를 기준으로 구간을 나누고, Batch 작업 하나가 해당 구간의 활성 차량을 처리한다. 한 실행에서 동시 작업 수는 1~4개다. 초기 운영 검증은 2개 작업으로 시작한다.
+- 작업마다 `asset-backfill:shard:{runId}:{shard}`에 진행 위치가 남는다. 실패한 실행을 다시 시작하거나 같은 ID와 구간으로 제출하면 완료된 구간은 즉시 종료하고, 나머지는 마지막 완료 차량 다음부터 이어간다. 이전 순차 수집과 구간별 기록은 별개다. 동일한 바이트와 참조는 기존 R2 원본 및 DynamoDB 기록을 재사용한다. 각 운영 Batch 작업의 실행 한도는 90분, 강제 중단 후 실행 잠금은 최대 95분이다.
+- 운영 수집 잡 전체가 `asset-request-gate:thebestcar` 파티션의 `source` 기록을 사용한다. 이 기록은 원천 HTTP 요청을 작업 전체에서 최소 1초 간격으로 허가한다. 403·429가 오면 `pausedStatus` 및 `pausedAt`을 기록해 이후 요청을 막는다. 원천 응답과 재개 가능 시점을 확인한 뒤 두 속성을 제거하고 같은 ID로 재개한다. 404·410은 해당 파일이 없는 것으로 집계한다. 비활성 차량은 보관 권한과 별도 수집 범위를 확인한다.
+
 ### 사진 저장 비용 실측
 
 - 개발 Batch에서 실제 차량 한 대의 사진 19장을 보관했다. R2 원본 합계는 2,244,532바이트로, 장당 평균 약 118KB다. 아래 추정은 이 차량 한 대에서 얻은 평균을 사용한다.

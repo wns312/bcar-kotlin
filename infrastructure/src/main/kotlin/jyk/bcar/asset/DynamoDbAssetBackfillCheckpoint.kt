@@ -17,6 +17,7 @@ class DynamoDbAssetBackfillCheckpoint(
     private val tableName: String,
     runId: String,
     private val clock: Clock = Clock.systemUTC(),
+    private val leaseDuration: Duration = Duration.ofMinutes(35),
 ) {
     private val key = mapOf(
         "listingId" to AttributeValue.fromS("asset-backfill:$runId"),
@@ -45,7 +46,7 @@ class DynamoDbAssetBackfillCheckpoint(
                                     ":scope" to AttributeValue.fromS(scope),
                                     ":owner" to owner,
                                     ":now" to AttributeValue.fromN(now.epochSecond.toString()),
-                                    ":expiry" to AttributeValue.fromN(now.plus(Duration.ofMinutes(35)).epochSecond.toString()),
+                                    ":expiry" to AttributeValue.fromN(now.plus(leaseDuration).epochSecond.toString()),
                                 ),
                             ).returnValues(ReturnValue.ALL_NEW)
                     }.attributes()

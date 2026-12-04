@@ -1,0 +1,78 @@
+{
+  "Comment": "Collect independent groups of active vehicles in parallel.",
+  "QueryLanguage": "JSONata",
+  "StartAt": "ValidateInput",
+  "States": {
+    "ValidateInput": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $not($type($states.input.runId) = 'string' and $contains($states.input.runId, /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/)) %}",
+          "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $not($type($states.input.firstShard) = 'number' and $floor($states.input.firstShard) = $states.input.firstShard and $states.input.firstShard >= 0 and $states.input.firstShard <= 999) %}",
+          "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $not($type($states.input.lastShard) = 'number' and $floor($states.input.lastShard) = $states.input.lastShard and $states.input.lastShard >= $states.input.firstShard and $states.input.lastShard <= 999) %}",
+          "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $not($type($states.input.maxConcurrency) = 'number' and $floor($states.input.maxConcurrency) = $states.input.maxConcurrency and $states.input.maxConcurrency >= 1 and $states.input.maxConcurrency <= 4) %}",
+          "Next": "InvalidInput"
+        }
+      ],
+      "Default": "CollectShards"
+    },
+    "InvalidInput": {
+      "Type": "Fail",
+      "Error": "InvalidAssetBackfillInput",
+      "Cause": "Provide a runId, an inclusive firstShard and lastShard (0-999), and maxConcurrency (1-4)."
+    },
+    "CollectShards": {
+      "Type": "Map",
+      "Items": "{% [$states.input.firstShard..$states.input.lastShard] %}",
+      "ItemSelector": {
+        "runId": "{% $states.input.runId %}",
+        "shard": "{% $states.context.Map.Item.Value %}"
+      },
+      "MaxConcurrency": "{% $states.input.maxConcurrency %}",
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "DISTRIBUTED",
+          "ExecutionType": "STANDARD"
+        },
+        "StartAt": "CollectShard",
+        "States": {
+          "CollectShard": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::batch:submitJob.sync",
+            "Arguments": {
+              "JobName": "{% '${workflow_name}-' & $states.input.runId & '-' & $string($states.input.shard) %}",
+              "JobQueue": "${batch_queue}",
+              "JobDefinition": "${batch_definition}",
+              "Tags": {
+                "AssetBackfillWorkflow": "${workflow_name}"
+              },
+              "ContainerOverrides": {
+                "Command": [
+                  "--job=asset-sync",
+                  "--next=false",
+                  "{% '--asset-backfill=' & $states.input.runId %}",
+                  "{% '--asset-backfill-shard=' & $string($states.input.shard) %}",
+                  "--bcar.asset.vehicle-source.base-uri=https://thebestcar.kr/car/carView.html",
+                  "--bcar.asset.vehicle-source.allowed-image-hosts[0]=image.carmodoo.com"
+                ]
+              }
+            },
+            "Output": {},
+            "End": true
+          }
+        }
+      },
+      "Output": "{% {'runId': $states.input.runId, 'shardsCompleted': $count($states.result)} %}",
+      "End": true
+    }
+  }
+}
