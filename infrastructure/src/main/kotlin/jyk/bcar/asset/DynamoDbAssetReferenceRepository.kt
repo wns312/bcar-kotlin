@@ -1,29 +1,27 @@
 package jyk.bcar.asset
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
+import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes
 import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
-import java.security.MessageDigest
+import java.time.Duration
 import java.time.Instant
-import java.util.HexFormat
 
 /** Stores history in a separate table with listingId (partition key) and referenceId (sort key). */
 class DynamoDbAssetReferenceRepository(
     private val client: DynamoDbClient,
     private val tableName: String,
-) : AssetReferenceRepository {
+) : AssetReferenceRepository,
+    AssetReferenceLookup {
     override suspend fun saveIfAbsent(reference: AssetReference): AssetReference = withContext(Dispatchers.IO) {
         val source = reference.source
         val asset = reference.asset
-        val legacyIdentity = "${source.type.name}|${source.order}|${asset.sha256}|${source.sourceUrl}"
-        val identity = source.carNumber?.let { "vehicle|${it.length}:$it|$legacyIdentity" } ?: legacyIdentity
-        val referenceId = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(identity.encodeToByteArray()))
         val item = buildMap {
-            put("listingId", AttributeValue.fromS(source.listingId))
-            put("referenceId", AttributeValue.fromS(referenceId))
+            putAll(key(AssetVersion(source, asset.sha256)))
             put("sourceUrl", AttributeValue.fromS(source.sourceUrl))
             put("type", AttributeValue.fromS(source.type.name))
             put("order", AttributeValue.fromN(source.order.toString()))
@@ -57,5 +55,61 @@ class DynamoDbAssetReferenceRepository(
                 fetchedUrl = existing["fetchedUrl"]?.s(),
             )
         }
+    }
+
+    override suspend fun findExact(versions: List<AssetVersion>): Map<AssetVersion, ArchivedAsset> = withContext(Dispatchers.IO) {
+        if (versions.isEmpty()) return@withContext emptyMap()
+        require(versions.size <= 100)
+        val requested = versions.associateBy(::key)
+        var pending = mapOf(
+            tableName to KeysAndAttributes
+                .builder()
+                .keys(requested.keys)
+                .consistentRead(true)
+                .build(),
+        )
+        val found = mutableMapOf<AssetVersion, ArchivedAsset>()
+        repeat(3) { attempt ->
+            val page = client.batchGetItem {
+                it
+                    .requestItems(pending)
+                    .overrideConfiguration { c -> c.apiCallTimeout(Duration.ofSeconds(2)).apiCallAttemptTimeout(Duration.ofSeconds(1)) }
+            }
+            for (item in page.responses()[tableName].orEmpty()) {
+                val version = checkNotNull(requested[item.filterKeys { it in setOf("listingId", "referenceId") }])
+                found[version] = readAsset(item, version)
+            }
+            pending = page.unprocessedKeys()
+            if (pending.isEmpty()) return@withContext found
+            if (attempt < 2) delay(100L * (attempt + 1))
+        }
+        error("Archive reference lookup did not process all requested keys")
+    }
+
+    private fun key(version: AssetVersion): Map<String, AttributeValue> {
+        val source = version.source
+        val legacyIdentity = "${source.type.name}|${source.order}|${version.sha256}|${source.sourceUrl}"
+        val identity = source.carNumber?.let { "vehicle|${it.length}:$it|$legacyIdentity" } ?: legacyIdentity
+        return mapOf(
+            "listingId" to AttributeValue.fromS(source.listingId),
+            "referenceId" to AttributeValue.fromS(sha256Hex(identity.encodeToByteArray())),
+        )
+    }
+
+    private fun readAsset(item: Map<String, AttributeValue>, version: AssetVersion): ArchivedAsset {
+        val source = version.source
+        check(
+            item["sourceUrl"]?.s() == source.sourceUrl &&
+                item["carNumber"]?.s() == source.carNumber &&
+                item["type"]?.s() == source.type.name &&
+                item["order"]?.n()?.toIntOrNull() == source.order &&
+                item["sha256"]?.s() == version.sha256,
+        ) { "Archive reference differs from the requested version" }
+        return ArchivedAsset(
+            sha256 = version.sha256,
+            objectKey = item.getValue("objectKey").s(),
+            contentType = item.getValue("contentType").s(),
+            sizeBytes = item.getValue("sizeBytes").n().toLong(),
+        )
     }
 }

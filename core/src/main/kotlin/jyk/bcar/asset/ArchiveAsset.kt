@@ -40,6 +40,23 @@ data class AssetReference(
     val fetchedUrl: String? = null,
 )
 
+/** A current image is identified by its source and the hash of its bytes. */
+data class AssetVersion(
+    val source: AssetSource,
+    val sha256: String,
+)
+
+fun interface AssetReferenceLookup {
+    suspend fun findExact(versions: List<AssetVersion>): Map<AssetVersion, ArchivedAsset>
+}
+
+fun interface AssetObjectReader {
+    /** Return verified bytes, or null when the object is absent. */
+    suspend fun read(asset: ArchivedAsset): ByteArray?
+}
+
+fun sha256Hex(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
 fun interface AssetArchivePolicy {
     /** Implementations must deny unknown retention rights. This never grants publication rights. */
     fun canRetain(source: AssetSource): Boolean
@@ -85,7 +102,7 @@ class ArchiveAsset(
         require(bytes.isNotEmpty())
         require(contentType.isNotBlank())
         val snapshot = bytes.copyOf()
-        val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(snapshot))
+        val hash = sha256Hex(snapshot)
         val asset = ArchivedAsset(
             sha256 = hash,
             objectKey = "$keyPrefix/${hash.take(2)}/$hash",

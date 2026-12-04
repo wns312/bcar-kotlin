@@ -7,13 +7,19 @@ import org.mockito.Mockito.CALLS_REAL_METHODS
 import org.mockito.Mockito.doAnswer
 import org.mockito.Mockito.mock
 import software.amazon.awssdk.core.sync.RequestBody
+import software.amazon.awssdk.core.sync.ResponseTransformer
+import software.amazon.awssdk.http.AbortableInputStream
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemResponse
 import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
 import software.amazon.awssdk.services.s3.S3Client
+import software.amazon.awssdk.services.s3.model.GetObjectRequest
+import software.amazon.awssdk.services.s3.model.GetObjectResponse
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse
 import software.amazon.awssdk.services.s3.model.PutObjectRequest
@@ -25,6 +31,7 @@ import java.time.ZoneOffset
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 class AssetArchiveAdaptersTest {
     private val source = AssetSource("source:listing", "/same-photo.png?token=%2F", AssetType.VEHICLE_IMAGE, 0)
@@ -112,6 +119,47 @@ class AssetArchiveAdaptersTest {
         assertEquals(firstUrl, saved.getValue("fetchedUrl").s())
     }
 
+    @Test
+    fun `exact shadow reads find the original bytes after a reversion and never borrow another photo`() = runTest {
+        val objects = FakeR2()
+        val references = FakeDynamoDb()
+        val repository = DynamoDbAssetReferenceRepository(references.client, "asset-history")
+        val storage = R2AssetArchiveStorage(objects.client, "private-archive")
+        val vehicle = source.copy(carNumber = "12가1234")
+        val saved = ArchiveAsset({ true }, storage, repository, Clock.fixed(now, ZoneOffset.UTC))
+            .execute(vehicle, bytes, "image/png")
+        assertEquals(
+            "4e6de7b1a6b07ab4357c264678044f5d5c1f285058ff839de37cc4da24650458",
+            references.items.keys
+                .single()
+                .second,
+        )
+        ArchiveAsset({ true }, storage, repository, Clock.fixed(now.plusSeconds(60), ZoneOffset.UTC))
+            .execute(vehicle, byteArrayOf(4, 5, 6), "image/png")
+
+        val version = AssetVersion(vehicle, saved.asset.sha256)
+        references.retryRead = true
+        val found = repository.findExact(
+            listOf(
+                version,
+                version.copy(source = vehicle.copy(carNumber = "34나5678")),
+                version.copy(source = vehicle.copy(listingId = "different:listing")),
+                version.copy(source = vehicle.copy(order = 1)),
+                version.copy(source = vehicle.copy(sourceUrl = "/different.png")),
+            ),
+        )
+        assertEquals(mapOf(version to saved.asset), found)
+        assertContentEquals(bytes, storage.read(saved.asset))
+        assertEquals(ImageArchiveComparison(1, 0, 0), StoredCarImageProvider(repository, storage).compare(listOf(version)))
+
+        val objectKey = saved.asset.objectKey
+        objects.items[objectKey] = objects.items.getValue(objectKey).first to byteArrayOf(9, 9, 9)
+        assertFailsWith<IllegalStateException> { storage.read(saved.asset) }
+        objects.items.remove(objectKey)
+        assertNull(storage.read(saved.asset))
+        assertEquals(ImageArchiveComparison(0, 0, 1), StoredCarImageProvider(repository, storage).compare(listOf(version)))
+    }
+
     private class FakeR2 {
         val client: S3Client = mock(S3Client::class.java, CALLS_REAL_METHODS)
         val items = mutableMapOf<String, Pair<PutObjectRequest, ByteArray>>()
@@ -141,6 +189,20 @@ class AssetArchiveAdaptersTest {
                     .contentLength(payload.size.toLong())
                     .build()
             }.`when`(client).headObject(any(HeadObjectRequest::class.java))
+
+            doAnswer {
+                val request = it.getArgument<GetObjectRequest>(0)
+                val transformer = it.getArgument<ResponseTransformer<GetObjectResponse, ByteArray>>(1)
+                val (stored, payload) = items[request.key()] ?: throw S3Exception.builder().statusCode(404).build()
+                assertEquals("private-archive", request.bucket())
+                val response = GetObjectResponse
+                    .builder()
+                    .metadata(stored.metadata())
+                    .contentType(stored.contentType())
+                    .contentLength(payload.size.toLong())
+                    .build()
+                AbortableInputStream.create(payload.inputStream()).use { input -> transformer.transform(response, input) }
+            }.`when`(client).getObject(any(GetObjectRequest::class.java), any<ResponseTransformer<GetObjectResponse, ByteArray>>())
         }
     }
 
@@ -148,6 +210,7 @@ class AssetArchiveAdaptersTest {
         val client: DynamoDbClient = mock(DynamoDbClient::class.java, CALLS_REAL_METHODS)
         val items = mutableMapOf<Pair<String, String>, Map<String, AttributeValue>>()
         var failNextWrite = false
+        var retryRead = false
 
         init {
             doAnswer {
@@ -165,6 +228,21 @@ class AssetArchiveAdaptersTest {
                 if (existing != null) throw ConditionalCheckFailedException.builder().item(existing).build()
                 PutItemResponse.builder().build()
             }.`when`(client).putItem(any(PutItemRequest::class.java))
+
+            doAnswer {
+                val request = it.getArgument<BatchGetItemRequest>(0)
+                val wanted = request.requestItems().getValue("asset-history")
+                assertEquals(true, wanted.consistentRead())
+                if (retryRead) {
+                    retryRead = false
+                    BatchGetItemResponse.builder().unprocessedKeys(request.requestItems()).build()
+                } else {
+                    val result = wanted.keys().mapNotNull { item ->
+                        items[item.getValue("listingId").s() to item.getValue("referenceId").s()]
+                    }
+                    BatchGetItemResponse.builder().responses(mapOf("asset-history" to result)).build()
+                }
+            }.`when`(client).batchGetItem(any(BatchGetItemRequest::class.java))
         }
     }
 }

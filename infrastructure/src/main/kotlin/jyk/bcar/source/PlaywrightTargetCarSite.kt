@@ -1,5 +1,6 @@
 package jyk.bcar.source
 
+import jyk.bcar.asset.CarImageProvider
 import jyk.bcar.automation.job.act.target.SyncUploadedCars
 import jyk.bcar.automation.job.act.target.SyncUploadedCarsRequest
 import jyk.bcar.automation.job.act.target.TargetAdminLogin
@@ -12,12 +13,11 @@ import jyk.bcar.port.SiteListings
 import jyk.bcar.port.TargetCarSession
 import jyk.bcar.port.TargetCarSite
 import org.springframework.stereotype.Component
-import org.springframework.web.reactive.function.client.WebClient
 
 @Component
 class PlaywrightTargetCarSite(
     private val runner: PlaywrightSessionRunner,
-    private val webClient: WebClient,
+    private val images: CarImageProvider,
 ) : TargetCarSite {
     override suspend fun <T> withSession(user: TargetAdminUser, block: suspend (TargetCarSession) -> T): T =
         runner.withSession { session ->
@@ -30,7 +30,7 @@ class PlaywrightTargetCarSite(
                     }
 
                     override suspend fun upload(source: UploadSource, price: Int, comment: String, submit: Boolean) {
-                        UploadCar(page, webClient).doAct(UploadCarRequest(source, user.registerUrl, price, comment, submit))
+                        UploadCar(page, images).doAct(UploadCarRequest(source, user.registerUrl, price, comment, submit))
                     }
                 })
             }
