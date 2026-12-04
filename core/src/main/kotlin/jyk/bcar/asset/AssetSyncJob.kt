@@ -1,0 +1,64 @@
+package jyk.bcar.asset
+
+import jyk.bcar.automation.job.AutomationJob
+import jyk.bcar.automation.job.result.JobResult
+import kotlinx.coroutines.CancellationException
+import java.net.URI
+
+data class AssetImageRequest(
+    val source: AssetSource,
+    val baseUri: URI,
+)
+
+data class FetchedAssetImage(
+    val bytes: ByteArray,
+    val contentType: String,
+)
+
+fun interface AssetImageFetcher {
+    suspend fun fetch(source: AssetSource, baseUri: URI): FetchedAssetImage
+}
+
+class AssetSourceHttpException(
+    val status: Int,
+    val retryAfter: String?,
+) : IllegalStateException("Asset source returned HTTP $status")
+
+data class AssetSyncResult(
+    val archived: Int,
+    val requested: Int,
+    val failure: String? = null,
+) : JobResult {
+    override val success: Boolean get() = failure == null
+    override val message: String get() = "archived $archived/$requested images" + (failure?.let { ", $it" } ?: "")
+}
+
+/** Processes an explicit batch sequentially. A failed batch can be submitted again using the same inputs. */
+class AssetSyncJob(
+    private val requests: List<AssetImageRequest>,
+    private val fetcher: AssetImageFetcher,
+    private val archive: ArchiveAsset,
+) : AutomationJob<AssetSyncResult> {
+    override val name = "asset-sync"
+
+    init {
+        require(requests.isNotEmpty())
+    }
+
+    override suspend fun execute(): AssetSyncResult {
+        for ((index, request) in requests.withIndex()) {
+            try {
+                val image = fetcher.fetch(request.source, request.baseUri)
+                archive.execute(request.source, image.bytes, image.contentType)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: AssetSourceHttpException) {
+                return AssetSyncResult(index, requests.size, "source HTTP ${ex.status}")
+            } catch (ex: Exception) {
+                // Source URLs may contain credentials. Job logs only identify the failure by type and position.
+                return AssetSyncResult(index, requests.size, ex.javaClass.simpleName)
+            }
+        }
+        return AssetSyncResult(requests.size, requests.size)
+    }
+}

@@ -14,6 +14,7 @@ dependencies {
     implementation("io.awspring.cloud:spring-cloud-aws-starter-secrets-manager")
     implementation("software.amazon.awssdk:batch")
     implementation("software.amazon.awssdk:dynamodb")
+    implementation("software.amazon.awssdk:s3")
     implementation("com.google.auth:google-auth-library-oauth2-http:1.23.0")
     implementation("com.google.api-client:google-api-client:2.6.0")
     implementation("com.google.apis:google-api-services-sheets:v4-rev20230815-2.0.0")

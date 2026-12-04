@@ -71,6 +71,7 @@ class ArchiveAsset(
     private val storage: AssetArchiveStorage,
     private val references: AssetReferenceRepository,
     private val clock: Clock = Clock.systemUTC(),
+    private val keyPrefix: String = "assets/sha256",
 ) {
     suspend fun execute(
         source: AssetSource,
@@ -84,7 +85,7 @@ class ArchiveAsset(
         val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(snapshot))
         val asset = ArchivedAsset(
             sha256 = hash,
-            objectKey = "assets/sha256/${hash.take(2)}/$hash",
+            objectKey = "$keyPrefix/${hash.take(2)}/$hash",
             contentType = contentType,
             sizeBytes = snapshot.size.toLong(),
         )

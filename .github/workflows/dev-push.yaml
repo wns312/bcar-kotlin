@@ -2,6 +2,12 @@ name: Dev Build and Push (Manual)
 
 on:
   workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Development image tag to update"
+        type: choice
+        options: [latest, asset-sync]
+        default: latest
 
 jobs:
   build_and_push:
@@ -46,18 +52,20 @@ jobs:
       - name: Docker Build (Dev)
         env:
           IMAGE_TAG_URI: ${{ secrets.ECR_REGISTRY }}/${{ secrets.ECR_REPOSITORY }}
+          DEV_IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
           IMAGE_TAG=${{ github.sha }}
           docker build \
             --build-arg JAR_FILE=app/build/libs/*.jar \
             -t ${{ env.IMAGE_TAG_URI }}:$IMAGE_TAG \
-            -t ${{ env.IMAGE_TAG_URI }}:latest \
+            -t "$IMAGE_TAG_URI:${DEV_IMAGE_TAG:-latest}" \
             .
 
       - name: Docker Push (Dev)
         env:
           IMAGE_TAG_URI: ${{ secrets.ECR_REGISTRY }}/${{ secrets.ECR_REPOSITORY }}
+          DEV_IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
           IMAGE_TAG=${{ github.sha }}
           docker push ${{ env.IMAGE_TAG_URI }}:$IMAGE_TAG
-          docker push ${{ env.IMAGE_TAG_URI }}:latest
+          docker push "$IMAGE_TAG_URI:${DEV_IMAGE_TAG:-latest}"
