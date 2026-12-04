@@ -1,0 +1,94 @@
+package jyk.bcar.asset
+
+import java.security.MessageDigest
+import java.time.Clock
+import java.time.Instant
+import java.util.HexFormat
+
+enum class AssetType {
+    VEHICLE_IMAGE,
+    PERFORMANCE_REPORT,
+    REGISTRATION_DOCUMENT,
+}
+
+/** The policy is evaluated per source reference, not per binary hash. */
+data class AssetSource(
+    val listingId: String,
+    val sourceUrl: String,
+    val type: AssetType,
+    val order: Int,
+) {
+    init {
+        require(listingId.isNotBlank())
+        require(sourceUrl.isNotBlank())
+        require(order >= 0)
+    }
+}
+
+data class ArchivedAsset(
+    val sha256: String,
+    val objectKey: String,
+    val contentType: String,
+    val sizeBytes: Long,
+)
+
+data class AssetReference(
+    val source: AssetSource,
+    val asset: ArchivedAsset,
+    val collectedAt: Instant,
+)
+
+fun interface AssetArchivePolicy {
+    /** Implementations must deny unknown retention rights. This never grants publication rights. */
+    fun canRetain(source: AssetSource): Boolean
+}
+
+interface AssetArchiveStorage {
+    /**
+     * Atomically create the private object if absent; an existing identical object is success.
+     * Implementations must not overwrite existing data and must fail on conflicting metadata.
+     */
+    suspend fun putIfAbsent(
+        asset: ArchivedAsset,
+        bytes: ByteArray,
+    )
+}
+
+interface AssetReferenceRepository {
+    /**
+     * Persist the reference idempotently using (source, asset.sha256) as identity.
+     * Return the existing reference on retry, preserving its original collection time.
+     */
+    suspend fun saveIfAbsent(reference: AssetReference): AssetReference
+}
+
+/**
+ * Archives already fetched and validated bytes. Network access and file validation belong
+ * to the ingestion adapter. Storage and reference writes are retryable, not transactional.
+ */
+class ArchiveAsset(
+    private val policy: AssetArchivePolicy,
+    private val storage: AssetArchiveStorage,
+    private val references: AssetReferenceRepository,
+    private val clock: Clock = Clock.systemUTC(),
+) {
+    suspend fun execute(
+        source: AssetSource,
+        bytes: ByteArray,
+        contentType: String,
+    ): AssetReference {
+        check(policy.canRetain(source)) { "Asset retention is not authorized" }
+        require(bytes.isNotEmpty())
+        require(contentType.isNotBlank())
+        val snapshot = bytes.copyOf()
+        val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(snapshot))
+        val asset = ArchivedAsset(
+            sha256 = hash,
+            objectKey = "assets/sha256/${hash.take(2)}/$hash",
+            contentType = contentType,
+            sizeBytes = snapshot.size.toLong(),
+        )
+        storage.putIfAbsent(asset, snapshot)
+        return references.saveIfAbsent(AssetReference(source, asset, clock.instant()))
+    }
+}
