@@ -71,6 +71,16 @@ class CarTest {
     }
 
     @Test
+    fun reconcileClearsPhotosWhenTheSourceListingIdChanges() {
+        val old = car("samePlate", detail = detail.copy(images = listOf("/previous.jpg")))
+        val fresh = car("samePlate").copy(detailPageNum = "2")
+        val result = Car.reconcile(listOf(old), listOf(fresh)).single()
+
+        assertEquals("2", result.detailPageNum)
+        assertEquals(null, result.detail)
+    }
+
+    @Test
     fun reconcileMarksUploadedForRemovalAndReleasesTheRest() {
         val existing = listOf(
             car("kept", assignedUserId = "u1", uploadStatus = UploadStatus.PENDING),

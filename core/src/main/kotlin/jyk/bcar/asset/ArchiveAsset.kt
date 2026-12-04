@@ -17,6 +17,7 @@ data class AssetSource(
     val sourceUrl: String,
     val type: AssetType,
     val order: Int,
+    val carNumber: String? = null,
 ) {
     init {
         require(listingId.isNotBlank())
@@ -36,6 +37,7 @@ data class AssetReference(
     val source: AssetSource,
     val asset: ArchivedAsset,
     val collectedAt: Instant,
+    val fetchedUrl: String? = null,
 )
 
 fun interface AssetArchivePolicy {
@@ -77,6 +79,7 @@ class ArchiveAsset(
         source: AssetSource,
         bytes: ByteArray,
         contentType: String,
+        fetchedUrl: String? = null,
     ): AssetReference {
         check(policy.canRetain(source)) { "Asset retention is not authorized" }
         require(bytes.isNotEmpty())
@@ -90,6 +93,6 @@ class ArchiveAsset(
             sizeBytes = snapshot.size.toLong(),
         )
         storage.putIfAbsent(asset, snapshot)
-        return references.saveIfAbsent(AssetReference(source, asset, clock.instant()))
+        return references.saveIfAbsent(AssetReference(source, asset, clock.instant(), fetchedUrl))
     }
 }

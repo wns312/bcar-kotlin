@@ -90,6 +90,28 @@ class AssetArchiveAdaptersTest {
         assertEquals(1, references.items.size)
     }
 
+    @Test
+    fun `saved vehicle photo retains its raw URL and the first fetched URL`() = runTest {
+        val objects = FakeR2()
+        val references = FakeDynamoDb()
+        val archive = ArchiveAsset(
+            { true },
+            R2AssetArchiveStorage(objects.client, "private-archive"),
+            DynamoDbAssetReferenceRepository(references.client, "asset-history"),
+        )
+        val vehicle = source.copy(carNumber = "12가1234", sourceUrl = "http://images.example/photo.png")
+        val firstUrl = "https://images.example/photo.png"
+
+        val first = archive.execute(vehicle, bytes, "image/png", firstUrl)
+        val retry = archive.execute(vehicle, bytes, "image/png", "https://cdn.example/photo.png")
+
+        assertEquals(first, retry)
+        val saved = references.items.values.single()
+        assertEquals(vehicle.carNumber, saved.getValue("carNumber").s())
+        assertEquals(vehicle.sourceUrl, saved.getValue("sourceUrl").s())
+        assertEquals(firstUrl, saved.getValue("fetchedUrl").s())
+    }
+
     private class FakeR2 {
         val client: S3Client = mock(S3Client::class.java, CALLS_REAL_METHODS)
         val items = mutableMapOf<String, Pair<PutObjectRequest, ByteArray>>()

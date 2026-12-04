@@ -48,7 +48,25 @@ class HttpAssetImageFetcherTest {
         assertEquals(listOf("/img/photo?raw=%2f", "/img/photo?new=%2F"), requests)
         assertEquals(requests.map { "https://source.example$it" }, checked.map(URI::toString))
         assertEquals("image/png", image.contentType)
+        assertEquals("https://source.example/img/photo?new=%2F", image.fetchedUrl)
         assertContentEquals(png, image.bytes)
+    }
+
+    @Test
+    fun `stored HTTP images are fetched over HTTPS when the host is approved`() = runBlocking {
+        val png = ByteArrayOutputStream()
+            .apply { ImageIO.write(BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB), "png", this) }
+            .toByteArray()
+        respond("/photo") { send(200, png) }
+        val checked = mutableListOf<URI>()
+        val fetcher = fetcher(upgradeHttp = true) { _, uri -> checked.add(uri) }
+
+        assertFailsWith<IllegalArgumentException> { fetcher.fetch(source("http://evil.example/photo"), base) }
+        val result = fetcher.fetch(source("http://source.example:80/photo"), base)
+
+        assertEquals(listOf(URI("https://source.example/photo")), checked)
+        assertEquals("https://source.example/photo", result.fetchedUrl)
+        assertContentEquals(png, result.bytes)
     }
 
     @Test
@@ -112,10 +130,11 @@ class HttpAssetImageFetcherTest {
 
     private fun fetcher(
         maxBytes: Int = 1024,
+        upgradeHttp: Boolean = false,
         canFetch: (AssetSource, URI) -> Boolean = { _, _ -> true },
     ): HttpAssetImageFetcher {
         val client = HttpClient.newConnection().followRedirect(false).disableRetry(true)
-        return HttpAssetImageFetcher(setOf("source.example"), canFetch, maxBytes, Duration.ofSeconds(5)) { uri ->
+        return HttpAssetImageFetcher(setOf("source.example"), canFetch, maxBytes, Duration.ofSeconds(5), upgradeHttp) { uri ->
             val target = "http://127.0.0.1:${server.address.port}${uri.rawPath}"
             val query = uri.rawQuery?.let { "?$it" }.orEmpty()
             client.get().uri(URI(target + query))

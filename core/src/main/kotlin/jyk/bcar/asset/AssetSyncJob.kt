@@ -13,6 +13,7 @@ data class AssetImageRequest(
 data class FetchedAssetImage(
     val bytes: ByteArray,
     val contentType: String,
+    val fetchedUrl: String? = null,
 )
 
 fun interface AssetImageFetcher {
@@ -49,7 +50,7 @@ class AssetSyncJob(
         for ((index, request) in requests.withIndex()) {
             try {
                 val image = fetcher.fetch(request.source, request.baseUri)
-                archive.execute(request.source, image.bytes, image.contentType)
+                archive.execute(request.source, image.bytes, image.contentType, image.fetchedUrl)
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: AssetSourceHttpException) {

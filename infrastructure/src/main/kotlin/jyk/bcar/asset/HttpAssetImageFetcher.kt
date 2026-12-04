@@ -22,6 +22,7 @@ class HttpAssetImageFetcher internal constructor(
     private val canFetch: (AssetSource, URI) -> Boolean,
     private val maxBytes: Int,
     private val timeout: Duration,
+    private val upgradeHttp: Boolean = false,
     private val get: (URI) -> HttpClient.ResponseReceiver<*>,
 ) : AssetImageFetcher {
     constructor(
@@ -29,11 +30,13 @@ class HttpAssetImageFetcher internal constructor(
         canFetch: (AssetSource, URI) -> Boolean,
         maxBytes: Int = 10 * 1024 * 1024,
         timeout: Duration = Duration.ofSeconds(20),
+        upgradeHttp: Boolean = false,
     ) : this(
         allowedHosts,
         canFetch,
         maxBytes,
         timeout,
+        upgradeHttp,
         sourceClient().let { client -> { uri -> client.get().uri(uri) } },
     )
 
@@ -47,18 +50,18 @@ class HttpAssetImageFetcher internal constructor(
 
     override suspend fun fetch(source: AssetSource, baseUri: URI): FetchedAssetImage {
         require(source.type == AssetType.VEHICLE_IMAGE) { "Only vehicle images are supported" }
-        val bytes = withTimeout(timeout.toMillis()) { download(source, baseUri) }
+        val (fetchedUri, bytes) = withTimeout(timeout.toMillis()) { download(source, baseUri) }
         val contentType = withContext(Dispatchers.Default) { imageContentType(bytes) }
-        return FetchedAssetImage(bytes, contentType)
+        return FetchedAssetImage(bytes, contentType, fetchedUri.toASCIIString())
     }
 
-    private suspend fun download(source: AssetSource, baseUri: URI): ByteArray {
+    private suspend fun download(source: AssetSource, baseUri: URI): Pair<URI, ByteArray> {
         var uri = resolve(baseUri, source.sourceUrl)
         var redirects = 0
         while (true) {
             check(canFetch(source, uri)) { "Asset collection is not authorized" }
             when (val response = request(uri)) {
-                is Response.Body -> return response.bytes
+                is Response.Body -> return uri to response.bytes
                 is Response.Redirect -> {
                     check(redirects < MAX_REDIRECTS) { "Too many asset redirects" }
                     redirects++
@@ -77,11 +80,12 @@ class HttpAssetImageFetcher internal constructor(
             base.resolve(relative)
         }.normalize()
         val host = resolved.host?.lowercase()
+        val https = resolved.scheme.equals("https", ignoreCase = true) && resolved.port in setOf(-1, 443)
+        val upgradable = upgradeHttp &&
+            resolved.scheme.equals("http", ignoreCase = true) &&
+            resolved.port in setOf(-1, 80)
         require(
-            resolved.scheme.equals("https", ignoreCase = true) &&
-                host in allowedHosts &&
-                resolved.rawUserInfo == null &&
-                resolved.port in setOf(-1, 443),
+            (https || upgradable) && host in allowedHosts && resolved.rawUserInfo == null,
         ) { "Asset URL must use HTTPS on an approved host" }
         val path = resolved.rawPath.ifEmpty { "/" }
         val query = resolved.rawQuery?.let { "?$it" }.orEmpty()
