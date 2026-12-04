@@ -1,0 +1,76 @@
+package jyk.bcar.asset
+
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Test
+import java.net.URI
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class AssetBackfillJobTest {
+    private val rows = listOf(
+        AssetBackfillRow("a", AssetVehicle("a", "100", listOf("/a.jpg"))),
+        AssetBackfillRow("b", AssetVehicle("b", "101", listOf("/b-1.jpg", "/b-2.jpg"))),
+        AssetBackfillRow("c", AssetVehicle("c", "102", listOf("/c.jpg"))),
+    )
+    private val baseUri = URI("https://source.example/")
+    private val stored = mutableMapOf<AssetSource, AssetReference>()
+    private val archive = ArchiveAsset(
+        { true },
+        object : AssetArchiveStorage {
+            override suspend fun putIfAbsent(asset: ArchivedAsset, bytes: ByteArray) = Unit
+        },
+        object : AssetReferenceRepository {
+            override suspend fun saveIfAbsent(reference: AssetReference): AssetReference =
+                stored.getOrPut(reference.source) { reference }
+        },
+    )
+
+    @Test
+    fun resumesAtTheIncompleteVehicleAndDoesNotSaveItsCompletedImageTwice() = runTest {
+        val attempts = mutableListOf<String>()
+        val checkpoints = mutableListOf<Pair<String?, Boolean>>()
+        var rateLimited = true
+        val job = AssetBackfillJob(
+            { source, _ ->
+                attempts.add(source.sourceUrl)
+                if (rateLimited && source.sourceUrl == "/b-2.jpg") throw AssetSourceHttpException(429, "60")
+                FetchedAssetImage(byteArrayOf(1, 2, 3), "image/jpeg")
+            },
+            archive,
+            { it.imageRequests(baseUri) },
+        )
+
+        val first = job.execute(AssetBackfillPage(rows, hasMore = false)) { key, done -> checkpoints.add(key to done) }
+        assertFalse(first.success)
+        assertEquals(listOf("/a.jpg", "/b-1.jpg", "/b-2.jpg"), attempts)
+        assertEquals(listOf<Pair<String?, Boolean>>("a" to false), checkpoints)
+        val previous = stored.values.single { it.source.sourceUrl == "/b-1.jpg" }
+
+        rateLimited = false
+        val remaining = rows.dropWhile { it.carNumber != checkpoints.single().first }.drop(1)
+        val retry = job.execute(AssetBackfillPage(remaining, hasMore = false)) { key, done -> checkpoints.add(key to done) }
+        assertTrue(retry.success)
+        assertEquals(listOf("/b-1.jpg", "/b-2.jpg", "/c.jpg"), attempts.drop(3))
+        assertEquals(listOf("a" to false, "b" to false, "c" to false, null to true), checkpoints)
+        assertEquals(previous, stored.getValue(previous.source))
+        assertEquals(4, stored.size)
+    }
+
+    @Test
+    fun reportsMissingAndExcludedPhotosAndLeavesTheNextPagePending() = runTest {
+        val checkpoints = mutableListOf<Pair<String?, Boolean>>()
+        val job = AssetBackfillJob(
+            { _, _ -> throw AssetSourceHttpException(404, null) },
+            archive,
+            { it.imageRequests(baseUri).take(1) },
+        )
+
+        val result = job.execute(AssetBackfillPage(listOf(rows[1]), hasMore = true)) { key, done -> checkpoints.add(key to done) }
+        assertTrue(result.success)
+        assertContains(checkNotNull(result.message), "1 missing at source, 1 URLs outside the allowlist")
+        assertEquals(listOf<Pair<String?, Boolean>>("b" to false), checkpoints)
+        assertTrue(stored.isEmpty())
+    }
+}
