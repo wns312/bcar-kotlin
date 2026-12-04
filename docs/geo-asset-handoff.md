@@ -74,10 +74,10 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 2026-12-04에 `bcar-image-storage`에서 실제 어댑터를 검증했다. 최초 PUT이 성공했고, 같은 키에 다른 바이트를 조건부 PUT하면 HTTP 412가 반환됐다. 같은 바이트의 재저장은 성공했으며, GET으로 원본과 SHA-256 메타데이터를 확인했다. 검증용 객체를 삭제한 뒤 HEAD 404를 확인하고 단기 계정 토큰을 폐기했다.
 - `DynamoDbAssetReferenceRepository`는 별도 테이블의 문자열 키 `listingId`(파티션)와 `referenceId`(정렬)를 사용한다. 정렬 키는 유형, 순서, SHA-256, 원천 URL을 바탕으로 계산한다. 실패 후 재시도와 같은 바이트의 재수집은 최초 저장된 시각을 유지한다. `listingId`는 호출자가 확정된 원천 매물 식별 정책에 따라 제공한다.
 - 2026-12-04에 개발용 Terraform으로 `bcar-dev-asset-references`를 생성했다. 서울 리전에서 테이블이 활성 상태이며 삭제 보호와 시점 복구가 켜져 있고 TTL이 꺼져 있음을 확인했다.
-- `bcar-dev` 시크릿의 현재 버전에 검증된 개발용 R2 자격증명과 공용 버킷 설정을 추가했다. 사용할 속성은 `bcar.asset.r2.access-key-id`, `bcar.asset.r2.secret-access-key`, `bcar.asset.r2.endpoint`, `bcar.asset.r2.bucket`이다. 개발용 토큰의 만료는 2027-03-04 21:35 KST다. 운영 연결 시 `bcar-prod`에 운영용 토큰과 같은 버킷·엔드포인트를 설정한다.
+- `bcar-dev` 시크릿의 현재 버전에 검증된 개발용 R2 자격증명과 공용 버킷 설정을 추가했다. 사용할 속성은 `bcar.asset.r2.access-key-id`, `bcar.asset.r2.secret-access-key`, `bcar.asset.r2.endpoint`, `bcar.asset.r2.bucket`이다. 개발용 토큰의 만료는 2027-03-04 21:35 KST다. 운영 연결 시 전용 `bcar-prod-asset-r2` 시크릿에 운영용 키와 공용 버킷·엔드포인트를 설정한다.
 - 현장 검증에는 승인된 원천 호스트·계약 및 샘플이 필요하다. 실제 파일 형식·용량과 문서 응답 유형을 확인한 뒤 지원 형식을 확장한다. 주기적 재검증과 백오프·실패 기록은 AssetSyncJob에서 연결한다.
 
-## 개발용 AssetSyncJob
+## AssetSyncJob
 
 - `bcar-dev-asset-sync-job`은 개발 ECR의 `asset-sync` 이미지 태그와 별도 실행 역할을 사용한다. 참조 테이블의 `PutItem`, 합성 검증에 사용하는 `asset-probe:*` 참조의 조회·삭제, `bcar-dev` 시크릿 조회를 허용한다. 수동으로 제출하며 기존 잡 체인과 연결하지 않는다.
 - `--job=asset-sync --next=false` 실행에는 수집·보관이 승인된 `bcar.asset.images` 항목을 1~100개 제공한다. 항목은 `listing-id`, `source-url`, `order`, `base-uri`, `allowed-urls`를 포함한다. `allowed-urls`에는 실제 요청 URL과 승인된 리다이렉트 목적지를 각각 정규화된 절대 HTTPS URL로 적는다. 작업은 목록 순서대로 진행하고 실패하면 정지한다. 기존 참조를 유지한 채 같은 입력을 재실행할 수 있다.
@@ -97,6 +97,12 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 실제 실행은 차량별 완료 위치를 참조 테이블의 `asset-backfill:{실행 ID}`에 저장한다. 같은 실행 ID와 원천 설정으로 이어서 제출한다. 같은 실행 ID에 대한 동시 동작을 막는다. Batch가 강제 종료되어 실행 잠금이 남으면 처음 잠금을 획득한 시각에서 최대 35분 뒤에 같은 ID로 재개할 수 있다.
 - 각 원천 HTTP 요청 전에 1초를 대기한다. 404·410은 원본이 없는 사진으로 집계하고 다음 사진을 처리한다. 403·429 및 기타 오류는 해당 차량에서 중단한다. 이전에 완료한 차량은 넘어가며, 재개한 차량에서 다시 받은 사진은 동일 바이트일 경우 기존 R2 물체와 참조를 재사용한다. 실행 결과는 사진 수와 처리 바이트를 출력한다. 처리 바이트에는 재사용한 파일도 포함된다.
 - 진행 중인 차량 테이블을 읽으므로 최초 수집은 특정 시점의 스냅샷을 보장하지 않는다. 스캔 시작 후 추가·변경된 레코드는 이후 신규·변경 수집 단계에서 처리한다.
+
+### 운영용 수동 수집
+
+- 운영 Terraform은 `bcar-prod-asset-references`, `bcar-prod-asset-sync-job`, 전용 실행 역할, R2 자격증명용 `bcar-prod-asset-r2` 시크릿을 만든다. 운영 차량 테이블은 기존 기본키 조회와 스캔을 사용한다. 운영 잡은 `--car-number`나 `--asset-backfill`로 실행한다.
+- Cloudflare R2의 **Account API token**을 만들고 **Object Read & Write**를 `bcar-image-storage` 한 버킷으로 제한한다. 발급한 Access Key ID와 Secret Access Key, R2 HTTPS 엔드포인트, 버킷 이름을 운영 전용 시크릿의 `bcar.asset.r2.access-key-id`, `bcar.asset.r2.secret-access-key`, `bcar.asset.r2.endpoint`, `bcar.asset.r2.bucket`에 넣는다. [Cloudflare R2 인증 안내](https://developers.cloudflare.com/r2/api/tokens/)
+- 첫 운영 실행은 승인된 호스트와 기존 상세 페이지 기준 주소를 지정하고, `--job=asset-sync --next=false --asset-backfill=prod-pilot --asset-backfill-limit=2 --asset-dry-run=true`로 대상으로 잡힌 차량과 사진 수를 확인한다. 같은 실행 ID로 실수집 한 건씩 두 번 실행해 처리 시간·바이트, 참조 기록과 진행 위치를 확인한 뒤 전체 수집 범위를 검토한다.
 
 ### 사진 저장 비용 실측
 

@@ -33,7 +33,7 @@ import java.time.Duration
 import java.util.HexFormat
 
 @Configuration(proxyBeanMethods = false)
-@Profile("dev")
+@Profile("dev", "asset-sync-prod")
 @ConditionalOnProperty(name = ["job"], havingValue = "asset-sync")
 class AssetSyncConfiguration {
     @Bean
@@ -52,6 +52,11 @@ class AssetSyncConfiguration {
             requireNotNull(it.toIntOrNull()) { "--asset-backfill-limit must be a number" }
         }
         val includeInactive = args.boolOption("asset-backfill-include-inactive", default = false)
+        if (environment.matchesProfiles("asset-sync-prod")) {
+            require(!probe && listingId == null && settings.images.isEmpty()) {
+                "Production asset sync accepts --car-number or --asset-backfill"
+            }
+        }
         require(backfillId != null || backfillLimit == null && !args.containsOption("asset-backfill-include-inactive")) {
             "Backfill options require --asset-backfill"
         }

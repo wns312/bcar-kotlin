@@ -1,3 +1,15 @@
+locals {
+  prod_asset_sync = var.environment == "prod" && var.asset_reference_table_enabled
+}
+
+resource "aws_secretsmanager_secret" "asset_r2" {
+  count       = local.prod_asset_sync ? 1 : 0
+  name        = "${local.name_prefix}-asset-r2"
+  description = "Private R2 credentials for the ${local.name_prefix} asset sync job."
+
+  tags = local.tags
+}
+
 resource "aws_dynamodb_table" "asset_references" {
   count                       = var.asset_reference_table_enabled ? 1 : 0
   name                        = "${local.name_prefix}-asset-references"
@@ -58,6 +70,7 @@ resource "aws_iam_role_policy" "asset_sync" {
           Null                      = { "dynamodb:LeadingKeys" = "false" }
         }
       },
+      ], var.environment == "dev" ? [
       {
         Effect   = "Allow"
         Action   = ["dynamodb:Query", "dynamodb:DeleteItem"]
@@ -67,16 +80,23 @@ resource "aws_iam_role_policy" "asset_sync" {
           Null                      = { "dynamodb:LeadingKeys" = "false" }
         }
       }
-      ], var.asset_vehicle_lookup_enabled ? [
+      ] : [], [
       {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:Scan"]
         Resource = aws_dynamodb_table.cars.arn
       },
+      ], var.asset_vehicle_lookup_enabled ? [
       {
         Effect   = "Allow"
         Action   = ["dynamodb:Query"]
         Resource = "${aws_dynamodb_table.cars.arn}/index/detailPageNum-index"
+      }
+      ] : [], local.prod_asset_sync ? [
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"]
+        Resource = aws_secretsmanager_secret.asset_r2[0].arn
       }
     ] : [])
   })
@@ -88,9 +108,15 @@ resource "aws_batch_job_definition" "asset_sync" {
   type                  = "container"
   platform_capabilities = ["FARGATE"]
   container_properties = jsonencode(merge(local.container_properties, {
-    image      = "${aws_ecr_repository.app.repository_url}:asset-sync"
+    image      = local.prod_asset_sync ? local.container_properties.image : "${aws_ecr_repository.app.repository_url}:asset-sync"
     jobRoleArn = aws_iam_role.asset_sync[0].arn
     command    = ["--job=asset-sync", "--next=false"]
+    environment = local.prod_asset_sync ? [
+      {
+        name  = "SPRING_PROFILES_ACTIVE"
+        value = "prod,asset-sync-prod"
+      }
+    ] : local.container_properties.environment
   }))
 
   retry_strategy {

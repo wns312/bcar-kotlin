@@ -1,0 +1,7 @@
+spring:
+  config:
+    import: "aws-secretsmanager:bcar-prod-asset-r2"
+
+bcar:
+  asset:
+    reference-table: bcar-prod-asset-references

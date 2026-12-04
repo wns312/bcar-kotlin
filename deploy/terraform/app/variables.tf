@@ -47,7 +47,7 @@ variable "asset_reference_table_enabled" {
 
 variable "asset_vehicle_lookup_enabled" {
   type        = bool
-  description = "Add the source listing lookup index and allow the asset job to read selected vehicles."
+  description = "Add the source listing lookup index and allow the asset job to query it."
   default     = false
 }
 
