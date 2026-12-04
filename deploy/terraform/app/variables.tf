@@ -45,6 +45,12 @@ variable "asset_reference_table_enabled" {
   default     = false
 }
 
+variable "asset_vehicle_lookup_enabled" {
+  type        = bool
+  description = "Add the source listing lookup index and allow the asset job to read selected vehicles."
+  default     = false
+}
+
 variable "pipeline_schedule" {
   type        = string
   description = "collect-draft 라운드를 여는 Scheduler cron(Asia/Seoul). null이면 스케줄을 만들지 않는다."

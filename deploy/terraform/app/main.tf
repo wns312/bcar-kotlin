@@ -216,11 +216,28 @@ resource "aws_dynamodb_table" "cars" {
     type = "S"
   }
 
+  dynamic "attribute" {
+    for_each = var.asset_vehicle_lookup_enabled ? [1] : []
+    content {
+      name = "detailPageNum"
+      type = "S"
+    }
+  }
+
   # 희소 인덱스: 할당된 차량만 들어간다
   global_secondary_index {
     name            = "assignedUserId-index"
     hash_key        = "assignedUserId"
     projection_type = "ALL"
+  }
+
+  dynamic "global_secondary_index" {
+    for_each = var.asset_vehicle_lookup_enabled ? [1] : []
+    content {
+      name            = "detailPageNum-index"
+      hash_key        = "detailPageNum"
+      projection_type = "KEYS_ONLY"
+    }
   }
 
   tags = local.tags

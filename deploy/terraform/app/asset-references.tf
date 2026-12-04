@@ -38,7 +38,7 @@ resource "aws_iam_role_policy" "asset_sync" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect   = "Allow"
         Action   = ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"]
@@ -58,7 +58,18 @@ resource "aws_iam_role_policy" "asset_sync" {
           Null                      = { "dynamodb:LeadingKeys" = "false" }
         }
       }
-    ]
+      ], var.asset_vehicle_lookup_enabled ? [
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = aws_dynamodb_table.cars.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query"]
+        Resource = "${aws_dynamodb_table.cars.arn}/index/detailPageNum-index"
+      }
+    ] : [])
   })
 }
 
