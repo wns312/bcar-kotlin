@@ -18,24 +18,31 @@ class DynamoDbAssetReferenceRepository(
     override suspend fun saveIfAbsent(reference: AssetReference): AssetReference = withContext(Dispatchers.IO) {
         val source = reference.source
         val asset = reference.asset
-        val identity = "${source.type.name}|${source.order}|${asset.sha256}|${source.sourceUrl}"
+        val legacyIdentity = "${source.type.name}|${source.order}|${asset.sha256}|${source.sourceUrl}"
+        val identity = source.carNumber?.let { "vehicle|${it.length}:$it|$legacyIdentity" } ?: legacyIdentity
         val referenceId = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(identity.encodeToByteArray()))
-        val item = mapOf(
-            "listingId" to AttributeValue.fromS(source.listingId),
-            "referenceId" to AttributeValue.fromS(referenceId),
-            "sourceUrl" to AttributeValue.fromS(source.sourceUrl),
-            "type" to AttributeValue.fromS(source.type.name),
-            "order" to AttributeValue.fromN(source.order.toString()),
-            "sha256" to AttributeValue.fromS(asset.sha256),
-            "objectKey" to AttributeValue.fromS(asset.objectKey),
-            "contentType" to AttributeValue.fromS(asset.contentType),
-            "sizeBytes" to AttributeValue.fromN(asset.sizeBytes.toString()),
-        )
+        val item = buildMap {
+            put("listingId", AttributeValue.fromS(source.listingId))
+            put("referenceId", AttributeValue.fromS(referenceId))
+            put("sourceUrl", AttributeValue.fromS(source.sourceUrl))
+            put("type", AttributeValue.fromS(source.type.name))
+            put("order", AttributeValue.fromN(source.order.toString()))
+            put("sha256", AttributeValue.fromS(asset.sha256))
+            put("objectKey", AttributeValue.fromS(asset.objectKey))
+            put("contentType", AttributeValue.fromS(asset.contentType))
+            put("sizeBytes", AttributeValue.fromN(asset.sizeBytes.toString()))
+            source.carNumber?.let { put("carNumber", AttributeValue.fromS(it)) }
+        }
+        val collected = buildMap {
+            putAll(item)
+            put("collectedAt", AttributeValue.fromS(reference.collectedAt.toString()))
+            reference.fetchedUrl?.let { put("fetchedUrl", AttributeValue.fromS(it)) }
+        }
         try {
             client.putItem {
                 it
                     .tableName(tableName)
-                    .item(item + ("collectedAt" to AttributeValue.fromS(reference.collectedAt.toString())))
+                    .item(collected)
                     .conditionExpression("attribute_not_exists(referenceId)")
                     .returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
             }
@@ -45,7 +52,10 @@ class DynamoDbAssetReferenceRepository(
             check(item.all { (name, value) -> existing[name] == value }) {
                 "Existing archive reference metadata conflicts with the requested reference"
             }
-            reference.copy(collectedAt = Instant.parse(existing.getValue("collectedAt").s()))
+            reference.copy(
+                collectedAt = Instant.parse(existing.getValue("collectedAt").s()),
+                fetchedUrl = existing["fetchedUrl"]?.s(),
+            )
         }
     }
 }

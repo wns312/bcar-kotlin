@@ -82,3 +82,10 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - `bcar-dev-asset-sync-job`은 개발 ECR의 `asset-sync` 이미지 태그와 별도 실행 역할을 사용한다. 참조 테이블의 `PutItem`, 합성 검증에 사용하는 `asset-probe:*` 참조의 조회·삭제, `bcar-dev` 시크릿 조회를 허용한다. 수동으로 제출하며 기존 잡 체인과 연결하지 않는다.
 - `--job=asset-sync --next=false` 실행에는 수집·보관이 승인된 `bcar.asset.images` 항목을 1~100개 제공한다. 항목은 `listing-id`, `source-url`, `order`, `base-uri`, `allowed-urls`를 포함한다. `allowed-urls`에는 실제 요청 URL과 승인된 리다이렉트 목적지를 각각 정규화된 절대 HTTPS URL로 적는다. 작업은 목록 순서대로 진행하고 실패하면 정지한다. 기존 참조를 유지한 채 같은 입력을 재실행할 수 있다.
 - `--job=asset-sync --next=false --asset-probe=true`는 이미지 입력 목록을 비운 상태에서 실행한다. 합성 PNG를 `probes/sha256/`에 두 번 저장해 R2 원본과 DynamoDB 참조가 유지되는지 확인하고, 검증용 객체와 참조를 정리한다.
+
+### 기존 차량 한 대 지정
+
+- `--job=asset-sync --next=false --car-number=12가1234` 또는 `--job=asset-sync --next=false --listing-id=12345678`로 한 대를 선택한다. `--listing-id`에는 원천 매물 번호인 `detailPageNum`(m_no)을 넣는다. 차량번호는 기본키, 매물 번호는 개발용 `detailPageNum-index`로 조회한다. 두 방식 모두 현재 차량 레코드의 `detail.images`만 읽으며 사진 순서를 유지한다. 한 매물 번호가 여러 차량에 연결되어 있으면 차량번호를 지정한다.
+- `--asset-dry-run=true`를 붙이면 차량 조회와 저장된 사진 개수만 확인한다. 사진 다운로드와 아카이브 쓰기는 실제 실행에서 수행한다.
+- 실제 실행에는 수집·보관이 승인된 `bcar.asset.vehicle-source.base-uri`와 `bcar.asset.vehicle-source.allowed-image-hosts`를 설정한다. DB의 HTTP 주소도 승인된 호스트의 HTTPS로 요청한다. DynamoDB에는 `thebestcar:{detailPageNum}`, 차량번호, 입력 URL, 실제 응답 URL, 사진 순서를 기록한다.
+- 원천 매물 번호 변경 이후에는 기존 사진을 새 번호에 연결하지 않도록 상세 데이터를 재수집 대상으로 돌린다. 기존에 저장된 사진 주소가 원천의 최신 사진인지, 과거에도 정확한 매물과 연결돼 있었는지는 별도 확인이 필요하다.
