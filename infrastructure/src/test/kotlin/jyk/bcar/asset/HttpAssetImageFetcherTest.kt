@@ -1,0 +1,145 @@
+package jyk.bcar.asset
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Test
+import reactor.netty.http.client.HttpClient
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.net.InetSocketAddress
+import java.net.URI
+import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
+import javax.imageio.ImageIO
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class HttpAssetImageFetcherTest {
+    private val base = URI("https://source.example/listing/detail")
+    private val requests = CopyOnWriteArrayList<String>()
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply { start() }
+
+    @AfterEach
+    fun stopServer() = server.stop(0)
+
+    @Test
+    fun `normalizes relative URLs and checks each redirect before decoding the image`() = runBlocking {
+        val png = ByteArrayOutputStream()
+            .apply {
+                ImageIO.write(BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", this)
+            }.toByteArray()
+        respond("/img/photo") {
+            when (requestURI.rawQuery) {
+                "raw=%2f" -> redirect("?new=%2F")
+                "new=%2F" -> {
+                    responseHeaders.set("Content-Type", "application/octet-stream")
+                    send(200, png)
+                }
+                else -> sendResponseHeaders(404, -1)
+            }
+        }
+        val checked = mutableListOf<URI>()
+        val image = fetcher { _, uri -> checked.add(uri) }.fetch(source("../img/photo?raw=%2f#thumbnail"), base)
+
+        assertEquals(listOf("/img/photo?raw=%2f", "/img/photo?new=%2F"), requests)
+        assertEquals(requests.map { "https://source.example$it" }, checked.map(URI::toString))
+        assertEquals("image/png", image.contentType)
+        assertContentEquals(png, image.bytes)
+    }
+
+    @Test
+    fun `rejects unapproved collection or document requests before any network access`() = runBlocking {
+        assertFailsWith<IllegalStateException> { fetcher { _, _ -> false }.fetch(source("/photo"), base) }
+        for (url in listOf("http://source.example/a", "//evil.example/a", "//user@source.example/a", "//source.example:8443/a")) {
+            assertFailsWith<IllegalArgumentException> { fetcher().fetch(source(url), base) }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            fetcher().fetch(source("/report").copy(type = AssetType.PERFORMANCE_REPORT), base)
+        }
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun `stops at a redirect whose destination has no permission`() = runBlocking {
+        respond("/photo") { redirect("/another") }
+        assertFailsWith<IllegalStateException> {
+            fetcher { _, uri -> uri.path == "/photo" }.fetch(source("/photo"), base)
+        }
+        assertEquals(listOf("/photo"), requests)
+    }
+
+    @Test
+    fun `rejects redirects to an unapproved host`() = runBlocking {
+        respond("/photo") { redirect("https://evil.example/elsewhere") }
+        assertFailsWith<IllegalArgumentException> { fetcher().fetch(source("/photo"), base) }
+        assertEquals(listOf("/photo"), requests)
+    }
+
+    @Test
+    fun `surfaces throttling and denial without retries`() = runBlocking {
+        for (status in listOf(403, 429)) {
+            respond("/$status") {
+                responseHeaders.set("Retry-After", "60")
+                sendResponseHeaders(status, -1)
+            }
+            val failure = assertFailsWith<AssetSourceHttpException> { fetcher().fetch(source("/$status"), base) }
+            assertEquals(status, failure.status)
+            assertEquals("60", failure.retryAfter)
+        }
+        assertEquals(listOf("/403", "/429"), requests)
+    }
+
+    @Test
+    fun `rejects non-image content and enforces byte limits with or without content length`() = runBlocking {
+        respond("/html") {
+            responseHeaders.set("Content-Type", "image/jpeg")
+            send(200, "<html>Access denied</html>".encodeToByteArray())
+        }
+        respond("/declared") { send(200, ByteArray(128)) }
+        respond("/chunked") {
+            sendResponseHeaders(200, 0)
+            responseBody.use { it.write(ByteArray(128)) }
+        }
+        assertFailsWith<IllegalArgumentException> { fetcher().fetch(source("/html"), base) }
+        for (path in listOf("/declared", "/chunked")) {
+            assertFailsWith<IllegalArgumentException> { fetcher(maxBytes = 64).fetch(source(path), base) }
+        }
+    }
+
+    private fun fetcher(
+        maxBytes: Int = 1024,
+        canFetch: (AssetSource, URI) -> Boolean = { _, _ -> true },
+    ): HttpAssetImageFetcher {
+        val client = HttpClient.newConnection().followRedirect(false).disableRetry(true)
+        return HttpAssetImageFetcher(setOf("source.example"), canFetch, maxBytes, Duration.ofSeconds(5)) { uri ->
+            val target = "http://127.0.0.1:${server.address.port}${uri.rawPath}"
+            val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+            client.get().uri(URI(target + query))
+        }
+    }
+
+    private fun source(url: String) = AssetSource("listing", url, AssetType.VEHICLE_IMAGE, 0)
+
+    private fun respond(path: String, handler: HttpExchange.() -> Unit) {
+        server.createContext(path) { exchange ->
+            exchange.use {
+                requests.add(it.requestURI.toString())
+                handler(it)
+            }
+        }
+    }
+
+    private fun HttpExchange.redirect(location: String) {
+        responseHeaders.set("Location", location)
+        sendResponseHeaders(302, -1)
+    }
+
+    private fun HttpExchange.send(status: Int, bytes: ByteArray) {
+        sendResponseHeaders(status, bytes.size.toLong())
+        responseBody.use { it.write(bytes) }
+    }
+}

@@ -13,9 +13,11 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core")
+    implementation(platform("software.amazon.awssdk:bom:2.31.63"))
+    implementation("software.amazon.awssdk:dynamodb")
+    implementation("software.amazon.awssdk:s3")
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     // Application context tests replace these external boundaries with mocks.
-    testImplementation(platform("software.amazon.awssdk:bom:2.31.63"))
     testImplementation("software.amazon.awssdk:auth")
     testImplementation("software.amazon.awssdk:regions")
     testImplementation("com.google.apis:google-api-services-sheets:v4-rev20230815-2.0.0")

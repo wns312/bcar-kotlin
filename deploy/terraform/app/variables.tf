@@ -39,6 +39,12 @@ variable "batch_detail_max_vcpus" {
   default     = 2
 }
 
+variable "asset_reference_table_enabled" {
+  type        = bool
+  description = "Provision the separate table for private asset archive references."
+  default     = false
+}
+
 variable "pipeline_schedule" {
   type        = string
   description = "collect-draft 라운드를 여는 Scheduler cron(Asia/Seoul). null이면 스케줄을 만들지 않는다."

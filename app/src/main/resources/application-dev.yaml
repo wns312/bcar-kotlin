@@ -1,3 +1,7 @@
 spring:
   config:
     import: "aws-secretsmanager:bcar-dev"
+
+bcar:
+  asset:
+    reference-table: bcar-dev-asset-references

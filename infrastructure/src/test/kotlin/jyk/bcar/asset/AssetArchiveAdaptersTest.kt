@@ -1,0 +1,148 @@
+package jyk.bcar.asset
+
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Test
+import org.mockito.ArgumentMatchers.any
+import org.mockito.Mockito.CALLS_REAL_METHODS
+import org.mockito.Mockito.doAnswer
+import org.mockito.Mockito.mock
+import software.amazon.awssdk.core.sync.RequestBody
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
+import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
+import software.amazon.awssdk.services.dynamodb.model.PutItemResponse
+import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
+import software.amazon.awssdk.services.s3.S3Client
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse
+import software.amazon.awssdk.services.s3.model.PutObjectRequest
+import software.amazon.awssdk.services.s3.model.PutObjectResponse
+import software.amazon.awssdk.services.s3.model.S3Exception
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+
+class AssetArchiveAdaptersTest {
+    private val source = AssetSource("source:listing", "/same-photo.png?token=%2F", AssetType.VEHICLE_IMAGE, 0)
+    private val bytes = byteArrayOf(1, 2, 3)
+    private val now = Instant.parse("2026-12-04T00:00:00Z")
+
+    @Test
+    fun `retry after DynamoDB failure reuses the R2 object and preserves the first saved timestamp`() = runTest {
+        val objects = FakeR2()
+        val references = FakeDynamoDb()
+        val storage = R2AssetArchiveStorage(objects.client, "private-archive")
+        val repository = DynamoDbAssetReferenceRepository(references.client, "asset-history")
+        val first = ArchiveAsset({ true }, storage, repository, Clock.fixed(now, ZoneOffset.UTC))
+        val later = ArchiveAsset({ true }, storage, repository, Clock.fixed(now.plusSeconds(60), ZoneOffset.UTC))
+
+        references.failNextWrite = true
+        assertFailsWith<IllegalStateException> { first.execute(source, bytes, "image/png") }
+        assertEquals(1, objects.items.size)
+        assertEquals(0, references.items.size)
+
+        val saved = first.execute(source, bytes, "image/png")
+        assertEquals(saved, later.execute(source, bytes, "image/png"))
+        assertContentEquals(bytes, objects.items.getValue(saved.asset.objectKey).second)
+        assertEquals(
+            "Uonfc331cyb83SJZevsfrA==",
+            objects.items
+                .getValue(saved.asset.objectKey)
+                .first
+                .contentMD5(),
+        )
+        assertEquals(1, objects.items.size)
+        assertEquals(1, references.items.size)
+
+        later.execute(source.copy(order = 1), bytes, "image/png")
+        later.execute(source.copy(listingId = "different:listing"), bytes, "image/png")
+        later.execute(source, byteArrayOf(4, 5, 6), "image/png")
+        assertEquals(2, objects.items.size)
+        assertEquals(4, references.items.size)
+    }
+
+    @Test
+    fun `existing R2 objects with conflicting metadata are never overwritten`() = runTest {
+        val objects = FakeR2()
+        val references = FakeDynamoDb()
+        val archive = ArchiveAsset(
+            { true },
+            R2AssetArchiveStorage(objects.client, "private-archive"),
+            DynamoDbAssetReferenceRepository(references.client, "asset-history"),
+        )
+
+        val saved = archive.execute(source, bytes, "image/png")
+        assertFailsWith<IllegalStateException> {
+            archive.execute(source.copy(order = 1), bytes, "image/jpeg")
+        }
+
+        assertEquals(
+            "image/png",
+            objects.items
+                .getValue(saved.asset.objectKey)
+                .first
+                .contentType(),
+        )
+        assertEquals(1, references.items.size)
+    }
+
+    private class FakeR2 {
+        val client: S3Client = mock(S3Client::class.java, CALLS_REAL_METHODS)
+        val items = mutableMapOf<String, Pair<PutObjectRequest, ByteArray>>()
+
+        init {
+            doAnswer {
+                val request = it.getArgument<PutObjectRequest>(0)
+                val payload = it.getArgument<RequestBody>(1).contentStreamProvider().newStream().use { body ->
+                    body.readAllBytes()
+                }
+                assertEquals("private-archive", request.bucket())
+                assertEquals("*", request.ifNoneMatch())
+                if (items.putIfAbsent(request.key(), request to payload) != null) {
+                    throw S3Exception.builder().statusCode(412).build()
+                }
+                PutObjectResponse.builder().build()
+            }.`when`(client).putObject(any(PutObjectRequest::class.java), any(RequestBody::class.java))
+
+            doAnswer {
+                val request = it.getArgument<HeadObjectRequest>(0)
+                val (stored, payload) = items.getValue(request.key())
+                assertEquals("private-archive", request.bucket())
+                HeadObjectResponse
+                    .builder()
+                    .metadata(stored.metadata())
+                    .contentType(stored.contentType())
+                    .contentLength(payload.size.toLong())
+                    .build()
+            }.`when`(client).headObject(any(HeadObjectRequest::class.java))
+        }
+    }
+
+    private class FakeDynamoDb {
+        val client: DynamoDbClient = mock(DynamoDbClient::class.java, CALLS_REAL_METHODS)
+        val items = mutableMapOf<Pair<String, String>, Map<String, AttributeValue>>()
+        var failNextWrite = false
+
+        init {
+            doAnswer {
+                val request = it.getArgument<PutItemRequest>(0)
+                assertEquals("asset-history", request.tableName())
+                assertEquals("attribute_not_exists(referenceId)", request.conditionExpression())
+                assertEquals(ReturnValuesOnConditionCheckFailure.ALL_OLD, request.returnValuesOnConditionCheckFailure())
+                if (failNextWrite) {
+                    failNextWrite = false
+                    error("Simulated DynamoDB failure")
+                }
+                val item = request.item()
+                val key = item.getValue("listingId").s() to item.getValue("referenceId").s()
+                val existing = items.putIfAbsent(key, item)
+                if (existing != null) throw ConditionalCheckFailedException.builder().item(existing).build()
+                PutItemResponse.builder().build()
+            }.`when`(client).putItem(any(PutItemRequest::class.java))
+        }
+    }
+}
