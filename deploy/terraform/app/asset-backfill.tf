@@ -4,6 +4,7 @@ data "aws_caller_identity" "asset_backfill" {
 
 locals {
   asset_backfill_name = "${local.name_prefix}-asset-backfill"
+  asset_backfill_arn  = local.prod_asset_sync ? "arn:aws:states:${var.region}:${data.aws_caller_identity.asset_backfill[0].account_id}:stateMachine:${local.asset_backfill_name}" : null
 }
 
 resource "aws_iam_role" "asset_backfill" {
@@ -18,8 +19,8 @@ resource "aws_iam_role" "asset_backfill" {
       Action    = "sts:AssumeRole"
       Condition = {
         StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.asset_backfill[0].account_id }
-        ArnEquals = {
-          "aws:SourceArn" = "arn:aws:states:${var.region}:${data.aws_caller_identity.asset_backfill[0].account_id}:stateMachine:${local.asset_backfill_name}"
+        ArnLike = {
+          "aws:SourceArn" = [local.asset_backfill_arn, "${local.asset_backfill_arn}/*"]
         }
       }
     }]
@@ -41,7 +42,7 @@ resource "aws_iam_role_policy" "asset_backfill" {
         Action = ["batch:SubmitJob", "batch:TagResource"]
         Resource = [
           aws_batch_job_queue.main.arn,
-          aws_batch_job_definition.asset_sync[0].arn,
+          aws_batch_job_definition.asset_shard[0].arn,
           "arn:aws:batch:${var.region}:${data.aws_caller_identity.asset_backfill[0].account_id}:job/*"
         ]
         Condition = {
@@ -68,12 +69,16 @@ resource "aws_iam_role_policy" "asset_backfill" {
       },
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem"]
-        Resource = aws_dynamodb_table.asset_references[0].arn
-        Condition = {
-          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["asset-backfill:*"] }
-          Null                      = { "dynamodb:LeadingKeys" = "false" }
-        }
+        Action   = ["states:StartExecution"]
+        Resource = local.asset_backfill_arn
+      },
+      {
+        Effect = "Allow"
+        Action = ["states:DescribeExecution", "states:StopExecution"]
+        Resource = [
+          "arn:aws:states:${var.region}:${data.aws_caller_identity.asset_backfill[0].account_id}:execution:${local.asset_backfill_name}:*",
+          "arn:aws:states:${var.region}:${data.aws_caller_identity.asset_backfill[0].account_id}:execution:${local.asset_backfill_name}/*:*"
+        ]
       }
     ]
   })
@@ -87,9 +92,8 @@ resource "aws_sfn_state_machine" "asset_backfill" {
 
   definition = templatefile("${path.module}/asset-backfill.asl.json.tftpl", {
     workflow_name    = local.asset_backfill_name
-    reference_table  = aws_dynamodb_table.asset_references[0].name
     batch_queue      = aws_batch_job_queue.main.arn
-    batch_definition = aws_batch_job_definition.asset_sync[0].arn
+    batch_definition = aws_batch_job_definition.asset_shard[0].arn
   })
 
   depends_on = [aws_iam_role_policy.asset_backfill]

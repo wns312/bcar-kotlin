@@ -25,6 +25,7 @@ class HttpAssetImageFetcher internal constructor(
     private val timeout: Duration,
     private val upgradeHttp: Boolean = false,
     private val requestDelay: Duration = Duration.ZERO,
+    private val requestGate: DynamoDbAssetRequestGate? = null,
     private val get: (URI) -> HttpClient.ResponseReceiver<*>,
 ) : AssetImageFetcher {
     constructor(
@@ -34,6 +35,7 @@ class HttpAssetImageFetcher internal constructor(
         timeout: Duration = Duration.ofSeconds(20),
         upgradeHttp: Boolean = false,
         requestDelay: Duration = Duration.ZERO,
+        requestGate: DynamoDbAssetRequestGate? = null,
     ) : this(
         allowedHosts,
         canFetch,
@@ -41,6 +43,7 @@ class HttpAssetImageFetcher internal constructor(
         timeout,
         upgradeHttp,
         requestDelay,
+        requestGate,
         sourceClient().let { client -> { uri -> client.get().uri(uri) } },
     )
 
@@ -55,7 +58,11 @@ class HttpAssetImageFetcher internal constructor(
 
     override suspend fun fetch(source: AssetSource, baseUri: URI): FetchedAssetImage {
         require(source.type == AssetType.VEHICLE_IMAGE) { "Only vehicle images are supported" }
-        val (fetchedUri, bytes) = withTimeout(timeout.toMillis()) { download(source, baseUri) }
+        val (fetchedUri, bytes) = if (requestGate == null) {
+            withTimeout(timeout.toMillis()) { download(source, baseUri) }
+        } else {
+            download(source, baseUri)
+        }
         val contentType = withContext(Dispatchers.Default) { imageContentType(bytes) }
         return FetchedAssetImage(bytes, contentType, fetchedUri.toASCIIString())
     }
@@ -70,7 +77,14 @@ class HttpAssetImageFetcher internal constructor(
         while (true) {
             check(canFetch(source, uri)) { "Asset collection is not authorized" }
             delay(requestDelay.toMillis())
-            when (val response = request(uri)) {
+            requestGate?.acquire()
+            val response = try {
+                if (requestGate == null) request(uri) else withTimeout(timeout.toMillis()) { request(uri) }
+            } catch (ex: AssetSourceHttpException) {
+                requestGate?.pauseOn(ex)
+                throw ex
+            }
+            when (response) {
                 is Response.Body -> return uri to response.bytes
                 is Response.Redirect -> {
                     check(redirects < MAX_REDIRECTS) { "Too many asset redirects" }

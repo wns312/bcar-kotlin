@@ -1,5 +1,5 @@
 {
-  "Comment": "Resume active vehicle photo batches from their DynamoDB checkpoint.",
+  "Comment": "Collect independent groups of active vehicles in parallel.",
   "QueryLanguage": "JSONata",
   "StartAt": "ValidateInput",
   "States": {
@@ -7,104 +7,71 @@
       "Type": "Choice",
       "Choices": [
         {
-          "Condition": "{% $type($states.input.runId) = 'string' and $contains($states.input.runId, /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/) and $type($states.input.rowsPerBatch) = 'number' and $floor($states.input.rowsPerBatch) = $states.input.rowsPerBatch and $states.input.rowsPerBatch >= 1 and $states.input.rowsPerBatch <= 25 and $type($states.input.maxBatches) = 'number' and $floor($states.input.maxBatches) = $states.input.maxBatches and $states.input.maxBatches >= 1 and $states.input.maxBatches <= 500 %}",
-          "Next": "Initialize"
+          "Condition": "{% $not($type($states.input.runId) = 'string' and $contains($states.input.runId, /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/)) %}",
+          "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $not($type($states.input.firstShard) = 'number' and $floor($states.input.firstShard) = $states.input.firstShard and $states.input.firstShard >= 0 and $states.input.firstShard <= 999) %}",
+          "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $not($type($states.input.lastShard) = 'number' and $floor($states.input.lastShard) = $states.input.lastShard and $states.input.lastShard >= $states.input.firstShard and $states.input.lastShard <= 999) %}",
+          "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $not($type($states.input.maxConcurrency) = 'number' and $floor($states.input.maxConcurrency) = $states.input.maxConcurrency and $states.input.maxConcurrency >= 1 and $states.input.maxConcurrency <= 4) %}",
+          "Next": "InvalidInput"
         }
       ],
-      "Default": "InvalidInput"
+      "Default": "CollectShards"
     },
     "InvalidInput": {
       "Type": "Fail",
       "Error": "InvalidAssetBackfillInput",
-      "Cause": "Provide a runId, rowsPerBatch (1-25), and maxBatches (1-500)."
+      "Cause": "Provide a runId, an inclusive firstShard and lastShard (0-999), and maxConcurrency (1-4)."
     },
-    "Initialize": {
-      "Type": "Pass",
-      "Assign": {
+    "CollectShards": {
+      "Type": "Map",
+      "Items": "{% [$states.input.firstShard..$states.input.lastShard] %}",
+      "ItemSelector": {
         "runId": "{% $states.input.runId %}",
-        "rowsPerBatch": "{% $states.input.rowsPerBatch %}",
-        "maxBatches": "{% $states.input.maxBatches %}",
-        "batches": 0
+        "shard": "{% $states.context.Map.Item.Value %}"
       },
-      "Next": "ReadCheckpoint"
-    },
-    "ReadCheckpoint": {
-      "Type": "Task",
-      "Resource": "arn:aws:states:::dynamodb:getItem",
-      "Arguments": {
-        "TableName": "${reference_table}",
-        "Key": {
-          "listingId": { "S": "{% 'asset-backfill:' & $runId %}" },
-          "referenceId": { "S": "progress" }
+      "MaxConcurrency": "{% $states.input.maxConcurrency %}",
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "DISTRIBUTED",
+          "ExecutionType": "STANDARD"
         },
-        "ConsistentRead": true,
-        "ProjectionExpression": "runScope, scanComplete"
-      },
-      "Output": "{% $states.result %}",
-      "Next": "CheckProgress"
-    },
-    "CheckProgress": {
-      "Type": "Choice",
-      "Choices": [
-        {
-          "Condition": "{% $states.input.Item.scanComplete.BOOL = true %}",
-          "Next": "Complete"
-        },
-        {
-          "Condition": "{% $batches > 0 and $not($exists($states.input.Item.runScope.S)) %}",
-          "Next": "CheckpointMissing"
-        },
-        {
-          "Condition": "{% $batches >= $maxBatches %}",
-          "Next": "BatchLimitReached"
-        }
-      ],
-      "Default": "CollectBatch"
-    },
-    "CheckpointMissing": {
-      "Type": "Fail",
-      "Error": "AssetBackfillCheckpointMissing",
-      "Cause": "The Batch job completed without a DynamoDB checkpoint."
-    },
-    "CollectBatch": {
-      "Type": "Task",
-      "Resource": "arn:aws:states:::batch:submitJob.sync",
-      "Arguments": {
-        "JobName": "{% '${workflow_name}-' & $runId & '-' & $string($batches + 1) %}",
-        "JobQueue": "${batch_queue}",
-        "JobDefinition": "${batch_definition}",
-        "Tags": {
-          "AssetBackfillWorkflow": "${workflow_name}"
-        },
-        "ContainerOverrides": {
-          "Command": [
-            "--job=asset-sync",
-            "--next=false",
-            "{% '--asset-backfill=' & $runId %}",
-            "{% '--asset-backfill-limit=' & $string($rowsPerBatch) %}",
-            "--bcar.asset.vehicle-source.base-uri=https://thebestcar.kr/car/carView.html",
-            "--bcar.asset.vehicle-source.allowed-image-hosts[0]=image.carmodoo.com"
-          ]
+        "StartAt": "CollectShard",
+        "States": {
+          "CollectShard": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::batch:submitJob.sync",
+            "Arguments": {
+              "JobName": "{% '${workflow_name}-' & $states.input.runId & '-' & $string($states.input.shard) %}",
+              "JobQueue": "${batch_queue}",
+              "JobDefinition": "${batch_definition}",
+              "Tags": {
+                "AssetBackfillWorkflow": "${workflow_name}"
+              },
+              "ContainerOverrides": {
+                "Command": [
+                  "--job=asset-sync",
+                  "--next=false",
+                  "{% '--asset-backfill=' & $states.input.runId %}",
+                  "{% '--asset-backfill-shard=' & $string($states.input.shard) %}",
+                  "--bcar.asset.vehicle-source.base-uri=https://thebestcar.kr/car/carView.html",
+                  "--bcar.asset.vehicle-source.allowed-image-hosts[0]=image.carmodoo.com"
+                ]
+              }
+            },
+            "Output": {},
+            "End": true
+          }
         }
       },
-      "Output": {},
-      "Next": "CountBatch"
-    },
-    "CountBatch": {
-      "Type": "Pass",
-      "Assign": {
-        "batches": "{% $batches + 1 %}"
-      },
-      "Next": "ReadCheckpoint"
-    },
-    "Complete": {
-      "Type": "Pass",
-      "Output": "{% {'runId': $runId, 'batchesCompleted': $batches, 'complete': true} %}",
-      "End": true
-    },
-    "BatchLimitReached": {
-      "Type": "Pass",
-      "Output": "{% {'runId': $runId, 'batchesCompleted': $batches, 'complete': false} %}",
+      "Output": "{% {'runId': $states.input.runId, 'shardsCompleted': $count($states.result)} %}",
       "End": true
     }
   }

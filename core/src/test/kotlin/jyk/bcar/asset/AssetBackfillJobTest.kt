@@ -73,4 +73,27 @@ class AssetBackfillJobTest {
         assertEquals(listOf<Pair<String?, Boolean>>("b" to false), checkpoints)
         assertTrue(stored.isEmpty())
     }
+
+    @Test
+    fun finishesAnIndependentShardUsingTheCursorFromEachPage() = runTest {
+        val checkpoints = mutableListOf<Pair<String?, Boolean>>()
+        val job = AssetBackfillJob(
+            { _, _ -> FetchedAssetImage(byteArrayOf(1, 2, 3), "image/jpeg") },
+            archive,
+            { it.imageRequests(baseUri) },
+        )
+        val result = job.executePages(
+            readPage = {
+                when (checkpoints.lastOrNull()?.first) {
+                    null -> AssetBackfillPage(rows.take(2), hasMore = true)
+                    "b" -> AssetBackfillPage(rows.drop(2), hasMore = false)
+                    else -> error("Unexpected page cursor")
+                }
+            },
+            advance = { cursor, done -> checkpoints.add(cursor to done) },
+        )
+        assertTrue(result.success)
+        assertEquals(listOf("a" to false, "b" to false, "c" to false, null to true), checkpoints)
+        assertEquals(4, stored.size)
+    }
 }

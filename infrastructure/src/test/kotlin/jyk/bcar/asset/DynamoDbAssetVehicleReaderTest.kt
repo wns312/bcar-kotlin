@@ -78,6 +78,19 @@ class DynamoDbAssetVehicleReaderTest {
         assertTrue(all.hasMore)
     }
 
+    @Test
+    fun shardScanReusesTheCursorWithinItsOwnSegment() = runTest {
+        doAnswer {
+            val request = it.getArgument<ScanRequest>(0)
+            assertEquals(17, request.segment())
+            assertEquals(1000, request.totalSegments())
+            assertEquals(key("previous"), request.exclusiveStartKey())
+            ScanResponse.builder().build()
+        }.`when`(client).scan(any(ScanRequest::class.java))
+
+        assertEquals(AssetBackfillPage(emptyList(), hasMore = false), reader.backfillPage("previous", 25, false, shard = 17))
+    }
+
     private fun stubCars(cars: Map<String, Map<String, AttributeValue>>) {
         doAnswer {
             val request = it.getArgument<GetItemRequest>(0)
