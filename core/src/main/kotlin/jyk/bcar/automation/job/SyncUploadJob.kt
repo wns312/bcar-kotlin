@@ -57,15 +57,17 @@ class SyncUploadJob(
         check(index >= 0) { "Unknown --user '$userId'. Sheet has ${users.size} users." }
 
         val user = users[index]
-        val delete = options.delete
-        val nextUserId = users.getOrNull(index + 1)?.id
+        val previewCarNumber = options.archivePreviewCarNumber
+        val preview = previewCarNumber != null
+        val delete = options.delete && !preview
+        val nextUserId = if (preview) null else users.getOrNull(index + 1)?.id
         val cars = carRepository.findByAssignedUser(user.id)
         val expected = cars.filter { it.uploadStatus != UploadStatus.NEEDS_REMOVAL }
         logger.info(
             "Syncing ${user.id} (${user.targetSite}): 할당 ${cars.size}대, 사이트에 있어야 할 ${expected.size}대, delete=$delete",
         )
 
-        val submit = options.submit
+        val submit = options.submit && !preview
         val limit = options.limit
         val now = Instant.now()
 
@@ -78,12 +80,13 @@ class SyncUploadJob(
                 val updates = cars.mapNotNull {
                     it.syncedWith(onSite = it.carNumber in synced.found, now = now, paid = it.carNumber in synced.paid)
                 }
-                carRepository.saveAll(updates)
+                if (!preview) carRepository.saveAll(updates)
 
                 val byNumber = updates.associateBy { it.carNumber }
                 val pending = cars
                     .map { byNumber[it.carNumber] ?: it }
                     .filter { it.isUploadable(uploadPolicy.maxAttempts) }
+                    .filter { previewCarNumber == null || it.carNumber == previewCarNumber }
                     .take(limit)
                 val uploaded = upload(session, user, pending, submit)
                 Outcome(synced.found.size, synced.deleted.size, updates.count { it.assignedUserId == null }, uploaded)
@@ -98,6 +101,21 @@ class SyncUploadJob(
                 nextUserId = nextUserId,
                 success = false,
                 message = "user=${user.id} failed: ${e.message}",
+            )
+        }
+
+        if (preview) {
+            val previewed = outcome.upload.uploaded == 1
+            return@withContext SyncUploadResult(
+                userId = user.id,
+                onSite = outcome.onSite,
+                failed = outcome.upload.failed,
+                success = previewed,
+                message = if (previewed) {
+                    "R2 form preview completed for $previewCarNumber"
+                } else {
+                    "R2 form preview failed for $previewCarNumber. Check vehicle eligibility and form logs."
+                },
             )
         }
 
@@ -155,7 +173,8 @@ class SyncUploadJob(
                 )
                 save(car.markUploaded(Instant.now()))
                 uploaded++
-                logger.info("올림 $uploaded/${cars.size}: ${car.carNumber} ${car.title}")
+                val action = if (submit) "올림" else "폼 작성"
+                logger.info("$action $uploaded/${cars.size}: ${car.carNumber} ${car.title}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: UploadQuotaExhausted) {

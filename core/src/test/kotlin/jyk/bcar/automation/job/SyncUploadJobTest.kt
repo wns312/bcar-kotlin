@@ -120,6 +120,39 @@ class SyncUploadJobTest {
     }
 
     @Test
+    fun archivePreviewOnlyFillsTheSelectedFormWithoutPersistingSiteState() = runTest {
+        val cars = RecordingCars(listOf(pending("already-there"), pending("other"), pending("selected")))
+        val site = FakeSite(listings = SiteListings(setOf("already-there"), emptyList(), emptySet()))
+
+        val result = job(cars, site, SyncUploadOptions(targetUser.id, archivePreviewCarNumber = "selected")).execute()
+
+        assertTrue(result.success)
+        assertEquals(0, result.uploaded)
+        assertEquals(null, result.nextUserId)
+        assertEquals(false, site.delete)
+        assertEquals(
+            "selected",
+            site.uploads
+                .single()
+                .source.car.carNumber,
+        )
+        assertFalse(site.uploads.single().submit)
+        assertTrue(cars.saved.isEmpty())
+    }
+
+    @Test
+    fun archivePreviewFailsWhenTheSelectedVehicleIsAlreadyOnTheSite() = runTest {
+        val cars = RecordingCars(listOf(pending("already-there"), pending("other")))
+        val site = FakeSite(listings = SiteListings(setOf("already-there"), emptyList(), emptySet()))
+
+        val result = job(cars, site, SyncUploadOptions(targetUser.id, archivePreviewCarNumber = "already-there")).execute()
+
+        assertFalse(result.success)
+        assertTrue(site.uploads.isEmpty())
+        assertTrue(cars.saved.isEmpty())
+    }
+
+    @Test
     fun syncReleasesRemovedAssignmentsAndKeepsPaidListingsOutOfUploads() = runTest {
         val cars = RecordingCars(
             listOf(

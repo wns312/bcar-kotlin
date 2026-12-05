@@ -8,6 +8,7 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertSame
 
 class ArchiveFirstCarImageProviderTest {
@@ -29,7 +30,8 @@ class ArchiveFirstCarImageProviderTest {
             ArchivedAsset(sha256Hex(bytes[0]), "front", "image/jpeg", 2),
             ArchivedAsset(sha256Hex(bytes[1]), "inside", "image/png", 2),
         )
-        val provider = ArchiveFirstCarImageProvider(
+
+        fun provider(requireArchive: Boolean) = ArchiveFirstCarImageProvider(
             { _, _ ->
                 sourceCalls++
                 fallbackImages
@@ -43,8 +45,9 @@ class ArchiveFirstCarImageProviderTest {
                 { versions -> versions.reversed().associateWith { objects[it.source.order] } },
                 { asset -> if (missingObject && asset.objectKey == "inside") null else bytes[objects.indexOf(asset)] },
             ),
+            requireArchive = requireArchive,
         )
-        val set = provider.load(car, 2)
+        val set = provider(requireArchive = true).load(car, 2)
         assertEquals(0, sourceCalls)
         assertEquals(listOf(0, 1), set.map(CarUploadImage::order))
         assertEquals(listOf("image/jpeg", "image/png"), set.map(CarUploadImage::contentType))
@@ -52,7 +55,9 @@ class ArchiveFirstCarImageProviderTest {
         assertContentEquals(bytes[1], set[1].bytes)
 
         missingObject = true
-        assertSame(fallbackImages, provider.load(car, 2))
+        assertFailsWith<IllegalStateException> { provider(requireArchive = true).load(car, 2) }
+        assertEquals(0, sourceCalls)
+        assertSame(fallbackImages, provider(requireArchive = false).load(car, 2))
         assertEquals(1, sourceCalls)
     }
 }

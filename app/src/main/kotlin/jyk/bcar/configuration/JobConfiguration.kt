@@ -24,6 +24,7 @@ import jyk.bcar.repository.CategoryTreeRepository
 import jyk.bcar.repository.ExcludedAgencyRepository
 import jyk.bcar.repository.PipelineControlRepository
 import jyk.bcar.repository.UserRepository
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.ApplicationArguments
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -84,8 +85,19 @@ class JobConfiguration {
         categories: CategoryTreeRepository,
         properties: UploadProperties,
         args: ApplicationArguments,
+        @Value("\${upload.image-shadow.archive-preview:false}") archivePreview: Boolean = false,
+        @Value("\${upload.image-shadow.enabled:false}") imageArchiveEnabled: Boolean = false,
     ): SyncUploadJob {
-        val options = if (args.option("job") == "sync-upload") {
+        val options = if (archivePreview) {
+            require(imageArchiveEnabled && args.option("job") == "sync-upload" && !args.boolOption("next", default = true)) {
+                "An R2 form preview requires enabled image archiving and --job=sync-upload --next=false."
+            }
+            val user = requireNotNull(args.option("user")?.takeIf(String::isNotBlank)) { "An R2 form preview requires --user." }
+            val carNumber = requireNotNull(args.option("car-number")?.takeIf(String::isNotBlank)) {
+                "An R2 form preview requires --car-number."
+            }
+            SyncUploadOptions(userId = user, limit = 1, archivePreviewCarNumber = carNumber)
+        } else if (args.option("job") == "sync-upload") {
             SyncUploadOptions(
                 userId = args.option("user"),
                 delete = args.boolOption("delete", default = true),

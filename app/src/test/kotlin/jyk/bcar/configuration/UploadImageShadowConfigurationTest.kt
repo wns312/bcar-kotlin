@@ -36,5 +36,8 @@ class UploadImageShadowConfigurationTest {
         enabled.withPropertyValues("upload.image-shadow.prefer-archive=true").run {
             assertThat(it.getBean(CarImageProvider::class.java)).isInstanceOf(ArchiveFirstCarImageProvider::class.java)
         }
+        enabled.withPropertyValues("upload.image-shadow.archive-preview=true").run {
+            assertThat(it.getBean(CarImageProvider::class.java)).isInstanceOf(ArchiveFirstCarImageProvider::class.java)
+        }
     }
 }

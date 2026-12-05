@@ -9,14 +9,15 @@ class ArchiveFirstCarImageProvider(
     private val source: CarImageProvider,
     private val current: CurrentVehiclePhotoLookup,
     private val stored: StoredCarImageProvider,
+    private val requireArchive: Boolean = false,
 ) : CarImageProvider {
     private val logger = LoggerFactory.getLogger(javaClass)
 
     override suspend fun load(car: Car, limit: Int): List<CarUploadImage> {
         val urls = car.detail?.images.orEmpty()
-        if (!car.isActive || car.detailPageNum.isBlank() || urls.isEmpty() || limit == 0) return source.load(car, limit)
+        if (!car.isActive || car.detailPageNum.isBlank() || urls.isEmpty() || limit == 0) return loadSource(car, limit)
         val vehicle = AssetVehicle(car.carNumber, car.detailPageNum, urls)
-        val expected = urls.indices.take(limit).map { order -> vehicle.imageSource(order) ?: return source.load(car, limit) }
+        val expected = urls.indices.take(limit).map { order -> vehicle.imageSource(order) ?: return loadSource(car, limit) }
         val fromArchive = try {
             withTimeoutOrNull(6_000) {
                 val versions = current.findCurrent(vehicle, expected) ?: return@withTimeoutOrNull null
@@ -33,7 +34,12 @@ class ArchiveFirstCarImageProvider(
             logger.info("Loaded archived upload photos, images={}", fromArchive.size)
             return fromArchive
         }
-        logger.info("Using source upload photos, required={}", expected.size)
+        if (!requireArchive) logger.info("Using source upload photos, required={}", expected.size)
+        return loadSource(car, limit)
+    }
+
+    private suspend fun loadSource(car: Car, limit: Int): List<CarUploadImage> {
+        check(!requireArchive) { "R2 does not contain a complete verified set of photos for this vehicle." }
         return source.load(car, limit)
     }
 }

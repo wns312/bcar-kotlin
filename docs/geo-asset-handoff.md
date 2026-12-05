@@ -127,3 +127,10 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 매물 등록 잡은 `upload.image-shadow.enabled=true`에 `upload.image-shadow.prefer-archive=true`를 함께 설정했을 때 R2 사진을 우선 읽는다. 등록 잡은 차량번호·매물 번호·현재 사진 목록을 대조한 뒤, 폼에 첨부할 앞 16장 모두의 참조와 원본 해시를 확인한다. 이 중 하나라도 확인할 수 없으면 등록 잡은 해당 차량의 사진 전체를 기존 원천 공급자에서 받는다.
 - 기존 수집분에 현재 버전 기록이 없으면, 매물 등록 잡은 각 사진 순서와 원천 URL에 저장된 버전이 하나씩인 경우 그 사진을 사용한다. 사진 버전이 여러 개이거나 기록된 현재 사진 목록과 차량 사진 목록이 다르면 등록 잡이 원천 사진을 받는다.
 - 등록 잡에는 환경별 참조 테이블의 `dynamodb:GetItem`(현재 버전), `dynamodb:Query`(기존 참조), `dynamodb:BatchGetItem`(선택된 버전)과 R2 Object Read 권한을 설정한다. 등록 잡의 기본 공급자는 원천 사진을 읽으며, 운영 설정 변경과 실제 등록 시험은 별도로 진행한다.
+
+### 운영 등록 폼 드라이런
+
+- 운영 Terraform을 적용하면 `bcar-prod-upload-r2-preview-job`과 전용 실행 역할, `bcar-prod-upload-r2` 시크릿이 생긴다. 이 역할은 차량·사진 참조를 조회하고 실행에 필요한 시크릿을 읽는다.
+- Cloudflare R2 **Account API token**의 **Object Read only** 권한을 `bcar-image-storage` 버킷으로 제한한다. 운영 시크릿 `bcar-prod-upload-r2`에는 `upload.image-shadow.r2.endpoint`, `upload.image-shadow.r2.bucket`, `upload.image-shadow.r2.access-key-id`, `upload.image-shadow.r2.secret-access-key`를 JSON 키로 저장한다.
+- GitHub Actions의 **Preview R2 photos in production registration form**에서 교차로 계정 ID와 그 계정에 할당된 활성 차량의 차량번호를 입력한다. 매물 등록 잡은 해당 차량이 새로 등록 가능한지 확인하고, R2에서 확인한 사진을 원래 순서대로 교차로 폼에 첨부한 뒤 제출 직전에 멈춘다. 매물 상태는 DynamoDB에 저장하지 않는다. 차량이 등록 대상이 아니거나 R2 사진을 모두 확인할 수 없으면 실행은 실패한다.
+- 실행이 성공하면 Batch 로그에 `Loaded archived upload photos`, `Attached ... photos to the registration form`, `R2 form preview completed`가 차례로 남는다.
