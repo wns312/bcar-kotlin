@@ -191,8 +191,10 @@ class UploadCar(
         logger.info("Submitting free registration with {} uploaded photos", attached)
         val response = page.waitForResponse({ reply ->
             val url = URI.create(reply.url())
-            reply.request().method() == "POST" && url.scheme == action.scheme &&
-                url.authority == action.authority && url.path == action.path
+            reply.request().method() == "POST" &&
+                url.scheme == action.scheme &&
+                url.authority == action.authority &&
+                url.path == action.path
         }) { button.click() }
         check(response.status() in 200..399) { "The registration form returned HTTP ${response.status()}" }
         response.finished()
