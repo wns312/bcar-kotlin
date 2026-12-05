@@ -16,7 +16,9 @@ class DynamoDbAssetReferenceRepository(
     private val client: DynamoDbClient,
     private val tableName: String,
 ) : AssetReferenceRepository,
-    AssetReferenceLookup {
+    AssetReferenceLookup,
+    CurrentVehiclePhotoWriter,
+    CurrentVehiclePhotoLookup {
     override suspend fun saveIfAbsent(reference: AssetReference): AssetReference = withContext(Dispatchers.IO) {
         val source = reference.source
         val asset = reference.asset
@@ -85,6 +87,92 @@ class DynamoDbAssetReferenceRepository(
         }
         error("Archive reference lookup did not process all requested keys")
     }
+
+    override suspend fun saveCurrent(photos: CurrentVehiclePhotos): Unit = withContext(Dispatchers.IO) {
+        val observedAt = AttributeValue.fromN(photos.observedAt.toEpochMilli().toString())
+        val item = currentKey(photos.listingId, photos.carNumber) + mapOf(
+            "carNumber" to AttributeValue.fromS(photos.carNumber),
+            "photoListHash" to AttributeValue.fromS(photos.photoListHash),
+            "observedAtMs" to observedAt,
+            "versionsByOrder" to AttributeValue.fromM(
+                photos.versionsByOrder.mapKeys { it.key.toString() }.mapValues { AttributeValue.fromS(it.value) },
+            ),
+        )
+        try {
+            client.putItem {
+                it
+                    .tableName(tableName)
+                    .item(item)
+                    .conditionExpression("attribute_not_exists(referenceId) OR observedAtMs < :observed")
+                    .expressionAttributeValues(mapOf(":observed" to observedAt))
+            }
+        } catch (_: ConditionalCheckFailedException) {
+            // A concurrent collection already recorded an equal or newer observation.
+        }
+    }
+
+    override suspend fun findCurrent(vehicle: AssetVehicle, sources: List<AssetSource>): List<AssetVersion>? = withContext(Dispatchers.IO) {
+        require(sources.all { vehicle.imageSource(it.order) == it })
+        if (sources.isEmpty()) return@withContext emptyList()
+        val current = client
+            .getItem {
+                it
+                    .tableName(tableName)
+                    .key(currentKey(vehicle.listingId, vehicle.carNumber))
+                    .consistentRead(true)
+                    .overrideConfiguration { c -> c.apiCallTimeout(Duration.ofSeconds(2)).apiCallAttemptTimeout(Duration.ofSeconds(1)) }
+            }.item()
+        if (current.isEmpty()) return@withContext findUniqueHistory(vehicle, sources)
+        if (current["carNumber"]?.s() != vehicle.carNumber ||
+            current["photoListHash"]?.s() != vehicle.photoListHash()
+        ) {
+            return@withContext null
+        }
+        val hashes = current.getValue("versionsByOrder").m()
+        sources.map { source ->
+            val hash = hashes[source.order.toString()]?.s() ?: return@withContext null
+            AssetVersion(source, hash)
+        }
+    }
+
+    private fun findUniqueHistory(vehicle: AssetVehicle, sources: List<AssetSource>): List<AssetVersion>? {
+        val byOrder = sources.associateBy(AssetSource::order)
+        val hashes = mutableMapOf<Int, String>()
+        val items = client
+            .queryPaginator {
+                it
+                    .tableName(tableName)
+                    .keyConditionExpression("listingId = :listing")
+                    .filterExpression("carNumber = :car AND #kind = :kind")
+                    .projectionExpression("#position, sourceUrl, sha256")
+                    .expressionAttributeNames(mapOf("#kind" to "type", "#position" to "order"))
+                    .expressionAttributeValues(
+                        mapOf(
+                            ":listing" to AttributeValue.fromS(vehicle.listingId),
+                            ":car" to AttributeValue.fromS(vehicle.carNumber),
+                            ":kind" to AttributeValue.fromS(AssetType.VEHICLE_IMAGE.name),
+                        ),
+                    ).consistentRead(true)
+                    .overrideConfiguration { c -> c.apiCallTimeout(Duration.ofSeconds(2)).apiCallAttemptTimeout(Duration.ofSeconds(1)) }
+            }.items()
+        for (item in items) {
+            val order = item["order"]?.n()?.toIntOrNull() ?: continue
+            val source = byOrder[order] ?: continue
+            if (item["sourceUrl"]?.s() != source.sourceUrl) continue
+            val hash = item.getValue("sha256").s()
+            val previous = hashes.putIfAbsent(order, hash)
+            if (previous != null && previous != hash) return null
+        }
+        return sources.map { source ->
+            val hash = hashes[source.order] ?: return null
+            AssetVersion(source, hash)
+        }
+    }
+
+    private fun currentKey(listingId: String, carNumber: String): Map<String, AttributeValue> = mapOf(
+        "listingId" to AttributeValue.fromS("asset-current:$listingId"),
+        "referenceId" to AttributeValue.fromS(sha256Hex(carNumber.encodeToByteArray())),
+    )
 
     private fun key(version: AssetVersion): Map<String, AttributeValue> {
         val source = version.source

@@ -9,6 +9,7 @@ data class CarUploadImage(
     val order: Int,
     val bytes: ByteArray,
     val extension: String,
+    val contentType: String = "image/$extension",
 )
 
 fun interface CarImageProvider {

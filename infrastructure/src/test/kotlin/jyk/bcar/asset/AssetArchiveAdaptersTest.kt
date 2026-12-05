@@ -14,8 +14,12 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemResponse
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.model.GetObjectRequest
@@ -160,6 +164,38 @@ class AssetArchiveAdaptersTest {
         assertEquals(ImageArchiveComparison(0, 0, 1), StoredCarImageProvider(repository, storage).compare(listOf(version)))
     }
 
+    @Test
+    fun `current observation keeps a reverted photo and rejects late older writes`() = runTest {
+        val references = FakeDynamoDb()
+        val repository = DynamoDbAssetReferenceRepository(references.client, "asset-history")
+        val storage = R2AssetArchiveStorage(FakeR2().client, "private-archive")
+        val vehicle = AssetVehicle("12가1234", "123", listOf("/first.png", "/second.png"))
+        val firstPhoto = checkNotNull(vehicle.imageSource(0))
+        val secondPhoto = checkNotNull(vehicle.imageSource(1))
+        val sources = listOf(firstPhoto, secondPhoto)
+        val archive = ArchiveAsset({ true }, storage, repository)
+        val a = archive.execute(firstPhoto, bytes, "image/png")
+        val second = archive.execute(secondPhoto, bytes, "image/png")
+        assertEquals(
+            listOf(AssetVersion(firstPhoto, a.asset.sha256), AssetVersion(secondPhoto, second.asset.sha256)),
+            repository.findCurrent(vehicle, sources),
+        )
+
+        val b = archive.execute(firstPhoto, byteArrayOf(4, 5, 6), "image/png")
+        assertNull(repository.findCurrent(vehicle, sources))
+        repository.saveCurrent(vehicle.observedPhotos(now, listOf(a, second)))
+        repository.saveCurrent(vehicle.observedPhotos(now.plusSeconds(10), listOf(b, second)))
+        assertEquals(b.asset.sha256, repository.findCurrent(vehicle, sources)?.first()?.sha256)
+        repository.saveCurrent(vehicle.observedPhotos(now.plusSeconds(20), listOf(a, second)))
+        repository.saveCurrent(vehicle.observedPhotos(now.plusSeconds(15), listOf(b, second)))
+        assertEquals(a.asset.sha256, repository.findCurrent(vehicle, sources)?.first()?.sha256)
+
+        val reordered = vehicle.copy(imageUrls = vehicle.imageUrls.reversed())
+        assertNull(repository.findCurrent(reordered, reordered.imageUrls.indices.map { checkNotNull(reordered.imageSource(it)) }))
+        repository.saveCurrent(vehicle.observedPhotos(now.plusSeconds(25), listOf(second)))
+        assertNull(repository.findCurrent(vehicle, sources))
+    }
+
     private class FakeR2 {
         val client: S3Client = mock(S3Client::class.java, CALLS_REAL_METHODS)
         val items = mutableMapOf<String, Pair<PutObjectRequest, ByteArray>>()
@@ -216,14 +252,32 @@ class AssetArchiveAdaptersTest {
             doAnswer {
                 val request = it.getArgument<PutItemRequest>(0)
                 assertEquals("asset-history", request.tableName())
+                val item = request.item()
+                val key = item.getValue("listingId").s() to item.getValue("referenceId").s()
+                if (key.first.startsWith("asset-current:")) {
+                    assertEquals("attribute_not_exists(referenceId) OR observedAtMs < :observed", request.conditionExpression())
+                    val next = request
+                        .expressionAttributeValues()
+                        .getValue(":observed")
+                        .n()
+                        .toLong()
+                    if (items[key]
+                            ?.get("observedAtMs")
+                            ?.n()
+                            ?.toLong()
+                            ?.let { current -> current >= next } == true
+                    ) {
+                        throw ConditionalCheckFailedException.builder().build()
+                    }
+                    items[key] = item
+                    return@doAnswer PutItemResponse.builder().build()
+                }
                 assertEquals("attribute_not_exists(referenceId)", request.conditionExpression())
                 assertEquals(ReturnValuesOnConditionCheckFailure.ALL_OLD, request.returnValuesOnConditionCheckFailure())
                 if (failNextWrite) {
                     failNextWrite = false
                     error("Simulated DynamoDB failure")
                 }
-                val item = request.item()
-                val key = item.getValue("listingId").s() to item.getValue("referenceId").s()
                 val existing = items.putIfAbsent(key, item)
                 if (existing != null) throw ConditionalCheckFailedException.builder().item(existing).build()
                 PutItemResponse.builder().build()
@@ -243,6 +297,26 @@ class AssetArchiveAdaptersTest {
                     BatchGetItemResponse.builder().responses(mapOf("asset-history" to result)).build()
                 }
             }.`when`(client).batchGetItem(any(BatchGetItemRequest::class.java))
+
+            doAnswer {
+                val request = it.getArgument<GetItemRequest>(0)
+                assertEquals("asset-history", request.tableName())
+                assertEquals(true, request.consistentRead())
+                val key = request.key().getValue("listingId").s() to request.key().getValue("referenceId").s()
+                GetItemResponse.builder().item(items[key].orEmpty()).build()
+            }.`when`(client).getItem(any(GetItemRequest::class.java))
+
+            doAnswer {
+                val request = it.getArgument<QueryRequest>(0)
+                val values = request.expressionAttributeValues()
+                val listing = values.getValue(":listing").s()
+                val car = values.getValue(":car").s()
+                val kind = values.getValue(":kind").s()
+                val matches = items.values.filter {
+                    it["listingId"]?.s() == listing && it["carNumber"]?.s() == car && it["type"]?.s() == kind
+                }
+                QueryResponse.builder().items(matches).build()
+            }.`when`(client).query(any(QueryRequest::class.java))
         }
     }
 }

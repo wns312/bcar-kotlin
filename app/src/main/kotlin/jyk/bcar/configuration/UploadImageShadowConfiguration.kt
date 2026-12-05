@@ -1,5 +1,6 @@
 package jyk.bcar.configuration
 
+import jyk.bcar.asset.ArchiveFirstCarImageProvider
 import jyk.bcar.asset.CarImageProvider
 import jyk.bcar.asset.DynamoDbAssetReferenceRepository
 import jyk.bcar.asset.R2AssetArchiveStorage
@@ -42,16 +43,23 @@ internal class UploadImageShadowConfiguration {
         settings: UploadImageShadowSettings,
         @Qualifier("uploadImageShadowDynamo") dynamo: DynamoDbClient,
         @Qualifier("uploadImageShadowR2") r2: S3Client,
-    ): CarImageProvider = ShadowCarImageProvider(
-        source,
-        StoredCarImageProvider(
-            DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable),
-            R2AssetArchiveStorage(r2, settings.r2.bucket),
-        ),
-    )
+    ): CarImageProvider {
+        val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
+        val stored = StoredCarImageProvider(references, R2AssetArchiveStorage(r2, settings.r2.bucket))
+        return if (settings.preferArchive) {
+            ArchiveFirstCarImageProvider(
+                source,
+                references,
+                stored,
+            )
+        } else {
+            ShadowCarImageProvider(source, stored)
+        }
+    }
 }
 
 internal class UploadImageShadowSettings(
     val referenceTable: String,
     val r2: AssetR2Settings,
+    val preferArchive: Boolean = false,
 )

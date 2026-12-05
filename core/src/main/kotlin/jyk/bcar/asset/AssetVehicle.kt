@@ -1,17 +1,29 @@
 package jyk.bcar.asset
 
 import java.net.URI
+import java.time.Instant
 
 data class AssetVehicle(
     val carNumber: String,
     val detailPageNum: String,
     val imageUrls: List<String>,
 ) {
+    val listingId: String get() = "thebestcar:$detailPageNum"
+
+    fun photoListHash(): String = sha256Hex(
+        buildString {
+            for (url in imageUrls) append(url.length).append(':').append(url)
+        }.encodeToByteArray(),
+    )
+
     fun imageSource(order: Int): AssetSource? =
         imageUrls.getOrNull(order)?.takeIf(String::isNotBlank)?.let {
-            AssetSource("thebestcar:$detailPageNum", it, AssetType.VEHICLE_IMAGE, order, carNumber)
+            AssetSource(listingId, it, AssetType.VEHICLE_IMAGE, order, carNumber)
         }
 
     fun imageRequests(baseUri: URI): List<AssetImageRequest> =
         imageUrls.indices.mapNotNull { order -> imageSource(order)?.let { AssetImageRequest(it, baseUri) } }
+
+    fun observedPhotos(observedAt: Instant, archived: List<AssetReference>): CurrentVehiclePhotos =
+        CurrentVehiclePhotos(listingId, carNumber, photoListHash(), observedAt, archived.associate { it.source.order to it.asset.sha256 })
 }
