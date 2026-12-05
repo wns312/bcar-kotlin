@@ -122,8 +122,6 @@ def inspect_submission(session, manage):
     paths = []
     for tag in html.select("script[src]"):
         source = urlsplit(urljoin(response.url, tag["src"]))
-        if not re.search(r"car|post|register", source.path, re.I):
-            continue
         if source.scheme == "https" and source.hostname in (urlsplit(manage).hostname, "file.kcrwork.com", "js.kcrwork.com"):
             paths.append(source.path)
             asset = session.get(source.geturl(), timeout=12)
@@ -140,7 +138,14 @@ def inspect_submission(session, manage):
                     prompts.append(pair)
     return {"registration_path": urlsplit(response.url).path, "form": True,
             "method": form.get("method"), "action": urlsplit(form.get("action", "")).path,
-            "button_label": submit.get("value") if submit else None, "scripts": paths[:14], "prompts": prompts[:24]}
+            "button_label": submit.get("value") if submit else None, "scripts": paths[:50], "prompts": prompts[:24],
+            "payment_fields": {name: [tag.get("value") for tag in form.select(f'[name="{name}"]') if (tag.get("value") or "").isdigit()]
+                               for name in ("price", "price_total", "price_point", "after_payment")},
+            "prefilled_fields": {name: any(bool(tag.get("value")) or bool(tag.select_one("option[selected][value]:not([value=''])"))
+                                            for tag in form.select(f'[name="{name}"]'))
+                                 for name in ("areaid_proxy", "dealership_name", "user_name", "phone1", "phone2")},
+            "helper_scripts": [paths[i] for i, document in enumerate(documents[1:])
+                               if i < len(paths) and re.search(r'FormSubmit\s*[:=]|UploadProvider\s*[:=]', document)]}
 
 
 token, sheet = app_sheet("prod")
