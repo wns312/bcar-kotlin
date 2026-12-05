@@ -1,0 +1,49 @@
+name: Preview R2 photos in production registration form
+
+on:
+  workflow_dispatch:
+    inputs:
+      user:
+        description: "교차로 계정 ID"
+        required: true
+        type: string
+      car_number:
+        description: "계정에 할당된 활성 차량의 차량번호"
+        required: true
+        type: string
+
+concurrency:
+  group: bcar-prod-upload-r2-preview
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    environment: prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Run one registration form preview
+        env:
+          PREVIEW_USER: ${{ inputs.user }}
+          PREVIEW_CAR_NUMBER: ${{ inputs.car_number }}
+        run: |
+          overrides=$(jq -cn --arg user "$PREVIEW_USER" --arg car "$PREVIEW_CAR_NUMBER" \
+            '{command:["--job=sync-upload","--next=false","--user="+$user,"--car-number="+$car]}')
+          job_id=$(aws batch submit-job \
+            --job-name "upload-r2-preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --job-queue bcar-prod-sync-and-upload-queue \
+            --job-definition bcar-prod-upload-r2-preview-job \
+            --container-overrides "$overrides" --query 'jobId' --output text)
+          printf 'Batch job ID: %s\n' "$job_id"
+          result=0
+          aws batch wait job-complete --jobs "$job_id" || result=$?
+          aws batch describe-jobs --jobs "$job_id" \
+            --query 'jobs[0].{status:status,statusReason:statusReason,logStream:container.logStreamName}'
+          exit "$result"

@@ -48,6 +48,25 @@ class JobConfigurationTest {
     }
 
     @Test
+    fun archivePreviewRequiresASelectedVehicleAndDisablesChaining() {
+        fun preview(enabled: Boolean, vararg args: String) = configuration.syncUploadJob(
+            mock(TargetCarSite::class.java),
+            mock(UserRepository::class.java),
+            mock(CarRepository::class.java),
+            mock(CategoryTreeRepository::class.java),
+            UploadProperties(ClassPathResource("upload-comment.txt"), emptyList()),
+            DefaultApplicationArguments("--job=sync-upload", "--user=u", *args),
+            archivePreview = true,
+            imageArchiveEnabled = enabled,
+        )
+
+        assertFailsWith<IllegalArgumentException> { preview(true, "--next=false") }
+        assertFailsWith<IllegalArgumentException> { preview(true, "--car-number=12가1234") }
+        assertFailsWith<IllegalArgumentException> { preview(false, "--next=false", "--car-number=12가1234") }
+        preview(true, "--next=false", "--car-number=12가1234")
+    }
+
+    @Test
     fun detailCliOptionsReachUseCaseAndEmptyShardCompletes() = runTest {
         val scans = mutableListOf<Pair<Int, Int>>()
         var completions = 0

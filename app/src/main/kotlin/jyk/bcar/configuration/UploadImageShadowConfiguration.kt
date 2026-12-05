@@ -46,11 +46,12 @@ internal class UploadImageShadowConfiguration {
     ): CarImageProvider {
         val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
         val stored = StoredCarImageProvider(references, R2AssetArchiveStorage(r2, settings.r2.bucket))
-        return if (settings.preferArchive) {
+        return if (settings.preferArchive || settings.archivePreview) {
             ArchiveFirstCarImageProvider(
                 source,
                 references,
                 stored,
+                requireArchive = settings.archivePreview,
             )
         } else {
             ShadowCarImageProvider(source, stored)
@@ -62,4 +63,5 @@ internal class UploadImageShadowSettings(
     val referenceTable: String,
     val r2: AssetR2Settings,
     val preferArchive: Boolean = false,
+    val archivePreview: Boolean = false,
 )

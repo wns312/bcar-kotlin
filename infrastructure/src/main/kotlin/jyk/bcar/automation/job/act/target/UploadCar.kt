@@ -219,6 +219,7 @@ class UploadCar(
             listOf(IMAGE_INPUT, encoded),
         )
         page.waitForSelector(IMAGE_PREVIEW)
+        logger.info("Attached {} photos to the registration form", encoded.size)
     }
 
     private fun usePoints() {
