@@ -73,7 +73,7 @@ class CollectDetailJob(
                     is ParsedDetail.Excluded -> car.deactivate().copy(detailError = parsed.reason)
                 }
             }
-            carRepository.saveAll(updates)
+            carRepository.saveCollectedDetails(updates)
             logger.info("Details progress: $done/${cars.size}")
             if (blocked) break
             delay(1000)

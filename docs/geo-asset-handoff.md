@@ -134,3 +134,9 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - Cloudflare R2 **Account API token**의 **Object Read only** 권한을 `bcar-image-storage` 버킷으로 제한한다. 운영 시크릿 `bcar-prod-upload-r2`에는 `upload.image-shadow.r2.endpoint`, `upload.image-shadow.r2.bucket`, `upload.image-shadow.r2.access-key-id`, `upload.image-shadow.r2.secret-access-key`를 JSON 키로 저장한다.
 - GitHub Actions의 **Preview R2 photos in production registration form**에서 교차로 계정 ID와 그 계정에 할당된 활성 차량의 차량번호를 입력한다. 매물 등록 잡은 해당 차량이 새로 등록 가능한지 확인하고, R2에서 확인한 사진을 원래 순서대로 교차로 폼에 첨부한 뒤 제출 직전에 멈춘다. 매물 상태는 DynamoDB에 저장하지 않는다. 차량이 등록 대상이 아니거나 R2 사진을 모두 확인할 수 없으면 실행은 실패한다.
 - 실행이 성공하면 Batch 로그에 `Loaded archived upload photos`, `Attached ... photos to the registration form`, `R2 form preview completed`가 차례로 남는다.
+
+### 신규·변경 상세 사진의 자동 보관
+
+- 운영 이미지를 게시한 뒤 Terraform에서 `asset_incremental_enabled`를 적용한다. 차량 상세 수집 잡은 활성 차량의 상세 정보와 사진 수집 요청을 DynamoDB 트랜잭션 한 번으로 저장한다. 사진 수집 요청은 환경의 사진 참조 테이블 `asset-photo-queue:thebestcar` 파티션에 차량당 하나로 남긴다. 사진 수집 잡은 차량번호·원천 매물 번호·URL 순서를 다시 확인하고 현재 차량에 해당하는 요청을 처리한다.
+- 운영 Scheduler는 15분마다 독립된 `asset-sync --asset-incremental=true` 배치를 시작한다. 사진 수집 잡은 한 번에 최대 20대를 처리하고, 기존 R2 버킷과 원천 공통 요청 제한을 사용한다. 개별 처리 실패는 30분 뒤 재시도할 수 있도록 남긴다. 원천이 403·429를 반환하면 수집 잡이 해당 실행을 멈추고 기존 요청 정지 상태를 적용한다.
+- 차량 수집 잡이 이미 보유한 상세를 새로 확인하는 시점은 기존 상세 수집 정책을 따른다. 자동 보관은 상세를 새로 저장한 차량에서 시작한다. 매물 등록 잡은 R2 우선 모드를 켠 환경에서 완전한 보관 목록이 준비되면 그 사진을 사용한다.

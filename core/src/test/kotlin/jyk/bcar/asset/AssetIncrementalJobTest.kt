@@ -1,0 +1,83 @@
+package jyk.bcar.asset
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Test
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class AssetIncrementalJobTest {
+    @Test
+    fun archivesCurrentRequestsAndAcknowledgesSupersededRequestsWithoutFetching() = runTest {
+        val vehicle = AssetVehicle("active", "101", listOf("/current.jpg"))
+        val previous = AssetVehicle("updated", "102", listOf("/old.jpg"))
+        val changed = previous.copy(imageUrls = listOf("/new.jpg"))
+        val inactive = AssetVehicle("inactive", "103", listOf("/image.jpg"))
+        val queue = RecordingQueue(listOf(vehicle, previous, inactive).map(::requestFor))
+        val downloaded = mutableListOf<AssetVehicle>()
+        val current = listOf(vehicle, changed).associateBy(AssetVehicle::carNumber)
+        val observed = Instant.parse("2026-12-05T11:00:00Z")
+        val job = AssetIncrementalJob(queue, current::get, Clock.fixed(observed, ZoneOffset.UTC)) { car, observedAt ->
+            assertEquals(observed, observedAt)
+            downloaded += car
+            AssetBackfillResult(true, "archived")
+        }
+
+        assertTrue(job.execute(limit = 20).success)
+        assertEquals(listOf(vehicle), downloaded)
+        assertEquals(listOf("active", "updated", "inactive"), queue.finished)
+        assertEquals(emptyList(), queue.deferred)
+    }
+
+    @Test
+    fun retriesAnIndividualFailureAndStopsOnASourceRateLimit() = runTest {
+        val vehicles = (1..4).map { AssetVehicle("plate-$it", "$it", listOf("/image.jpg")) }
+        val queue = RecordingQueue(vehicles.map(::requestFor))
+        val job = AssetIncrementalJob(queue, vehicles.associateBy(AssetVehicle::carNumber)::get) { car, _ ->
+            when (car.carNumber) {
+                "plate-1" -> withTimeout(1) {
+                    delay(10)
+                    AssetBackfillResult(true, "archived")
+                }
+                "plate-2" -> AssetBackfillResult(true, "archived")
+                "plate-3" -> AssetBackfillResult(false, "rate limited", 429)
+                else -> error("The rate limit should stop additional photo collection")
+            }
+        }
+
+        assertFalse(job.execute(limit = 20).success)
+        assertEquals(listOf("plate-2"), queue.finished)
+        assertEquals(listOf("plate-1", "plate-3"), queue.deferred)
+    }
+
+    private fun requestFor(vehicle: AssetVehicle) = AssetPhotoRequest(
+        vehicle.carNumber,
+        vehicle.listingId,
+        vehicle.photoListHash(),
+        "generation",
+    )
+
+    private class RecordingQueue(
+        private val requests: List<AssetPhotoRequest>,
+    ) : AssetPhotoQueue {
+        val finished = mutableListOf<String>()
+        val deferred = mutableListOf<String>()
+
+        override suspend fun ready(limit: Int) = requests.take(limit)
+
+        override suspend fun claim(request: AssetPhotoRequest) = AssetPhotoLease(request, "owner")
+
+        override suspend fun acknowledge(lease: AssetPhotoLease) {
+            finished += lease.request.carNumber
+        }
+
+        override suspend fun defer(lease: AssetPhotoLease) {
+            deferred += lease.request.carNumber
+        }
+    }
+}
