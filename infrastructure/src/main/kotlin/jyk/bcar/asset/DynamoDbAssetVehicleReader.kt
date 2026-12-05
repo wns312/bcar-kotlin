@@ -14,6 +14,10 @@ class DynamoDbAssetVehicleReader(
         readCar(carNumber)
     }
 
+    suspend fun findActiveByCarNumber(carNumber: String): AssetVehicle? = withContext(Dispatchers.IO) {
+        readCar(carNumber, activeOnly = true)
+    }
+
     suspend fun findByListingId(listingId: String): AssetVehicle? = withContext(Dispatchers.IO) {
         val matches = client
             .queryPaginator {
@@ -53,16 +57,18 @@ class DynamoDbAssetVehicleReader(
             AssetBackfillPage(rows, page.lastEvaluatedKey().isNotEmpty())
         }
 
-    private fun readCar(carNumber: String): AssetVehicle? {
+    private fun readCar(carNumber: String, activeOnly: Boolean = false): AssetVehicle? {
         if (carNumber.isBlank() || carNumber.startsWith("_")) return null
+        val projection = "carNumber, detailPageNum, detail.images"
         val item = client
             .getItem {
                 it
                     .tableName(tableName)
                     .key(mapOf("carNumber" to AttributeValue.fromS(carNumber)))
                     .consistentRead(true)
-                    .projectionExpression("carNumber, detailPageNum, detail.images")
+                    .projectionExpression(if (activeOnly) "$projection, isActive" else projection)
             }.item()
+        if (activeOnly && item["isActive"]?.bool() != true) return null
         return item.toVehicle(carNumber)
     }
 

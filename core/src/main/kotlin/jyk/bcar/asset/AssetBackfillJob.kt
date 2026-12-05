@@ -14,6 +14,12 @@ data class AssetBackfillPage(
     val hasMore: Boolean,
 )
 
+data class AssetBackfillResult(
+    override val success: Boolean,
+    override val message: String,
+    val sourceStatus: Int? = null,
+) : JobResult
+
 /** Advances the checkpoint only after processing a vehicle's entire set of photos. */
 class AssetBackfillJob(
     private val fetcher: AssetImageFetcher,
@@ -25,13 +31,13 @@ class AssetBackfillJob(
     suspend fun execute(
         page: AssetBackfillPage,
         advance: suspend (carNumber: String?, complete: Boolean) -> Unit,
-    ): JobResult = executePages({ page }, advance, singlePage = true)
+    ): AssetBackfillResult = executePages({ page }, advance, singlePage = true)
 
     suspend fun executePages(
         readPage: suspend () -> AssetBackfillPage,
         advance: suspend (carNumber: String?, complete: Boolean) -> Unit,
         singlePage: Boolean = false,
-    ): JobResult {
+    ): AssetBackfillResult {
         val counts = AssetBackfillCounts()
         do {
             val page = readPage()
@@ -50,7 +56,7 @@ class AssetBackfillJob(
         page: AssetBackfillPage,
         counts: AssetBackfillCounts,
         advance: suspend (String?, Boolean) -> Unit,
-    ): JobResult? {
+    ): AssetBackfillResult? {
         for (row in page.rows) {
             val vehicle = row.vehicle
             if (vehicle != null) {
@@ -68,7 +74,7 @@ class AssetBackfillJob(
                         throw ex
                     } catch (ex: AssetSourceHttpException) {
                         if (ex.status != 404 && ex.status != 410) {
-                            return counts.result("paused on source HTTP ${ex.status}", success = false)
+                            return counts.result("paused on source HTTP ${ex.status}", success = false, sourceStatus = ex.status)
                         }
                         counts.missing++
                     } catch (ex: Exception) {
@@ -91,9 +97,10 @@ private class AssetBackfillCounts {
     var excluded = 0
     var missing = 0
 
-    fun result(state: String, success: Boolean = true): JobResult = object : JobResult {
-        override val success = success
-        override val message = "backfill: scanned $vehicles rows, archived $archived images ($archivedBytes bytes), " +
-            "$missing missing at source, $excluded URLs outside the allowlist, $state"
-    }
+    fun result(state: String, success: Boolean = true, sourceStatus: Int? = null) = AssetBackfillResult(
+        success = success,
+        message = "backfill: scanned $vehicles rows, archived $archived images ($archivedBytes bytes), " +
+            "$missing missing at source, $excluded URLs outside the allowlist, $state",
+        sourceStatus = sourceStatus,
+    )
 }

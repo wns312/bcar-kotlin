@@ -1,13 +1,41 @@
 package jyk.bcar.repository
 
+import jyk.bcar.asset.AssetVehicle
+import jyk.bcar.configuration.DynamoDbProperties
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.UploadStatus
+import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import org.mockito.ArgumentMatchers.any
+import org.mockito.Mockito.CALLS_REAL_METHODS
+import org.mockito.Mockito.doAnswer
+import org.mockito.Mockito.mock
+import org.springframework.boot.context.properties.bind.Binder
+import org.springframework.core.env.StandardEnvironment
+import org.springframework.core.env.SystemEnvironmentPropertySource
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsResponse
 import java.time.Instant
 
 class DynamoDbCarRepositoryTest {
+    @Test
+    fun bindsTheBatchEnvironmentVariableForThePhotoQueue() {
+        val environment = StandardEnvironment().apply {
+            propertySources.replace(
+                StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                SystemEnvironmentPropertySource(
+                    StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                    mapOf("DYNAMODB_CARSTABLE" to "cars", "DYNAMODB_ASSETPHOTOQUEUETABLE" to "references"),
+                ),
+            )
+        }
+        val properties = Binder.get(environment).bind("dynamodb", DynamoDbProperties::class.java).get()
+        assertEquals(DynamoDbProperties("cars", "references"), properties)
+    }
+
     @Test
     fun itemRoundTrip() {
         val withoutDetail = Car(
@@ -65,5 +93,49 @@ class DynamoDbCarRepositoryTest {
         ).filterKeys { it != "uploadStatus" }
 
         assertEquals(UploadStatus.NONE, itemToCar(legacy).uploadStatus)
+    }
+
+    @Test
+    fun savesCollectedDetailsAndEnqueuesPhotosInTheSameConditionalWrite() = runTest {
+        val detail = CarDetail(
+            "대형",
+            2970,
+            "2019-03",
+            123456,
+            "검정",
+            "오토",
+            "경유",
+            "제시123",
+            "무사고",
+            "등록-77",
+            "2025-02-01",
+            false,
+            false,
+            "",
+            listOf("/first.jpg", "/second.jpg"),
+        )
+        val car = Car("11가1111", "현대 유니버스", "현대", "12345678", "상사", "판매자", "", 4200, isActive = true, detail = detail)
+        val vehicle = AssetVehicle(car.carNumber, car.detailPageNum, detail.images)
+        val client = mock(DynamoDbClient::class.java, CALLS_REAL_METHODS)
+        val writes = mutableListOf<TransactWriteItemsRequest>()
+        doAnswer {
+            writes += it.getArgument<TransactWriteItemsRequest>(0)
+            TransactWriteItemsResponse.builder().build()
+        }.`when`(client).transactWriteItems(any(TransactWriteItemsRequest::class.java))
+
+        DynamoDbCarRepository(DynamoDbProperties("cars", "references"), client).saveCollectedDetails(listOf(car))
+
+        val items = writes.single().transactItems()
+        assertEquals(2, items.size)
+        val update = items[0].update()
+        assertEquals("cars", update.tableName())
+        assertEquals(car.detailPageNum, update.expressionAttributeValues().getValue(":listing").s())
+        assertEquals("isActive = :active AND detailPageNum = :listing AND attribute_not_exists(#detail)", update.conditionExpression())
+        val queued = items[1].put()
+        assertEquals("references", queued.tableName())
+        assertEquals("asset-photo-queue:thebestcar", queued.item().getValue("listingId").s())
+        assertEquals(car.carNumber, queued.item().getValue("referenceId").s())
+        assertEquals(vehicle.listingId, queued.item().getValue("sourceListingId").s())
+        assertEquals(vehicle.photoListHash(), queued.item().getValue("photoListHash").s())
     }
 }

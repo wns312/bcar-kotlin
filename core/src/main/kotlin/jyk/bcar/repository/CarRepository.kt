@@ -10,4 +10,6 @@ interface CarRepository {
     suspend fun findByAssignedUser(userId: String): List<Car>
 
     suspend fun saveAll(cars: List<Car>)
+
+    suspend fun saveCollectedDetails(cars: List<Car>) = saveAll(cars)
 }

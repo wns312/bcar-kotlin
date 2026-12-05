@@ -51,6 +51,12 @@ variable "asset_vehicle_lookup_enabled" {
   default     = false
 }
 
+variable "asset_incremental_enabled" {
+  type        = bool
+  description = "Queue vehicle photos as details are collected and run the production incremental collector."
+  default     = false
+}
+
 variable "pipeline_schedule" {
   type        = string
   description = "collect-draft 라운드를 여는 Scheduler cron(Asia/Seoul). null이면 스케줄을 만들지 않는다."
