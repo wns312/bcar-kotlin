@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urljoin, urlsplit
 
@@ -16,6 +17,7 @@ import requests
 from bs4 import BeautifulSoup
 from botocore.config import Config
 from PIL import Image, ImageOps
+from playwright.sync_api import sync_playwright
 
 from bcar_admin import BROWSER_UA, REGION, SITE_SHEET, USER_SHEET, app_sheet, ddb, sheets_call
 
@@ -155,6 +157,37 @@ def inspect_submission(session, manage):
                                if i < len(paths) and re.search(r'FormSubmit\s*[:=]|UploadProvider\s*[:=]', document)]}
 
 
+def inspect_browser_validation(session, manage):
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome:
+        return {"chrome_available": False}
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+        context = browser.new_context()
+        context.add_cookies([{"name": cookie.name, "value": cookie.value, "domain": cookie.domain,
+                              "path": cookie.path, "secure": cookie.secure} for cookie in session.cookies])
+        page = context.new_page()
+        page.route("**/*", lambda route: route.continue_() if route.request.method in ("GET", "HEAD") else route.abort())
+        response = page.goto(urljoin(manage, "/my/car_post/new?car_idx=&state=0"), wait_until="load", timeout=30000)
+        if not page.locator("#post-form").count():
+            return {"status": response.status, "form": False, "path": urlsplit(page.url).path}
+        return page.locator("#post-form").evaluate("""form => {
+            const locate = name => form.querySelector(`[name=${name}]`);
+            const validator = jQuery(form).validate();
+            validator.form();
+            return {
+                ignored: validator.settings.ignore,
+                invalid: validator.errorList.map(error => error.element.name),
+                area: ['areaid', 'areaid2', 'areaid_proxy'].map(name => {
+                    const input = locate(name);
+                    return input ? [name, !input.value, jQuery(input).is(':visible')] : [name];
+                }),
+                submit: [...form.querySelectorAll('input[type=submit]')].map(input => [input.value, input.disabled]),
+                presetAreaMatches: !!locate('areaid')?.value && document.querySelector('#areaid-select')?.dataset.areaid === locate('areaid').value
+            };
+        }""")
+
+
 token, sheet = app_sheet("prod")
 sites = dict(sheets_call("get", token, sheet, f"{SITE_SHEET}!A2:B").get("values", []))
 rows = sheets_call("get", token, sheet, f"{USER_SHEET}!A2:D").get("values", [])
@@ -190,4 +223,5 @@ with requests.Session() as session:
         output.update(show_public_gallery(session, manage, link.get("href")))
     else:
         output["registration"] = inspect_submission(session, manage)
+        output["browser_validation"] = inspect_browser_validation(session, manage)
     print(json.dumps(output, ensure_ascii=False), flush=True)

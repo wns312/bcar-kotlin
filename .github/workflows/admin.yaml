@@ -104,7 +104,7 @@ jobs:
 
       - name: Inspect the pilot listing
         if: inputs.environment == 'prod'
-        run: uv run tools/bcar_r2_pilot_listing_audit.py
+        run: uv run --with playwright tools/bcar_r2_pilot_listing_audit.py
 
   build_login_preview:
     if: inputs.environment == 'prod' && inputs.login_preview_ref != ''
