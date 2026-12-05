@@ -168,14 +168,13 @@ class UploadCar(
         val action = URI.create(form.evaluate("form => form.action") as String)
         val registration = URI.create(page.url())
         val button = page.locator(FREE_SUBMIT)
-        check(action.scheme == "https" && action.authority == registration.authority &&
-            action.path == "/my/car_post/new" && button.isVisible &&
-            form.evaluate(
-                """form => form.method === 'post' && !form.querySelector('[name=usepoint]:checked') &&
-                    [...form.querySelectorAll('[name=price], [name=price_total], [name=price_point], [name=after_payment]')]
-                        .every(field => Number(field.value) === 0)""",
-            ) == true
-        ) { "The site did not offer the expected free registration form" }
+        val freeForm = form.evaluate(
+            """form => form.method === 'post' && !form.querySelector('[name=usepoint]:checked') &&
+                [...form.querySelectorAll('[name=price], [name=price_total], [name=price_point], [name=after_payment]')]
+                    .every(field => Number(field.value) === 0)""",
+        ) == true
+        val registrationAction = action.scheme == "https" && action.authority == registration.authority && action.path == "/my/car_post/new"
+        check(registrationAction && button.isVisible && freeForm) { "The site did not offer the expected free registration form" }
 
         val invalidFields = form.evaluate(
             """form => {
