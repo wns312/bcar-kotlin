@@ -485,6 +485,10 @@ resource "aws_batch_job_definition" "detail" {
 
   container_properties = jsonencode(merge(local.container_properties, {
     command = ["--job=collect-detail", "--next=false", "--shards=1"]
+    environment = concat(local.container_properties.environment, local.asset_incremental ? [{
+      name  = "DYNAMODB_ASSETPHOTOQUEUETABLE"
+      value = aws_dynamodb_table.asset_references[0].name
+    }] : [])
   }))
 
   retry_strategy {
@@ -499,7 +503,7 @@ resource "aws_batch_job_definition" "detail" {
 }
 
 resource "aws_iam_role" "scheduler" {
-  count = var.pipeline_schedule == null ? 0 : 1
+  count = var.pipeline_schedule != null || local.asset_incremental ? 1 : 0
   name  = "${local.name_prefix}-scheduler-role"
 
   assume_role_policy = jsonencode({
@@ -519,7 +523,7 @@ resource "aws_iam_role" "scheduler" {
 }
 
 resource "aws_iam_role_policy" "scheduler_submit" {
-  count = var.pipeline_schedule == null ? 0 : 1
+  count = var.pipeline_schedule != null || local.asset_incremental ? 1 : 0
   name  = "${local.name_prefix}-scheduler-submit"
   role  = aws_iam_role.scheduler[0].id
 
@@ -529,11 +533,13 @@ resource "aws_iam_role_policy" "scheduler_submit" {
       {
         Effect = "Allow"
         Action = ["batch:SubmitJob"]
-        Resource = [
-          aws_batch_job_queue.main.arn,
+        Resource = concat([aws_batch_job_queue.main.arn], var.pipeline_schedule != null ? [
           aws_batch_job_definition.main.arn_prefix,
           "${aws_batch_job_definition.main.arn_prefix}:*"
-        ]
+          ] : [], local.asset_incremental ? [
+          aws_batch_job_definition.asset_incremental[0].arn_prefix,
+          "${aws_batch_job_definition.asset_incremental[0].arn_prefix}:*"
+        ] : [])
       }
     ]
   })

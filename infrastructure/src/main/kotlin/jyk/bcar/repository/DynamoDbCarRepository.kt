@@ -3,6 +3,8 @@ package jyk.bcar.repository
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import jyk.bcar.asset.AssetVehicle
+import jyk.bcar.asset.DynamoDbAssetPhotoQueue
 import jyk.bcar.configuration.DynamoDbProperties
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
@@ -18,6 +20,8 @@ import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 import java.time.Duration
 import java.time.Instant
@@ -97,6 +101,51 @@ class DynamoDbCarRepository(
             while (unprocessed.isNotEmpty()) {
                 unprocessed = client.batchWriteItem { it.requestItems(unprocessed) }.unprocessedItems()
                 if (unprocessed.isNotEmpty()) delay(200)
+            }
+        }
+    }
+
+    override suspend fun saveCollectedDetails(cars: List<Car>) {
+        val queueTable = properties.assetPhotoQueueTable ?: return saveAll(cars)
+        val (withPhotos, other) = cars.partition { car ->
+            car.isActive &&
+                car.detailPageNum.isNotBlank() &&
+                car.detail
+                    ?.images
+                    .orEmpty()
+                    .any(String::isNotBlank)
+        }
+        saveAll(other)
+        withContext(Dispatchers.IO) {
+            for (car in withPhotos) {
+                val detail = checkNotNull(car.detail)
+                val photoRequest = DynamoDbAssetPhotoQueue.enqueue(
+                    queueTable,
+                    AssetVehicle(car.carNumber, car.detailPageNum, detail.images),
+                )
+                val saveDetail = TransactWriteItem
+                    .builder()
+                    .update {
+                        it
+                            .tableName(properties.carsTable)
+                            .key(mapOf("carNumber" to s(car.carNumber)))
+                            .updateExpression("SET #detail = :detail REMOVE detailError")
+                            .conditionExpression("isActive = :active AND detailPageNum = :listing AND attribute_not_exists(#detail)")
+                            .expressionAttributeNames(mapOf("#detail" to "detail"))
+                            .expressionAttributeValues(
+                                mapOf(
+                                    ":active" to AttributeValue.fromBool(true),
+                                    ":listing" to s(car.detailPageNum),
+                                    ":detail" to AttributeValue.fromM(detailToItem(detail)),
+                                ),
+                            )
+                    }.build()
+                try {
+                    client.transactWriteItems { it.transactItems(saveDetail, photoRequest) }
+                } catch (ex: TransactionCanceledException) {
+                    if (ex.cancellationReasons().firstOrNull()?.code() != "ConditionalCheckFailed") throw ex
+                    logger.info("Vehicle {} changed while collecting details. No photos queued for the old listing.", car.carNumber)
+                }
             }
         }
     }

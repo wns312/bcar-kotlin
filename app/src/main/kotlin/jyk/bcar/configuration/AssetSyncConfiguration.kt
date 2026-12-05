@@ -2,14 +2,18 @@ package jyk.bcar.configuration
 
 import jyk.bcar.asset.ArchiveAsset
 import jyk.bcar.asset.AssetBackfillJob
+import jyk.bcar.asset.AssetBackfillPage
+import jyk.bcar.asset.AssetBackfillRow
 import jyk.bcar.asset.AssetImageFetcher
 import jyk.bcar.asset.AssetImageRequest
+import jyk.bcar.asset.AssetIncrementalJob
 import jyk.bcar.asset.AssetReference
 import jyk.bcar.asset.AssetSource
 import jyk.bcar.asset.AssetSyncJob
 import jyk.bcar.asset.AssetType
 import jyk.bcar.asset.AssetVehicle
 import jyk.bcar.asset.DynamoDbAssetBackfillCheckpoint
+import jyk.bcar.asset.DynamoDbAssetPhotoQueue
 import jyk.bcar.asset.DynamoDbAssetReferenceRepository
 import jyk.bcar.asset.DynamoDbAssetRequestGate
 import jyk.bcar.asset.DynamoDbAssetVehicleReader
@@ -31,8 +35,10 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import java.net.URI
 import java.security.MessageDigest
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneOffset
 import java.util.HexFormat
 
 @Configuration(proxyBeanMethods = false)
@@ -48,6 +54,7 @@ class AssetSyncConfiguration {
         val settings = Binder.get(environment).bind("bcar.asset", AssetSyncSettings::class.java).get()
         val probe = args.boolOption("asset-probe", default = false)
         val dryRun = args.boolOption("asset-dry-run", default = false)
+        val incremental = args.boolOption("asset-incremental", default = false)
         val carNumber = args.assetIdentifier("car-number")
         val listingId = args.assetIdentifier("listing-id")
         val backfillId = args.assetIdentifier("asset-backfill")
@@ -61,9 +68,10 @@ class AssetSyncConfiguration {
         val production = environment.matchesProfiles("asset-sync-prod")
         if (production) {
             require(!probe && listingId == null && settings.images.isEmpty()) {
-                "Production asset sync accepts --car-number or --asset-backfill"
+                "Production asset sync accepts --car-number, --asset-backfill, or --asset-incremental"
             }
         }
+        require(!incremental || production) { "Incremental photo collection requires the production asset sync profile" }
         require(backfillId != null || backfillLimit == null && !args.containsOption("asset-backfill-include-inactive")) {
             "Backfill options require --asset-backfill"
         }
@@ -79,9 +87,10 @@ class AssetSyncConfiguration {
                 backfillLimit == null &&
                 !includeInactive,
         ) { "Shard mode requires a production active-vehicle backfill and a shard index of 0 to 999" }
-        val inputs = listOf(probe, carNumber != null, listingId != null, backfillId != null, settings.images.isNotEmpty())
+        val inputs = listOf(probe, carNumber != null, listingId != null, backfillId != null, incremental, settings.images.isNotEmpty())
         require(inputs.count { it } == 1) {
-            "Select exactly one input: --car-number, --listing-id, --asset-backfill, --asset-probe=true, or bcar.asset.images"
+            "Select exactly one input: --car-number, --listing-id, --asset-backfill, --asset-incremental=true, " +
+                "--asset-probe=true, or bcar.asset.images"
         }
         require(!dryRun || carNumber != null || listingId != null || backfillId != null) {
             "--asset-dry-run requires a vehicle selector or backfill ID"
@@ -95,6 +104,7 @@ class AssetSyncConfiguration {
                 val requestGate = if (production) DynamoDbAssetRequestGate(dynamo, settings.referenceTable) else null
                 when {
                     probe -> runProbe(settings, dynamo)
+                    incremental -> collectQueuedPhotos(settings, dynamo, dynamoDbProperties.carsTable, checkNotNull(requestGate))
                     backfillId != null -> backfill(
                         settings,
                         dynamo,
@@ -118,6 +128,35 @@ class AssetSyncConfiguration {
                     else -> archiveApprovedImages(settings, dynamo)
                 }
             }
+        }
+    }
+
+    private suspend fun collectQueuedPhotos(
+        settings: AssetSyncSettings,
+        dynamo: DynamoDbClient,
+        carsTable: String,
+        requestGate: DynamoDbAssetRequestGate,
+    ): JobResult {
+        val source = requireNotNull(settings.vehicleSource) { "Configure the approved bcar.asset.vehicle-source" }
+        val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
+        val queue = DynamoDbAssetPhotoQueue(dynamo, settings.referenceTable)
+        return r2Client(settings.r2).use { s3 ->
+            val approved = mutableSetOf<AssetSource>()
+            val fetcher = HttpAssetImageFetcher(
+                source.allowedImageHosts,
+                { image, _ -> image in approved },
+                upgradeHttp = true,
+                requestGate = requestGate,
+            )
+            val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
+            val archive = ArchiveAsset({ it in approved }, R2AssetArchiveStorage(s3, settings.r2.bucket), references)
+            AssetIncrementalJob(queue, reader::findActiveByCarNumber) { vehicle, observedAt ->
+                val requests = vehicle.imageRequests(source.baseUri).filter(fetcher::accepts)
+                approved.clear()
+                requests.mapTo(approved, AssetImageRequest::source)
+                val collector = AssetBackfillJob(fetcher, archive, { requests }, references, Clock.fixed(observedAt, ZoneOffset.UTC))
+                collector.execute(AssetBackfillPage(listOf(AssetBackfillRow(vehicle.carNumber, vehicle)), hasMore = false)) { _, _ -> }
+            }.execute(limit = 20)
         }
     }
 
