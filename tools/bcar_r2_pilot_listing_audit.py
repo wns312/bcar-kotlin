@@ -23,8 +23,9 @@ from playwright.sync_api import sync_playwright
 from bcar_admin import BROWSER_UA, REGION, SITE_SHEET, USER_SHEET, app_sheet, ddb, sheets_call
 
 ACCOUNT = "bestcar010"
-PLATE, _, SOURCE_LISTING_ID = os.environ.get("BCAR_AUDIT_VEHICLE", "45가6861|77011665").partition("|")
-if not re.fullmatch(r"[0-9]{2,3}[가-힣][0-9]{4}", PLATE) or not SOURCE_LISTING_ID.isdecimal():
+AUDIT = os.environ.get("BCAR_AUDIT_VEHICLE", "45가6861|77011665")
+PLATE, _, SOURCE_LISTING_ID = AUDIT.partition("|")
+if AUDIT != "find" and (not re.fullmatch(r"[0-9]{2,3}[가-힣][0-9]{4}", PLATE) or not SOURCE_LISTING_ID.isdecimal()):
     raise ValueError("Enter the exact vehicle number and source listing number")
 SOURCE_LISTING = f"thebestcar:{SOURCE_LISTING_ID}"
 
@@ -191,6 +192,56 @@ def inspect_browser_validation(session, manage):
         }""")
 
 
+def listed_vehicles(root):
+    rows = []
+    for row in root.select(":scope > table tr"):
+        photo = row.select_one("td.photo > a")
+        plate = photo.select_one("span") if photo else None
+        if plate is not None:
+            rows.append((plate.get_text(strip=True), photo, row))
+    return rows
+
+
+def find_candidates(session, manage, initial, root):
+    listed = {number for number, _, _ in listed_vehicles(root)}
+    count = len(root.select(":scope > div > *"))
+    for page_number in range(2, count + 1):
+        response = session.get(manage, params={"page": page_number}, timeout=15)
+        response.raise_for_status()
+        page = BeautifulSoup(response.text, "html.parser").select_one("#_carManagement")
+        if page is None:
+            raise ValueError("The vehicle management page was not available")
+        listed.update(number for number, _, _ in listed_vehicles(page))
+
+    database = ddb()
+    query = {"TableName": "bcar-prod-cars", "IndexName": "assignedUserId-index",
+             "KeyConditionExpression": "assignedUserId = :account", "ExpressionAttributeValues": {":account": {"S": ACCOUNT}},
+             "ProjectionExpression": "carNumber,detailPageNum,isActive,paid,uploadStatus,uploadAttempts,detail.modelYear,detail.images"}
+    cars = database.query(**query)
+    items = cars["Items"]
+    while cars.get("LastEvaluatedKey"):
+        cars = database.query(**query, ExclusiveStartKey=cars["LastEvaluatedKey"])
+        items.extend(cars["Items"])
+    absent = []
+    for row in items:
+        plate = row["carNumber"]["S"]
+        if plate in listed or not row.get("isActive", {}).get("BOOL") or row.get("paid", {}).get("BOOL"):
+            continue
+        detail = row.get("detail", {}).get("M", {})
+        year = detail.get("modelYear", {}).get("S", "")
+        image_urls = [image["S"] for image in detail.get("images", {}).get("L", [])]
+        listing = row["detailPageNum"]["S"]
+        archive = database.get_item(TableName="bcar-prod-asset-references", ConsistentRead=True,
+                                    Key={"listingId": {"S": f"asset-current:thebestcar:{listing}"},
+                                         "referenceId": {"S": hashlib.sha256(plate.encode()).hexdigest()}}).get("Item", {})
+        fingerprint = hashlib.sha256("".join(f"{len(url)}:{url}" for url in image_urls).encode()).hexdigest()
+        first_sixteen = all(str(i) in archive.get("versionsByOrder", {}).get("M", {}) for i in range(16))
+        absent.append({"plate": plate, "listing": listing, "year": year, "status": row["uploadStatus"]["S"],
+                       "attempts": int(row.get("uploadAttempts", {}).get("N", 0)), "photo_count": len(image_urls),
+                       "full_archive": first_sixteen and fingerprint == archive.get("photoListHash", {}).get("S")})
+    print(json.dumps({"listed": len(listed), "assigned": len(items), "absent": absent}, ensure_ascii=False), flush=True)
+
+
 token, sheet = app_sheet("prod")
 sites = dict(sheets_call("get", token, sheet, f"{SITE_SHEET}!A2:B").get("values", []))
 rows = sheets_call("get", token, sheet, f"{USER_SHEET}!A2:D").get("values", [])
@@ -209,12 +260,10 @@ with requests.Session() as session:
     root = BeautifulSoup(listing_page.text, "html.parser").select_one("#_carManagement")
     if not root:
         raise ValueError("The vehicle management list was not available")
-    found = []
-    for row in root.select(":scope > table tr"):
-        photo = row.select_one("td.photo > a")
-        plate = photo.select_one("span") if photo else None
-        if plate is not None:
-            found.append((plate.get_text(strip=True), photo, row))
+    if AUDIT == "find":
+        find_candidates(session, manage, listing_page, root)
+        raise SystemExit(0)
+    found = listed_vehicles(root)
     selected = next(((number, link, row) for number, link, row in found if number == PLATE), None)
     output = {"target_vehicle": PLATE, "source_listing_id": SOURCE_LISTING_ID, "target_found": selected is not None}
     balance = re.search(r"포인트 ([\d,]+) P", BeautifulSoup(listing_page.text, "html.parser").get_text(" ", strip=True))
