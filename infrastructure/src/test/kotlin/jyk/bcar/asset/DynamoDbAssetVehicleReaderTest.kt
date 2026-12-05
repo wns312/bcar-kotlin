@@ -53,6 +53,20 @@ class DynamoDbAssetVehicleReaderTest {
     }
 
     @Test
+    fun queuedPhotoCollectionOnlyReadsVehiclesThatAreStillActive() = runTest {
+        stubCars(
+            mapOf(
+                "active" to (car("123", listOf("/a.jpg")) + ("isActive" to AttributeValue.fromBool(true))),
+                "inactive" to (car("456", listOf("/b.jpg")) + ("isActive" to AttributeValue.fromBool(false))),
+            ),
+            activeOnly = true,
+        )
+
+        assertEquals(AssetVehicle("active", "123", listOf("/a.jpg")), reader.findActiveByCarNumber("active"))
+        assertEquals(null, reader.findActiveByCarNumber("inactive"))
+    }
+
+    @Test
     fun backfillKeepsCursorsForSkippedRowsAndOnlyIncludesInactiveWhenRequested() = runTest {
         doAnswer {
             val request = it.getArgument<ScanRequest>(0)
@@ -91,12 +105,13 @@ class DynamoDbAssetVehicleReaderTest {
         assertEquals(AssetBackfillPage(emptyList(), hasMore = false), reader.backfillPage("previous", 25, false, shard = 17))
     }
 
-    private fun stubCars(cars: Map<String, Map<String, AttributeValue>>) {
+    private fun stubCars(cars: Map<String, Map<String, AttributeValue>>, activeOnly: Boolean = false) {
         doAnswer {
             val request = it.getArgument<GetItemRequest>(0)
             assertEquals("cars", request.tableName())
             assertTrue(request.consistentRead())
-            assertEquals("carNumber, detailPageNum, detail.images", request.projectionExpression())
+            val projection = "carNumber, detailPageNum, detail.images"
+            assertEquals(if (activeOnly) "$projection, isActive" else projection, request.projectionExpression())
             val carNumber = request.key().getValue("carNumber").s()
             GetItemResponse.builder().item(cars[carNumber].orEmpty()).build()
         }.`when`(client).getItem(any(GetItemRequest::class.java))
