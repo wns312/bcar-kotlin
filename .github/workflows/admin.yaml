@@ -35,9 +35,14 @@ on:
         description: "sync-upload 드라이런 (--delete=false --submit=false). 계정 ID"
         required: false
         default: ""
+      login_preview_ref:
+        description: "검증 전용 이미지에 사용할 커밋"
+        required: false
+        default: ""
 
 jobs:
   admin:
+    if: inputs.login_preview_ref == ''
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     steps:
@@ -100,3 +105,37 @@ jobs:
       - name: Inspect public login forms
         if: inputs.environment == 'prod'
         run: uv run tools/bcar_target_login_audit.py
+
+  build_login_preview:
+    if: inputs.environment == 'prod' && inputs.login_preview_ref != ''
+    environment: prod
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.login_preview_ref }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - run: ./gradlew build --no-daemon
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push the isolated login preview image
+        env:
+          IMAGE_TAG_URI: ${{ secrets.ECR_REGISTRY }}/${{ secrets.ECR_REPOSITORY }}
+        run: |
+          tag="login-preview-$(git rev-parse --short=12 HEAD)"
+          docker build --build-arg JAR_FILE=app/build/libs/*.jar -t "$IMAGE_TAG_URI:$tag" .
+          docker push "$IMAGE_TAG_URI:$tag"
+          printf 'Isolated image tag %s\n' "$tag"
