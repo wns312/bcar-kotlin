@@ -4,6 +4,8 @@ import jyk.bcar.automation.job.AutomationJob
 import jyk.bcar.automation.job.result.JobResult
 import kotlinx.coroutines.CancellationException
 import java.net.URI
+import java.time.Clock
+import java.time.Instant
 
 data class AssetImageRequest(
     val source: AssetSource,
@@ -39,6 +41,8 @@ class AssetSyncJob(
     private val requests: List<AssetImageRequest>,
     private val fetcher: AssetImageFetcher,
     private val archive: ArchiveAsset,
+    private val completed: (suspend (Instant, List<AssetReference>) -> Unit)? = null,
+    private val clock: Clock = Clock.systemUTC(),
 ) : AutomationJob<AssetSyncResult> {
     override val name = "asset-sync"
 
@@ -47,10 +51,12 @@ class AssetSyncJob(
     }
 
     override suspend fun execute(): AssetSyncResult {
+        val observedAt = clock.instant()
+        val archived = mutableListOf<AssetReference>()
         for ((index, request) in requests.withIndex()) {
             try {
                 val image = fetcher.fetch(request.source, request.baseUri)
-                archive.execute(request.source, image.bytes, image.contentType, image.fetchedUrl)
+                archived.add(archive.execute(request.source, image.bytes, image.contentType, image.fetchedUrl))
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: AssetSourceHttpException) {
@@ -60,6 +66,7 @@ class AssetSyncJob(
                 return AssetSyncResult(index, requests.size, ex.javaClass.simpleName)
             }
         }
+        completed?.invoke(observedAt, archived)
         return AssetSyncResult(requests.size, requests.size)
     }
 }

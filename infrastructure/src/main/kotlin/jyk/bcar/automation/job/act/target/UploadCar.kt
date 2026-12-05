@@ -194,6 +194,7 @@ class UploadCar(
             mapOf(
                 "base64" to Base64.getEncoder().encodeToString(image.bytes),
                 "ext" to image.extension,
+                "contentType" to image.contentType,
             )
         }
         if (encoded.isEmpty()) {
@@ -205,10 +206,10 @@ class UploadCar(
             """
             ([selector, files]) => {
               const transfer = new DataTransfer()
-              files.forEach(({ base64, ext }, i) => {
+              files.forEach(({ base64, ext, contentType }, i) => {
                 const binary = atob(base64)
                 const bytes = new Uint8Array(binary.length).map((_, j) => binary.charCodeAt(j))
-                transfer.items.add(new File([bytes], i + '.' + ext, { type: 'image/' + ext }))
+                transfer.items.add(new File([bytes], i + '.' + ext, { type: contentType }))
               })
               const input = document.querySelector(selector)
               input.files = transfer.files

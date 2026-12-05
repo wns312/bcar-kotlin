@@ -4,6 +4,7 @@ import jyk.bcar.asset.ArchiveAsset
 import jyk.bcar.asset.AssetBackfillJob
 import jyk.bcar.asset.AssetImageFetcher
 import jyk.bcar.asset.AssetImageRequest
+import jyk.bcar.asset.AssetReference
 import jyk.bcar.asset.AssetSource
 import jyk.bcar.asset.AssetSyncJob
 import jyk.bcar.asset.AssetType
@@ -31,6 +32,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import java.net.URI
 import java.security.MessageDigest
 import java.time.Duration
+import java.time.Instant
 import java.util.HexFormat
 
 @Configuration(proxyBeanMethods = false)
@@ -176,13 +178,14 @@ class AssetSyncConfiguration {
             if (complete) return@use AssetLookupResult("backfill scan was already complete")
             r2Client(settings.r2).use { s3 ->
                 val approved = mutableSetOf<AssetSource>()
+                val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
                 val archive = ArchiveAsset(
                     { it in approved },
                     R2AssetArchiveStorage(s3, settings.r2.bucket),
-                    DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable),
+                    references,
                 )
                 var cursor = after
-                AssetBackfillJob(fetcher, archive, ::requestsFor).executePages(
+                AssetBackfillJob(fetcher, archive, ::requestsFor, references).executePages(
                     readPage = {
                         reader.backfillPage(cursor, limit, includeInactive, shard).also { page ->
                             approved.clear()
@@ -232,7 +235,7 @@ class AssetSyncConfiguration {
             upgradeHttp = true,
             requestGate = requestGate,
         )
-        return archive(settings, dynamo, requests, fetcher)
+        return archive(settings, dynamo, requests, fetcher, vehicle)
     }
 
     private suspend fun archiveApprovedImages(settings: AssetSyncSettings, dynamo: DynamoDbClient): JobResult {
@@ -251,14 +254,19 @@ class AssetSyncConfiguration {
         dynamo: DynamoDbClient,
         requests: List<AssetImageRequest>,
         fetcher: AssetImageFetcher,
+        vehicle: AssetVehicle? = null,
     ): JobResult = r2Client(settings.r2).use { s3 ->
         val approved = requests.map(AssetImageRequest::source).toSet()
+        val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
         val archive = ArchiveAsset(
             { it in approved },
             R2AssetArchiveStorage(s3, settings.r2.bucket),
-            DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable),
+            references,
         )
-        AssetSyncJob(requests, fetcher, archive).execute()
+        val completed: (suspend (Instant, List<AssetReference>) -> Unit)? = vehicle?.let {
+            { observedAt, archived -> references.saveCurrent(it.observedPhotos(observedAt, archived)) }
+        }
+        AssetSyncJob(requests, fetcher, archive, completed).execute()
     }
 
     private suspend fun runProbe(settings: AssetSyncSettings, dynamo: DynamoDbClient): JobResult =

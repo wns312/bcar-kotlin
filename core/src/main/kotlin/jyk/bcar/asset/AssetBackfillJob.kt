@@ -2,6 +2,7 @@ package jyk.bcar.asset
 
 import jyk.bcar.automation.job.result.JobResult
 import kotlinx.coroutines.CancellationException
+import java.time.Clock
 
 data class AssetBackfillRow(
     val carNumber: String,
@@ -18,6 +19,8 @@ class AssetBackfillJob(
     private val fetcher: AssetImageFetcher,
     private val archive: ArchiveAsset,
     private val requestsFor: (AssetVehicle) -> List<AssetImageRequest>,
+    private val currentPhotos: CurrentVehiclePhotoWriter? = null,
+    private val clock: Clock = Clock.systemUTC(),
 ) {
     suspend fun execute(
         page: AssetBackfillPage,
@@ -51,12 +54,14 @@ class AssetBackfillJob(
         for (row in page.rows) {
             val vehicle = row.vehicle
             if (vehicle != null) {
+                val observedAt = clock.instant()
+                val archived = mutableListOf<AssetReference>()
                 val requests = requestsFor(vehicle)
                 counts.excluded += vehicle.imageUrls.count(String::isNotBlank) - requests.size
                 for (request in requests) {
                     try {
                         val image = fetcher.fetch(request.source, request.baseUri)
-                        archive.execute(request.source, image.bytes, image.contentType, image.fetchedUrl)
+                        archived.add(archive.execute(request.source, image.bytes, image.contentType, image.fetchedUrl))
                         counts.archived++
                         counts.archivedBytes += image.bytes.size
                     } catch (ex: CancellationException) {
@@ -70,6 +75,7 @@ class AssetBackfillJob(
                         return counts.result("paused on ${ex.javaClass.simpleName}", success = false)
                     }
                 }
+                currentPhotos?.saveCurrent(vehicle.observedPhotos(observedAt, archived))
             }
             advance(row.carNumber, false)
             counts.vehicles++

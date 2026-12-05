@@ -31,6 +31,7 @@ class AssetBackfillJobTest {
     fun resumesAtTheIncompleteVehicleAndDoesNotSaveItsCompletedImageTwice() = runTest {
         val attempts = mutableListOf<String>()
         val checkpoints = mutableListOf<Pair<String?, Boolean>>()
+        val observations = mutableListOf<CurrentVehiclePhotos>()
         var rateLimited = true
         val job = AssetBackfillJob(
             { source, _ ->
@@ -40,12 +41,14 @@ class AssetBackfillJobTest {
             },
             archive,
             { it.imageRequests(baseUri) },
+            { observations.add(it) },
         )
 
         val first = job.execute(AssetBackfillPage(rows, hasMore = false)) { key, done -> checkpoints.add(key to done) }
         assertFalse(first.success)
         assertEquals(listOf("/a.jpg", "/b-1.jpg", "/b-2.jpg"), attempts)
         assertEquals(listOf<Pair<String?, Boolean>>("a" to false), checkpoints)
+        assertEquals(listOf("a"), observations.map(CurrentVehiclePhotos::carNumber))
         val previous = stored.values.single { it.source.sourceUrl == "/b-1.jpg" }
 
         rateLimited = false
@@ -55,6 +58,8 @@ class AssetBackfillJobTest {
         assertEquals(listOf("/b-1.jpg", "/b-2.jpg", "/c.jpg"), attempts.drop(3))
         assertEquals(listOf("a" to false, "b" to false, "c" to false, null to true), checkpoints)
         assertEquals(previous, stored.getValue(previous.source))
+        assertEquals(listOf("a", "b", "c"), observations.map(CurrentVehiclePhotos::carNumber))
+        assertEquals(setOf(0, 1), observations[1].versionsByOrder.keys)
         assertEquals(4, stored.size)
     }
 

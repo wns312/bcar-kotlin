@@ -1,5 +1,6 @@
 package jyk.bcar.configuration
 
+import jyk.bcar.asset.ArchiveFirstCarImageProvider
 import jyk.bcar.asset.CarImageProvider
 import jyk.bcar.asset.ShadowCarImageProvider
 import jyk.bcar.asset.SourceCarImageProvider
@@ -20,7 +21,7 @@ class UploadImageShadowConfigurationTest {
             assertThat(it.getBean(CarImageProvider::class.java)).isSameAs(source)
             assertThat(it).doesNotHaveBean("uploadImageShadowR2")
         }
-        runner
+        val enabled = runner
             .withPropertyValues(
                 "upload.image-shadow.enabled=true",
                 "upload.image-shadow.reference-table=bcar-dev-asset-references",
@@ -28,8 +29,12 @@ class UploadImageShadowConfigurationTest {
                 "upload.image-shadow.r2.bucket=bcar-image-storage",
                 "upload.image-shadow.r2.access-key-id=test-id",
                 "upload.image-shadow.r2.secret-access-key=test-key",
-            ).run {
-                assertThat(it.getBean(CarImageProvider::class.java)).isInstanceOf(ShadowCarImageProvider::class.java)
-            }
+            )
+        enabled.run {
+            assertThat(it.getBean(CarImageProvider::class.java)).isInstanceOf(ShadowCarImageProvider::class.java)
+        }
+        enabled.withPropertyValues("upload.image-shadow.prefer-archive=true").run {
+            assertThat(it.getBean(CarImageProvider::class.java)).isInstanceOf(ArchiveFirstCarImageProvider::class.java)
+        }
     }
 }
