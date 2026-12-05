@@ -1,20 +1,27 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["beautifulsoup4", "boto3", "google-auth", "requests"]
+# dependencies = ["beautifulsoup4", "boto3", "google-auth", "pillow", "requests"]
 # ///
 """Inspect the exact pilot listing and its public gallery markup."""
 
+import hashlib
+import io
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urljoin, urlsplit
 
+import boto3
 import requests
 from bs4 import BeautifulSoup
+from botocore.config import Config
+from PIL import Image, ImageOps
 
-from bcar_admin import BROWSER_UA, SITE_SHEET, USER_SHEET, app_sheet, sheets_call
+from bcar_admin import BROWSER_UA, REGION, SITE_SHEET, USER_SHEET, app_sheet, ddb, sheets_call
 
 PLATE = "45가6861"
 ACCOUNT = "bestcar010"
+SOURCE_LISTING = "thebestcar:77011665"
 
 
 def safe_url(origin, value):
@@ -24,6 +31,45 @@ def safe_url(origin, value):
     if url.scheme != "https" or url.hostname != urlsplit(origin).hostname or url.username or url.password:
         return None
     return url.geturl()
+
+
+def body_from_public_url(url):
+    response = requests.get(url, timeout=15, allow_redirects=False)
+    if response.status_code != 200:
+        raise ValueError(f"Photo returned HTTP {response.status_code}")
+    return response.content
+
+
+def pixels(body):
+    with Image.open(io.BytesIO(body)) as image:
+        normalized = ImageOps.exif_transpose(image).convert("RGB").resize((48, 48), Image.Resampling.BILINEAR)
+        return normalized.crop((3, 3, 45, 45)).tobytes()
+
+
+def originals():
+    source = ddb().get_item(
+        TableName="bcar-prod-asset-references",
+        Key={"listingId": {"S": f"asset-current:{SOURCE_LISTING}"},
+             "referenceId": {"S": hashlib.sha256(PLATE.encode()).hexdigest()}},
+        ConsistentRead=True,
+    )["Item"]["versionsByOrder"]["M"]
+    order = [source[str(i)]["S"] for i in range(16)]
+    secret = boto3.client("secretsmanager", region_name=REGION).get_secret_value(SecretId="bcar-prod-upload-r2")
+    config = json.loads(secret["SecretString"])
+    client = boto3.client("s3", region_name="auto", endpoint_url=config["upload.image-shadow.r2.endpoint"],
+                          aws_access_key_id=config["upload.image-shadow.r2.access-key-id"],
+                          aws_secret_access_key=config["upload.image-shadow.r2.secret-access-key"],
+                          config=Config(s3={"addressing_style": "path"}))
+    bucket = config["upload.image-shadow.r2.bucket"]
+
+    def load(sha):
+        data = client.get_object(Bucket=bucket, Key=f"assets/sha256/{sha[:2]}/{sha}")["Body"].read()
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise ValueError("R2 photo bytes differ from their reference")
+        return data
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(load, order))
 
 
 def show_public_gallery(session, manage, link):
@@ -36,15 +82,31 @@ def show_public_gallery(session, manage, link):
     reply = session.get(url, timeout=15)
     html = BeautifulSoup(reply.text, "html.parser")
     photos = []
-    for image in html.find_all("img"):
+    for image in html.select(".swipe-list.photo_list img"):
         src = image.get("data-src") or image.get("src")
-        if not src or src.startswith("data:"):
-            continue
-        location = urlsplit(urljoin(reply.url, src))
-        parents = [" ".join(p.get("class", [])) for p in list(image.parents)[:3]]
-        if location.hostname and re.search(r"car|photo|image|gallery|slide", " ".join(parents), re.I):
-            photos.append({"host": location.hostname, "path": location.path, "markup": parents})
-    return {"public_path": parts.path, "listing_id": listing, "status": reply.status_code, "images": photos[:34]}
+        location = urlsplit(urljoin(reply.url, src or ""))
+        if location.scheme == "https" and location.hostname == "file.kcrwork.com" and location.path.startswith("/car/f/"):
+            photos.append(location.geturl())
+    result = {"public_url": f"https://{parts.hostname}{parts.path}", "listing_id": listing, "status": reply.status_code,
+              "published_photo_count": len(photos)}
+    if len(photos) != 16:
+        return result
+
+    archived = originals()
+    comparable = [pixels(body) for body in archived]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        published = list(pool.map(body_from_public_url, photos))
+    exact = sum(before == after for before, after in zip(archived, published))
+    comparisons = []
+    for body in published:
+        thumb = pixels(body)
+        ranked = sorted((sum(abs(x - y) for x, y in zip(thumb, source)) / len(thumb), i + 1)
+                        for i, source in enumerate(comparable))
+        comparisons.append((ranked[0][1], ranked[0][0], ranked[1][0] - ranked[0][0]))
+    result.update({"identical_files": exact, "published_order": [x[0] for x in comparisons],
+                   "maximum_average_pixel_difference": round(max(x[1] for x in comparisons), 2),
+                   "minimum_margin_to_other_source_photos": round(min(x[2] for x in comparisons), 2)})
+    return result
 
 
 token, sheet = app_sheet("prod")
@@ -72,13 +134,12 @@ with requests.Session() as session:
         if plate is not None:
             found.append((plate.get_text(strip=True), photo, row))
     selected = next(((number, link, row) for number, link, row in found if number == PLATE), None)
-    example = selected or (found[0] if found else None)
     output = {"target_found": selected is not None}
-    if example:
-        number, link, row = example
+    balance = re.search(r"포인트 ([\d,]+) P", BeautifulSoup(listing_page.text, "html.parser").get_text(" ", strip=True))
+    output["points"] = int(balance[1].replace(",", "")) if balance else None
+    if selected:
+        _, link, row = selected
         paid = row.select_one("td.align-c > input[type=checkbox]")
         output["paid"] = paid.get("data-payment-yn") if paid else None
         output.update(show_public_gallery(session, manage, link.get("href")))
-        action = link.get("onclick", "")
-        output["photo_handler"] = re.match(r"\s*([a-zA-Z0-9_]+)\s*\(", action).group(1) if re.match(r"\s*([a-zA-Z0-9_]+)\s*\(", action) else None
     print(json.dumps(output, ensure_ascii=False), flush=True)
