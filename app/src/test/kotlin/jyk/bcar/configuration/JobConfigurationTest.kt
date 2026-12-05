@@ -63,7 +63,9 @@ class JobConfigurationTest {
         assertFailsWith<IllegalArgumentException> { preview(true, "--next=false") }
         assertFailsWith<IllegalArgumentException> { preview(true, "--car-number=12가1234") }
         assertFailsWith<IllegalArgumentException> { preview(false, "--next=false", "--car-number=12가1234") }
+        assertFailsWith<IllegalArgumentException> { preview(true, "--next=false", "--car-number=12가1234", "--archive-pilot=true") }
         preview(true, "--next=false", "--car-number=12가1234")
+        preview(true, "--next=false", "--car-number=12가1234", "--archive-pilot=true", "--listing-id=12345")
     }
 
     @Test

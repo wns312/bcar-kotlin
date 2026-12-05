@@ -136,7 +136,7 @@ class UploadCar(
         fill("description", input.comment)
 
         attachImages(car)
-        usePoints()
+        configurePoints(use = !input.freeOnly)
 
         if (!input.submit) {
             // 눈으로 확인할 거리를 남긴다 — 제출 없이는 폼 상태가 사라지므로
@@ -148,6 +148,9 @@ class UploadCar(
 
         page.waitForNavigation(Page.WaitForNavigationOptions().setWaitUntil(WaitUntilState.NETWORKIDLE)) {
             page.locator(SUBMIT).click()
+        }
+        if (input.freeOnly && page.url().contains("car_product")) {
+            throw UploadQuotaExhausted("무료 등록 한도 소진 (${page.url()})")
         }
     }
 
@@ -222,9 +225,9 @@ class UploadCar(
         logger.info("Attached {} photos to the registration form", encoded.size)
     }
 
-    private fun usePoints() {
+    private fun configurePoints(use: Boolean) {
         val usePoint = page.locator("""$FORM input[name="usepoint"]""")
-        if (usePoint.count() > 0) usePoint.check()
+        if (usePoint.count() > 0) usePoint.setChecked(use)
     }
 
     // 값이 숫자로 시작하면 따옴표 없이는 CSS 선택자가 아니다 (value=0000)
@@ -243,4 +246,5 @@ data class UploadCarRequest(
     val comment: String,
     /** false면 결제 직전까지만 */
     val submit: Boolean = true,
+    val freeOnly: Boolean = false,
 )

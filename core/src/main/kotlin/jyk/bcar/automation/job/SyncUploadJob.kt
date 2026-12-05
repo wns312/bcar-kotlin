@@ -59,6 +59,9 @@ class SyncUploadJob(
         val user = users[index]
         val previewCarNumber = options.archivePreviewCarNumber
         val preview = previewCarNumber != null
+        val pilotListingId = options.archivePilotListingId
+        val pilot = pilotListingId != null
+        require(!pilot || preview) { "An R2 registration pilot requires a selected car number." }
         val delete = options.delete && !preview
         val nextUserId = if (preview) null else users.getOrNull(index + 1)?.id
         val cars = carRepository.findByAssignedUser(user.id)
@@ -67,7 +70,7 @@ class SyncUploadJob(
             "Syncing ${user.id} (${user.targetSite}): 할당 ${cars.size}대, 사이트에 있어야 할 ${expected.size}대, delete=$delete",
         )
 
-        val submit = options.submit && !preview
+        val submit = pilot || options.submit && !preview
         val limit = options.limit
         val now = Instant.now()
 
@@ -87,8 +90,16 @@ class SyncUploadJob(
                     .map { byNumber[it.carNumber] ?: it }
                     .filter { it.isUploadable(uploadPolicy.maxAttempts) }
                     .filter { previewCarNumber == null || it.carNumber == previewCarNumber }
+                    .filter { pilotListingId == null || it.detailPageNum == pilotListingId }
                     .take(limit)
-                val uploaded = upload(session, user, pending, submit)
+                val uploaded = upload(session, user, pending, submit, persist = submit && !preview, freeOnly = pilot)
+                if (pilot && uploaded.uploaded == 1) {
+                    val carNumber = checkNotNull(previewCarNumber)
+                    val verified = session.synchronize(expected = setOf(carNumber), delete = false)
+                    check(carNumber in verified.found && carNumber !in verified.paid) {
+                        "The free registration could not be confirmed for $carNumber. Check the site before retrying."
+                    }
+                }
                 Outcome(synced.found.size, synced.deleted.size, updates.count { it.assignedUserId == null }, uploaded)
             }
         } catch (e: CancellationException) {
@@ -106,15 +117,17 @@ class SyncUploadJob(
 
         if (preview) {
             val previewed = outcome.upload.uploaded == 1
+            val label = if (pilot) "R2 registration pilot" else "R2 form preview"
             return@withContext SyncUploadResult(
                 userId = user.id,
                 onSite = outcome.onSite,
+                uploaded = if (pilot) outcome.upload.uploaded else 0,
                 failed = outcome.upload.failed,
                 success = previewed,
                 message = if (previewed) {
-                    "R2 form preview completed for $previewCarNumber"
+                    "$label completed for $previewCarNumber"
                 } else {
-                    "R2 form preview failed for $previewCarNumber. Check vehicle eligibility and form logs."
+                    "$label failed for $previewCarNumber. Check vehicle eligibility and form logs."
                 },
             )
         }
@@ -140,6 +153,8 @@ class SyncUploadJob(
         user: TargetAdminUser,
         cars: List<Car>,
         submit: Boolean,
+        persist: Boolean,
+        freeOnly: Boolean,
     ): UploadOutcome {
         if (cars.isEmpty()) return UploadOutcome()
         val tree = categoryTreeRepository.findCategoryTree()
@@ -150,7 +165,7 @@ class SyncUploadJob(
         val classifier = CarClassifier(tree)
 
         suspend fun save(car: Car) {
-            if (submit) carRepository.saveAll(listOf(car))
+            if (persist) carRepository.saveAll(listOf(car))
         }
 
         var uploaded = 0
@@ -170,6 +185,7 @@ class SyncUploadJob(
                     price = car.price + uploadPolicy.marginFor(car.price, CarCategory.of(car)),
                     comment = uploadPolicy.comment,
                     submit = submit,
+                    freeOnly = freeOnly,
                 )
                 save(car.markUploaded(Instant.now()))
                 uploaded++
