@@ -118,6 +118,10 @@ def inspect_submission(session, manage):
     if not form:
         return {"registration_path": urlsplit(response.url).path, "form": False}
     submit = form.select_one("input[type=submit]")
+    area = form.select_one("#areaid-select")
+    area_inputs = [{"name": item.get("name"), "type": item.get("type"), "empty": not item.get("value"),
+                    "numeric": item.get("value") if (item.get("value") or "").isdigit() else None}
+                   for item in form.select('[name^="areaid"]')]
     documents = [tag.string or "" for tag in html.find_all("script") if not tag.get("src")]
     paths = []
     for tag in html.select("script[src]"):
@@ -144,6 +148,9 @@ def inspect_submission(session, manage):
             "prefilled_fields": {name: any(bool(tag.get("value")) or bool(tag.select_one("option[selected][value]:not([value=''])"))
                                             for tag in form.select(f'[name="{name}"]'))
                                  for name in ("areaid_proxy", "dealership_name", "user_name", "phone1", "phone2")},
+            "area": {"inputs": area_inputs, "init_attributes": {key: value for key, value in area.attrs.items()
+                                                                  if key in ("data-areaid", "data-areaid2", "data-extended-area")}}
+                     if area else None,
             "helper_scripts": [paths[i] for i, document in enumerate(documents[1:])
                                if i < len(paths) and re.search(r'FormSubmit\s*[:=]|UploadProvider\s*[:=]', document)]}
 
