@@ -7,6 +7,7 @@
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 from concurrent.futures import ThreadPoolExecutor
@@ -21,9 +22,11 @@ from playwright.sync_api import sync_playwright
 
 from bcar_admin import BROWSER_UA, REGION, SITE_SHEET, USER_SHEET, app_sheet, ddb, sheets_call
 
-PLATE = "45가6861"
 ACCOUNT = "bestcar010"
-SOURCE_LISTING = "thebestcar:77011665"
+PLATE, _, SOURCE_LISTING_ID = os.environ.get("BCAR_AUDIT_VEHICLE", "45가6861|77011665").partition("|")
+if not re.fullmatch(r"[0-9]{2,3}[가-힣][0-9]{4}", PLATE) or not SOURCE_LISTING_ID.isdecimal():
+    raise ValueError("Enter the exact vehicle number and source listing number")
+SOURCE_LISTING = f"thebestcar:{SOURCE_LISTING_ID}"
 
 
 def safe_url(origin, value):
@@ -213,7 +216,7 @@ with requests.Session() as session:
         if plate is not None:
             found.append((plate.get_text(strip=True), photo, row))
     selected = next(((number, link, row) for number, link, row in found if number == PLATE), None)
-    output = {"target_found": selected is not None}
+    output = {"target_vehicle": PLATE, "source_listing_id": SOURCE_LISTING_ID, "target_found": selected is not None}
     balance = re.search(r"포인트 ([\d,]+) P", BeautifulSoup(listing_page.text, "html.parser").get_text(" ", strip=True))
     output["points"] = int(balance[1].replace(",", "")) if balance else None
     if selected:

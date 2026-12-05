@@ -39,6 +39,10 @@ on:
         description: "검증 전용 이미지에 사용할 커밋"
         required: false
         default: ""
+      audit_vehicle:
+        description: "Vehicle number and exact source listing number joined by |"
+        required: false
+        default: "45가6861|77011665"
 
 jobs:
   admin:
@@ -104,6 +108,8 @@ jobs:
 
       - name: Inspect the pilot listing
         if: inputs.environment == 'prod'
+        env:
+          BCAR_AUDIT_VEHICLE: ${{ inputs.audit_vehicle }}
         run: uv run --with playwright tools/bcar_r2_pilot_listing_audit.py
 
   build_login_preview:
