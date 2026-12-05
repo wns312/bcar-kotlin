@@ -2,17 +2,18 @@
 # requires-python = ">=3.11"
 # dependencies = ["beautifulsoup4", "boto3", "google-auth", "requests"]
 # ///
-"""Read public target login forms without entering credentials."""
+"""Inspect the target login session and its redirect without exposing credentials."""
 
 import json
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
 
-from bcar_admin import BROWSER_UA, SITE_SHEET, app_sheet, sheets_call
+from bcar_admin import BROWSER_UA, SITE_SHEET, USER_SHEET, app_sheet, sheets_call
 
 SITES = ("수원", "평택", "당진", "하남", "안산")
+PREVIEW_ACCOUNTS = {"k651013", "bestcar010", "k7746"}
 
 
 def inspect(base):
@@ -43,7 +44,35 @@ def inspect(base):
                           "frames": for_frame, "forms": forms}, ensure_ascii=False), flush=True)
 
 
+def inspect_session(account, password, base):
+    login = f"https://ssl.{base}/membership/login"
+    manage = f"https://car.{base}/my/car"
+    allowed = {f"ssl.{base}", f"car.{base}"}
+    with requests.Session() as session:
+        session.headers["User-Agent"] = BROWSER_UA
+        try:
+            initial = session.get(login, params={"url": manage}, allow_redirects=False, timeout=15)
+            response = session.post(login, data={"id": account, "passwd": password}, allow_redirects=False, timeout=20)
+            steps = []
+            while len(steps) < 5:
+                loc = response.headers.get("Location")
+                target = urlsplit(urljoin(response.url, loc)) if loc else None
+                steps.append({"status": response.status_code, "next_host": target.hostname if target else None,
+                              "next_path": target.path if target else None})
+                if response.status_code not in (301, 302, 303) or not target or target.scheme != "https" or target.hostname not in allowed:
+                    break
+                response = session.get(target.geturl(), allow_redirects=False, timeout=15)
+            page = session.get(manage, allow_redirects=False, timeout=15)
+            manager = BeautifulSoup(page.text, "html.parser").select_one("#_carManagement") is not None
+            print(json.dumps({"base": base, "initial_get": initial.status_code, "post_redirects": steps,
+                              "management_status": page.status_code, "managed": manager,
+                              "cookie_domains": sorted({cookie.domain for cookie in session.cookies})}), flush=True)
+        except requests.RequestException as issue:
+            print(json.dumps({"base": base, "session_error": type(issue).__name__}), flush=True)
+
+
 token, sheet = app_sheet("prod")
 sites = dict(sheets_call("get", token, sheet, f"{SITE_SHEET}!A2:B").get("values", []))
-for site in SITES:
-    inspect(sites[site])
+for row in sheets_call("get", token, sheet, f"{USER_SHEET}!A2:D").get("values", []):
+    if len(row) >= 3 and row[0] in PREVIEW_ACCOUNTS:
+        inspect_session(row[0], row[1], sites[row[2]])
