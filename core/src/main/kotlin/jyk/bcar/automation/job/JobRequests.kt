@@ -13,4 +13,5 @@ data class SyncUploadOptions(
     val submit: Boolean = true,
     val limit: Int = Int.MAX_VALUE,
     val archivePreviewCarNumber: String? = null,
+    val archivePilotListingId: String? = null,
 )

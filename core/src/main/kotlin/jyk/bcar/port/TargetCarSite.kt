@@ -11,7 +11,7 @@ interface TargetCarSite {
 interface TargetCarSession {
     suspend fun synchronize(expected: Set<String>, delete: Boolean): SiteListings
 
-    suspend fun upload(source: UploadSource, price: Int, comment: String, submit: Boolean)
+    suspend fun upload(source: UploadSource, price: Int, comment: String, submit: Boolean, freeOnly: Boolean = false)
 }
 
 data class SiteListings(

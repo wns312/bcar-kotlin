@@ -9,6 +9,7 @@ import jyk.bcar.domain.CategoryTree
 import jyk.bcar.domain.UploadSource
 import jyk.bcar.port.UploadQuotaExhausted
 import org.slf4j.LoggerFactory
+import java.net.URI
 import java.nio.file.Path
 import java.util.Base64
 
@@ -28,6 +29,7 @@ class UploadCar(
 
         // 무료 등록은 "등록하기", 유료는 "결제하기" — 클래스가 달라 type으로 잡는다
         private const val SUBMIT = """$FORM input[type="submit"]"""
+        private const val FREE_SUBMIT = """$SUBMIT[value="등록하기"]"""
         private const val REDRAW_MS = 300.0
 
         private val FUEL = mapOf(
@@ -135,8 +137,8 @@ class UploadCar(
         fill("sale_price", input.price.toString())
         fill("description", input.comment)
 
-        attachImages(car)
-        usePoints()
+        val attached = attachImages(car)
+        configurePoints(use = !input.freeOnly)
 
         if (!input.submit) {
             // 눈으로 확인할 거리를 남긴다 — 제출 없이는 폼 상태가 사라지므로
@@ -146,9 +148,56 @@ class UploadCar(
             return
         }
 
-        page.waitForNavigation(Page.WaitForNavigationOptions().setWaitUntil(WaitUntilState.NETWORKIDLE)) {
-            page.locator(SUBMIT).click()
+        if (input.freeOnly) {
+            submitFreeRegistration(attached)
+        } else {
+            page.waitForNavigation(Page.WaitForNavigationOptions().setWaitUntil(WaitUntilState.NETWORKIDLE)) {
+                page.locator(SUBMIT).click()
+            }
         }
+    }
+
+    private fun submitFreeRegistration(attached: Int) {
+        check(attached > 0) { "The free registration requires archived photos" }
+        page.waitForFunction(
+            """count => [...document.querySelectorAll('#post-form input[name="file_image_file[]"]')]
+                .filter(input => input.value).length === count""",
+            attached,
+        )
+        val form = page.locator(FORM)
+        val action = URI.create(form.evaluate("form => form.action") as String)
+        val registration = URI.create(page.url())
+        val button = page.locator(FREE_SUBMIT)
+        val freeForm = form.evaluate(
+            """form => form.method === 'post' && !form.querySelector('[name=usepoint]:checked') &&
+                [...form.querySelectorAll('[name=price], [name=price_total], [name=price_point], [name=after_payment]')]
+                    .every(field => Number(field.value) === 0)""",
+        ) == true
+        val registrationAction = action.scheme == "https" && action.authority == registration.authority && action.path == "/my/car_post/new"
+        check(registrationAction && button.isVisible && freeForm) { "The site did not offer the expected free registration form" }
+
+        val invalidFields = form.evaluate(
+            """form => {
+                const validator = window.jQuery(form).validate();
+                validator.form();
+                return [...new Set([
+                    ...validator.errorList.map(error => error.element.name),
+                    ...[...form.querySelectorAll(':invalid')].map(input => input.name)
+                ].filter(Boolean))].join(', ');
+            }""",
+        ) as String
+        check(invalidFields.isEmpty()) { "The site rejected registration fields: $invalidFields" }
+
+        logger.info("Submitting free registration with {} uploaded photos", attached)
+        val response = page.waitForResponse({ reply ->
+            val url = URI.create(reply.url())
+            reply.request().method() == "POST" &&
+                url.scheme == action.scheme &&
+                url.authority == action.authority &&
+                url.path == action.path
+        }) { button.click() }
+        check(response.status() in 200..399) { "The registration form returned HTTP ${response.status()}" }
+        response.finished()
     }
 
     /** 제조사 → 모델 → 세부모델 순서로 눌러야 다음 목록이 채워진다 */
@@ -189,7 +238,7 @@ class UploadCar(
     }
 
     /** 소스 이미지는 다른 도메인이라 페이지 안에서 fetch하면 CORS에 막힌다. 앱이 받아서 base64로 넘긴다 */
-    private suspend fun attachImages(car: Car) {
+    private suspend fun attachImages(car: Car): Int {
         val encoded = images.load(car, MAX_IMAGES).map { image ->
             mapOf(
                 "base64" to Base64.getEncoder().encodeToString(image.bytes),
@@ -199,7 +248,7 @@ class UploadCar(
         }
         if (encoded.isEmpty()) {
             logger.warn("이미지를 하나도 받지 못했다 (${car.detail?.images.orEmpty().size}건 시도)")
-            return
+            return 0
         }
 
         page.evaluate(
@@ -220,11 +269,12 @@ class UploadCar(
         )
         page.waitForSelector(IMAGE_PREVIEW)
         logger.info("Attached {} photos to the registration form", encoded.size)
+        return encoded.size
     }
 
-    private fun usePoints() {
+    private fun configurePoints(use: Boolean) {
         val usePoint = page.locator("""$FORM input[name="usepoint"]""")
-        if (usePoint.count() > 0) usePoint.check()
+        if (usePoint.count() > 0) usePoint.setChecked(use)
     }
 
     // 값이 숫자로 시작하면 따옴표 없이는 CSS 선택자가 아니다 (value=0000)
@@ -243,4 +293,5 @@ data class UploadCarRequest(
     val comment: String,
     /** false면 결제 직전까지만 */
     val submit: Boolean = true,
+    val freeOnly: Boolean = false,
 )

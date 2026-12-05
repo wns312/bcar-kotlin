@@ -88,6 +88,8 @@ class JobConfiguration {
         @Value("\${upload.image-shadow.archive-preview:false}") archivePreview: Boolean = false,
         @Value("\${upload.image-shadow.enabled:false}") imageArchiveEnabled: Boolean = false,
     ): SyncUploadJob {
+        val archivePilot = args.boolOption("archive-pilot", default = false)
+        require(!archivePilot || archivePreview) { "An R2 registration pilot requires the archive preview job profile." }
         val options = if (archivePreview) {
             require(imageArchiveEnabled && args.option("job") == "sync-upload" && !args.boolOption("next", default = true)) {
                 "An R2 form preview requires enabled image archiving and --job=sync-upload --next=false."
@@ -96,7 +98,14 @@ class JobConfiguration {
             val carNumber = requireNotNull(args.option("car-number")?.takeIf(String::isNotBlank)) {
                 "An R2 form preview requires --car-number."
             }
-            SyncUploadOptions(userId = user, limit = 1, archivePreviewCarNumber = carNumber)
+            val listingId = if (archivePilot) {
+                requireNotNull(args.option("listing-id")?.takeIf(String::isNotBlank)) {
+                    "An R2 registration pilot requires the expected source --listing-id."
+                }
+            } else {
+                null
+            }
+            SyncUploadOptions(userId = user, limit = 1, archivePreviewCarNumber = carNumber, archivePilotListingId = listingId)
         } else if (args.option("job") == "sync-upload") {
             SyncUploadOptions(
                 userId = args.option("user"),

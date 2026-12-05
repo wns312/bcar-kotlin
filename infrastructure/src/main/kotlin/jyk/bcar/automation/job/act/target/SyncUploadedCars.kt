@@ -25,7 +25,7 @@ class SyncUploadedCars(
     private val logger = LoggerFactory.getLogger(this::class.java)
 
     override suspend fun doAct(input: SyncUploadedCarsRequest): SyncUploadedCarsResult {
-        page.onDialog { it.accept() }
+        if (input.delete) page.onDialog { it.accept() }
         openPage(input.manageUrl, 1)
 
         val found = mutableSetOf<String>()

@@ -29,8 +29,8 @@ class PlaywrightTargetCarSite(
                         return SiteListings(result.found, result.deleted, result.paid)
                     }
 
-                    override suspend fun upload(source: UploadSource, price: Int, comment: String, submit: Boolean) {
-                        UploadCar(page, images).doAct(UploadCarRequest(source, user.registerUrl, price, comment, submit))
+                    override suspend fun upload(source: UploadSource, price: Int, comment: String, submit: Boolean, freeOnly: Boolean) {
+                        UploadCar(page, images).doAct(UploadCarRequest(source, user.registerUrl, price, comment, submit, freeOnly))
                     }
                 })
             }

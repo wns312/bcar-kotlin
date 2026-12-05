@@ -153,6 +153,69 @@ class SyncUploadJobTest {
     }
 
     @Test
+    fun archivePilotPublishesOnlyTheExactVehicleAndVerifiesTheFreeListing() = runTest {
+        val selected = pending("selected")
+        val cars = RecordingCars(listOf(pending("other"), selected))
+        val site = FakeSite(afterUpload = SiteListings(setOf("selected"), emptyList()))
+
+        val result = job(
+            cars,
+            site,
+            SyncUploadOptions(targetUser.id, archivePreviewCarNumber = "selected", archivePilotListingId = selected.detailPageNum),
+        ).execute()
+
+        assertTrue(result.success)
+        assertEquals(1, result.uploaded)
+        assertEquals(null, result.nextUserId)
+        assertEquals(setOf("selected"), site.expected)
+        assertEquals(false, site.delete)
+        assertEquals(2, site.synchronizations)
+        assertEquals(
+            "selected",
+            site.uploads
+                .single()
+                .source.car.carNumber,
+        )
+        assertTrue(site.uploads.single().submit)
+        assertTrue(site.uploads.single().freeOnly)
+        assertTrue(cars.saved.isEmpty())
+    }
+
+    @Test
+    fun archivePilotRefusesToPublishAReplacedOrAlreadyListedVehicle() = runTest {
+        val selected = pending("selected")
+        val cases = listOf(
+            "stale-source-listing" to SiteListings(emptySet(), emptyList()),
+            selected.detailPageNum to SiteListings(setOf("selected"), emptyList()),
+        )
+        for ((listingId, listings) in cases) {
+            val cars = RecordingCars(listOf(selected))
+            val site = FakeSite(listings = listings)
+            val options = SyncUploadOptions(targetUser.id, archivePreviewCarNumber = "selected", archivePilotListingId = listingId)
+
+            assertFalse(job(cars, site, options).execute().success)
+            assertTrue(site.uploads.isEmpty())
+            assertTrue(cars.saved.isEmpty())
+        }
+    }
+
+    @Test
+    fun archivePilotFailsIfTheSiteDoesNotShowTheSubmittedVehicle() = runTest {
+        val selected = pending("selected")
+        val cars = RecordingCars(listOf(selected))
+        val site = FakeSite()
+        val options = SyncUploadOptions(targetUser.id, archivePreviewCarNumber = "selected", archivePilotListingId = selected.detailPageNum)
+
+        val result = job(cars, site, options).execute()
+
+        assertFalse(result.success)
+        assertEquals(0, result.uploaded)
+        assertEquals(1, site.uploads.size)
+        assertEquals(2, site.synchronizations)
+        assertTrue(cars.saved.isEmpty())
+    }
+
+    @Test
     fun syncReleasesRemovedAssignmentsAndKeepsPaidListingsOutOfUploads() = runTest {
         val cars = RecordingCars(
             listOf(
@@ -202,14 +265,17 @@ class SyncUploadJobTest {
         val price: Int,
         val comment: String,
         val submit: Boolean,
+        val freeOnly: Boolean,
     )
 
     private class FakeSite(
         private val listings: SiteListings = SiteListings(emptySet(), emptyList()),
+        private val afterUpload: SiteListings? = null,
         private val onUpload: (UploadCall) -> Unit = {},
         private val onSync: () -> Unit = {},
     ) : TargetCarSite {
         var sessions = 0
+        var synchronizations = 0
         var expected: Set<String>? = null
         var delete: Boolean? = null
         val uploads = mutableListOf<UploadCall>()
@@ -219,14 +285,15 @@ class SyncUploadJobTest {
             sessions++
             return block(object : TargetCarSession {
                 override suspend fun synchronize(expected: Set<String>, delete: Boolean): SiteListings {
+                    synchronizations++
                     this@FakeSite.expected = expected
                     this@FakeSite.delete = delete
                     onSync()
-                    return listings
+                    return if (uploads.isEmpty()) listings else afterUpload ?: listings
                 }
 
-                override suspend fun upload(source: UploadSource, price: Int, comment: String, submit: Boolean) {
-                    val call = UploadCall(source, price, comment, submit)
+                override suspend fun upload(source: UploadSource, price: Int, comment: String, submit: Boolean, freeOnly: Boolean) {
+                    val call = UploadCall(source, price, comment, submit, freeOnly)
                     uploads += call
                     onUpload(call)
                 }

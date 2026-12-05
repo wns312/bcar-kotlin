@@ -134,6 +134,7 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - Cloudflare R2 **Account API token**의 **Object Read only** 권한을 `bcar-image-storage` 버킷으로 제한한다. 운영 시크릿 `bcar-prod-upload-r2`에는 `upload.image-shadow.r2.endpoint`, `upload.image-shadow.r2.bucket`, `upload.image-shadow.r2.access-key-id`, `upload.image-shadow.r2.secret-access-key`를 JSON 키로 저장한다.
 - GitHub Actions의 **Preview R2 photos in production registration form**에서 교차로 계정 ID와 그 계정에 할당된 활성 차량의 차량번호를 입력한다. 매물 등록 잡은 해당 차량이 새로 등록 가능한지 확인하고, R2에서 확인한 사진을 원래 순서대로 교차로 폼에 첨부한 뒤 제출 직전에 멈춘다. 매물 상태는 DynamoDB에 저장하지 않는다. 차량이 등록 대상이 아니거나 R2 사진을 모두 확인할 수 없으면 실행은 실패한다.
 - 실행이 성공하면 Batch 로그에 `Loaded archived upload photos`, `Attached ... photos to the registration form`, `R2 form preview completed`가 차례로 남는다.
+- 실제 단건 등록 시험은 검증 전용 Batch 잡에서 `--job=sync-upload --next=false --user=<계정> --car-number=<차량번호> --archive-pilot=true --listing-id=<원천 매물 번호>`로 실행한다. 잡은 지정 차량의 매물 번호를 검증하고, 보관된 R2 사진으로 무료 등록을 제출한 뒤 교차로 관리 목록에서 해당 차량을 확인한다. 일반 매물 등록 잡은 이후 동기화에서 DynamoDB 상태에 게시 결과를 반영한다.
 
 ### 신규·변경 상세 사진의 자동 보관
 
