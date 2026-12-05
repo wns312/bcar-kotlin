@@ -109,6 +109,40 @@ def show_public_gallery(session, manage, link):
     return result
 
 
+def inspect_submission(session, manage):
+    registration = urljoin(manage, "/my/car_post/new?car_idx=&state=0")
+    response = session.get(registration, timeout=15)
+    response.raise_for_status()
+    html = BeautifulSoup(response.text, "html.parser")
+    form = html.select_one("#post-form")
+    if not form:
+        return {"registration_path": urlsplit(response.url).path, "form": False}
+    submit = form.select_one("input[type=submit]")
+    documents = [tag.string or "" for tag in html.find_all("script") if not tag.get("src")]
+    paths = []
+    for tag in html.select("script[src]"):
+        source = urlsplit(urljoin(response.url, tag["src"]))
+        if not re.search(r"car|post|register", source.path, re.I):
+            continue
+        if source.scheme == "https" and source.hostname in (urlsplit(manage).hostname, "file.kcrwork.com", "js.kcrwork.com"):
+            paths.append(source.path)
+            asset = session.get(source.geturl(), timeout=12)
+            if asset.status_code == 200 and len(asset.content) < 2_000_000:
+                documents.append(asset.text)
+
+    prompts = []
+    for document in documents:
+        for match in re.finditer(r'\b(confirm|alert)\s*\(\s*(["\'])(.{1,160}?)\2', document):
+            operation, _, message = match.groups()
+            if re.search(r"등록|결제|포인트|유료|무료", message) and not re.search(r"[<>@]|[0-9]{5,}", message):
+                pair = [operation, message]
+                if pair not in prompts:
+                    prompts.append(pair)
+    return {"registration_path": urlsplit(response.url).path, "form": True,
+            "method": form.get("method"), "action": urlsplit(form.get("action", "")).path,
+            "button_label": submit.get("value") if submit else None, "scripts": paths[:14], "prompts": prompts[:24]}
+
+
 token, sheet = app_sheet("prod")
 sites = dict(sheets_call("get", token, sheet, f"{SITE_SHEET}!A2:B").get("values", []))
 rows = sheets_call("get", token, sheet, f"{USER_SHEET}!A2:D").get("values", [])
@@ -142,4 +176,6 @@ with requests.Session() as session:
         paid = row.select_one("td.align-c > input[type=checkbox]")
         output["paid"] = paid.get("data-payment-yn") if paid else None
         output.update(show_public_gallery(session, manage, link.get("href")))
+    else:
+        output["registration"] = inspect_submission(session, manage)
     print(json.dumps(output, ensure_ascii=False), flush=True)
