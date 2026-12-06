@@ -8,12 +8,38 @@ internal class SiteRenderer(
     private val catalog: PublicCatalog,
     private val json: ObjectMapper,
 ) {
-    private val templateNames = listOf("page", "inventory", "card", "feature", "detail", "inspection-report")
+    private val templateNames = listOf("page", "home", "inventory", "card", "feature", "detail", "inspection-report")
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
     private val escapedCatalogLabel = if (catalog.sample) "디자인 시안 · 예시 매물" else "공개 검토본"
+    private val featured = if (catalog.sample) catalog.listings.firstOrNull { it.id == "p4c8w2" } else catalog.listings.firstOrNull()
+    private val consultDisabled = if (catalog.listings.isEmpty()) " disabled" else ""
+
+    fun home(): String {
+        val base = "./"
+        val description = "BCAR에서 $SITE_LOCALITY 중고차의 가격, 차량 사진과 점검 정보를 확인하고 구매 상담을 남겨 보세요."
+        val contents = render(
+            "home",
+            base,
+            mapOf(
+                "locality" to SITE_LOCALITY,
+                "homeFeature" to homeFeature(base),
+                "cards" to cards(catalog.listings.take(3), base),
+                "empty" to if (catalog.listings.isEmpty()) "<p class=\"home-empty\">현재 공개된 매물이 없습니다.</p>" else "",
+                "catalogLabel" to escapedCatalogLabel,
+                "consultDisabled" to consultDisabled,
+            ),
+        )
+        return page(
+            base,
+            "$SITE_LOCALITY 중고차 구매 상담",
+            description,
+            "",
+            contents,
+            mapOf("@type" to "WebSite", "name" to "BCAR", "url" to canonical(""), "description" to description),
+        )
+    }
 
     fun inventory(base: String): String {
-        val featured = if (catalog.sample) catalog.listings.firstOrNull { it.id == "p4c8w2" } else catalog.listings.firstOrNull()
         val hero = when {
             catalog.sample -> "assets/hero.webp"
             featured != null -> featured.photos.first().path
@@ -23,7 +49,7 @@ internal class SiteRenderer(
             "inventory",
             base,
             mapOf(
-                "cards" to catalog.listings.joinToString("\n") { render("card", base, vehicle(it, base)) },
+                "cards" to cards(catalog.listings, base),
                 "count" to catalog.listings.size.toString(),
                 "locality" to SITE_LOCALITY,
                 "catalogLabel" to escapedCatalogLabel,
@@ -95,7 +121,7 @@ internal class SiteRenderer(
     fun sitemap(): String = buildString {
         appendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
         appendLine("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">")
-        for (path in listOf("cars/") + catalog.listings.map(PublicListing::path)) {
+        for (path in listOf("", "cars/") + catalog.listings.map(PublicListing::path)) {
             appendLine("  <url><loc>${escape(canonical(path))}</loc></url>")
         }
         appendLine("</urlset>")
@@ -117,10 +143,15 @@ internal class SiteRenderer(
             "description" to escape(description),
             "canonical" to escape(canonical(path)),
             "structuredData" to json.writeValueAsString(mapOf("@context" to "https://schema.org") + schema).replace("<", "\\u003c"),
-            "bodyClass" to if (detail == null) "catalog" else "detail-page",
+            "bodyClass" to when {
+                path.isEmpty() -> "home-page"
+                detail == null -> "catalog"
+                else -> "detail-page"
+            },
             "bodyAttributes" to (detail?.let { "data-vehicle=\"${it.id}\"" } ?: ""),
+            "homeCurrent" to if (path.isEmpty()) " aria-current=\"page\"" else "",
             "consultOptions" to consultOptions(detail),
-            "consultDisabled" to if (catalog.listings.isEmpty()) " disabled" else "",
+            "consultDisabled" to consultDisabled,
             "consultFormAttributes" to (
                 catalog.consultationUrl?.let { "method=\"post\" action=\"${escape(it.toASCIIString())}\"" }
                     ?: "method=\"dialog\""
@@ -131,6 +162,25 @@ internal class SiteRenderer(
             "contents" to contents,
         ),
     )
+
+    private fun cards(listings: List<PublicListing>, base: String): String =
+        listings.joinToString("\n") { render("card", base, vehicle(it, base)) }
+
+    private fun homeFeature(base: String): String {
+        val listing = featured ?: catalog.listings.firstOrNull() ?: return ""
+        val name = escape(listing.name)
+        val image = if (catalog.sample && listing == featured) {
+            "<img class=\"vehicle-photo vehicle-image\" src=\"${base}assets/hero.webp\" alt=\"$name\" width=\"1536\" height=\"1024\" fetchpriority=\"high\">"
+        } else {
+            photo(listing.photos.first(), base)
+        }
+        return """
+            <a class="home-image" href="$base${listing.path}" aria-label="$name 상세 보기">
+              $image
+              <span class="home-image-caption">$name <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></span>
+            </a>
+            """.trimIndent()
+    }
 
     private fun consultOptions(detail: PublicListing?): String = buildString {
         if (detail == null) append("<option value=\"\">상담할 매물을 선택해 주세요</option>")

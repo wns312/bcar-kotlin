@@ -1,0 +1,23 @@
+<main id="main">
+  <section class="home-hero" aria-labelledby="home-title">
+    <div class="wrap home-hero-inner">
+      <div class="home-copy">
+        <h1 id="home-title">{{locality}}에서 찾는<br>중고차</h1>
+        <p>BCAR에서 차량 사진과 상태를 살펴보고 관심 매물의 구매를 상담해 보세요.</p>
+        <div class="home-actions">
+          <a class="btn primary" href="{{base}}cars/">전체 매물 보기 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></a>
+          <button class="btn secondary" type="button" data-consult{{consultDisabled}}>구매 상담</button>
+        </div>
+      </div>
+      {{homeFeature}}
+    </div>
+  </section>
+  <section class="wrap home-listings" aria-labelledby="home-listings-title">
+    <div class="home-listings-heading">
+      <div><h2 id="home-listings-title">최근 확인한 매물</h2><span class="sample">{{catalogLabel}}</span></div>
+      <a href="{{base}}cars/#inventory" class="home-listings-link">전체 매물 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></a>
+    </div>
+    <div class="grid home-grid">{{cards}}</div>
+    {{empty}}
+  </section>
+</main>

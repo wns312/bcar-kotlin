@@ -97,6 +97,38 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `publishes a separate home with the latest three public listings and a root canonical URL`() {
+        val candidates = (1..4).map { index ->
+            approved.copy(publicId = "car42$index", verifiedAt = "2026-12-03T0$index:00:00Z")
+        } + approved.copy(publicId = "hidden1", approvedForPublicDisplay = false)
+        val catalog = CatalogProjector().project(CatalogInput(site, candidates))
+        val output = directory.resolve("preview")
+        StaticPublisher(jacksonObjectMapper()) { byteArrayOf(1).inputStream() }.write(catalog, output)
+
+        val home = output.resolve("index.html").readText()
+        val inventory = output.resolve("cars/index.html").readText()
+        assertTrue("<link rel=\"canonical\" href=\"https://example.test/catalog/\">" in home)
+        assertTrue("\"@type\":\"WebSite\"" in home)
+        assertTrue("<link rel=\"canonical\" href=\"https://example.test/catalog/cars/\">" in inventory)
+        assertTrue("id=\"home-title\"" in home && "href=\"./cars/\"" in home)
+        assertFalse("id=\"search-form\"" in home)
+        assertTrue("id=\"search-form\"" in inventory)
+        val listing = Regex("""data-car="([^"]+)"""")
+        assertEquals(listOf("car424", "car423", "car422"), listing.findAll(home).map { it.groupValues[1] }.toList())
+        assertEquals(listOf("car424", "car423", "car422", "car421"), listing.findAll(inventory).map { it.groupValues[1] }.toList())
+        assertTrue("<loc>https://example.test/catalog/</loc>" in output.resolve("sitemap.xml").readText())
+    }
+
+    @Test
+    fun `home explains when the public inventory is empty`() {
+        val catalog = CatalogProjector().project(CatalogInput(site, emptyList()))
+        val home = SiteRenderer(catalog, jacksonObjectMapper()).home()
+        assertTrue("현재 공개된 매물이 없습니다." in home)
+        assertTrue("data-consult disabled" in home)
+        assertFalse("class=\"home-image\"" in home || "data-car=" in home)
+    }
+
+    @Test
     fun `detail gallery preserves the approved photo order and excludes unpublished photos`() {
         val listing = approved.copy(
             photos = approved.photos + listOf(
@@ -215,6 +247,7 @@ class StaticPublisherTest {
         val catalog = CatalogProjector().project(input)
         val renderer = SiteRenderer(catalog, jacksonObjectMapper())
         val destinationAttribute = "method=\"post\" action=\"https://consult.example/inquiry?source=geo&amp;branch=main#form\""
+        assertTrue(destinationAttribute in renderer.home())
         assertTrue(destinationAttribute in renderer.inventory("../"))
         for (listing in catalog.listings) {
             val detail = renderer.detail(listing)
