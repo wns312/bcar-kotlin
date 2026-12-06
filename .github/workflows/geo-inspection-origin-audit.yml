@@ -1,0 +1,43 @@
+name: GEO inspection reference audit
+
+on:
+  push:
+    branches: [ops/geo-inspection-origin]
+    paths:
+      - .github/workflows/geo-inspection-origin-audit.yml
+      - tools/geo_inspection_origin_audit.py
+      - tools/geo-inspection-recipient.pem
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    environment: prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+      - name: Audit and encrypt reference metadata
+        run: |
+          set -euo pipefail
+          umask 077
+          directory=$(mktemp -d)
+          trap 'rm -rf "$directory"' EXIT
+          python3 -m pip install --quiet boto3
+          python3 tools/geo_inspection_origin_audit.py "$directory/references.json"
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER \
+            -in "$directory/references.json" -out "$RUNNER_TEMP/geo-inspection-references.cms" \
+            -recip tools/geo-inspection-recipient.pem \
+            -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geo-encrypted-inspection-references
+          path: ${{ runner.temp }}/geo-inspection-references.cms
+          retention-days: 1
+          if-no-files-found: error
