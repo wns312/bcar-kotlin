@@ -38,7 +38,7 @@ def read_current_photos(references, plate, source_id, urls):
         ConsistentRead=True,
     ).get("Item")
     if current is None:
-        return tuple()
+        return None
     expected = digest("".join(f"{len(url.encode('utf-16-le')) // 2}:{url}" for url in urls))
     if current.get("carNumber") != plate or current.get("photoListHash") != expected:
         return tuple()
@@ -141,11 +141,11 @@ def main(destination):
             if not all(isinstance(url, str) for url in urls) or len(urls) < 3:
                 continue
             hashes = read_current_photos(references, plate, source_id, urls)
-            good = tuple(sha for sha in hashes if HASH.fullmatch(sha))
+            good = tuple(sha for sha in (hashes or ()) if HASH.fullmatch(sha))
             if len(good) >= 3 and hashes[0] == good[0]:
                 selection.append({**projected, "photoHashes": good})
                 accepted.add(plate)
-            elif not hashes and len(deferred) < 12:
+            elif hashes is None and len(deferred) < 12:
                 deferred.append((projected, plate, source_id, urls))
             if len(selection) == TARGET:
                 break
