@@ -11,9 +11,7 @@ internal data class CatalogInput(
 
 internal data class SiteInput(
     val baseUrl: String,
-    val locality: String,
-    val region: String,
-    val serviceArea: String,
+    val consultationUrl: String? = null,
 )
 
 internal data class ListingInput(
@@ -28,13 +26,20 @@ internal data class ListingInput(
     val firstRegistration: String? = null,
     val fuel: String? = null,
     val body: String? = null,
-    val city: String? = null,
     val verifiedAt: String? = null,
     val transmission: String = "",
     val color: String = "",
     val seats: Int? = null,
     val engine: String = "",
     val photos: List<PhotoInput> = emptyList(),
+    val inspectionReport: InspectionReportInput? = null,
+    val hasAccident: String? = null,
+    val options: List<String> = emptyList(),
+)
+
+internal data class InspectionReportInput(
+    val pages: List<String> = emptyList(),
+    val approvedForPublicDisplay: Boolean = false,
 )
 
 internal data class PhotoInput(
@@ -55,11 +60,9 @@ internal enum class PhotoTile(
 
 internal data class PublicCatalog(
     val baseUrl: URI,
-    val locality: String,
-    val region: String,
-    val serviceArea: String,
     val listings: List<PublicListing>,
     val sample: Boolean,
+    val consultationUrl: URI?,
 )
 
 internal data class PublicListing(
@@ -72,17 +75,21 @@ internal data class PublicListing(
     val firstRegistration: YearMonth,
     val fuel: String,
     val body: String,
-    val city: String,
     val verifiedAt: Instant,
     val transmission: String,
     val color: String,
     val seats: Int?,
     val engine: String,
     val photos: List<PublicPhoto>,
+    val inspectionReportPages: List<String>,
+    val accidentStatus: AccidentStatus,
+    val options: List<String>,
 ) {
     val name: String get() = "$manufacturer $model"
     val priceKrw: Long get() = priceManwon.toLong() * 10_000
     val path: String get() = "cars/$id/"
+
+    fun inspectionPagePath(file: String): String = "reports/$id/$file"
 }
 
 internal data class PublicPhoto(
@@ -91,6 +98,14 @@ internal data class PublicPhoto(
     val tile: PhotoTile?,
 ) {
     val path: String get() = "photos/$file"
+}
+
+internal enum class AccidentStatus(
+    val label: String,
+) {
+    ACCIDENT("사고 있음"),
+    NO_ACCIDENT("사고 없음"),
+    UNKNOWN("미확인"),
 }
 
 internal class CatalogProjector(
@@ -107,11 +122,18 @@ internal class CatalogProjector(
                 url.rawFragment == null &&
                 url.normalize() == url,
         ) { "The site base URL must be an absolute, normalized HTTPS URL" }
-        require(listOf(site.locality, site.region, site.serviceArea).all(String::isNotBlank)) { "Missing site or service area" }
-
         val listings = input.listings.mapNotNull(::projectListing).sortedByDescending(PublicListing::verifiedAt)
         require(listings.distinctBy(PublicListing::id).size == listings.size) { "Duplicate public listing ID" }
-        return PublicCatalog(url, site.locality.trim(), site.region.trim(), site.serviceArea.trim(), listings, sample)
+        val consultationUrl = if (sample) null else site.consultationUrl.nonBlank()?.let(::parseConsultationUrl)
+        return PublicCatalog(url, listings, sample, consultationUrl)
+    }
+
+    private fun parseConsultationUrl(value: String): URI {
+        val url = URI.create(value)
+        require(url.scheme.equals("https", ignoreCase = true) && url.host != null && url.rawUserInfo == null) {
+            "The common consultation URL must be an absolute HTTPS URL without user information"
+        }
+        return url
     }
 
     private fun projectListing(input: ListingInput): PublicListing? {
@@ -121,7 +143,6 @@ internal class CatalogProjector(
         val model = input.model.nonBlank() ?: return null
         val fuel = input.fuel.nonBlank() ?: return null
         val body = input.body.nonBlank() ?: return null
-        val city = input.city.nonBlank() ?: return null
         val price = input.priceManwon?.takeIf { it > 0 } ?: return null
         val mileage = input.mileageKm?.takeIf { it >= 0 } ?: return null
         val firstRegistration = input.firstRegistration?.let { runCatching { YearMonth.parse(it) }.getOrNull() } ?: return null
@@ -139,14 +160,27 @@ internal class CatalogProjector(
             firstRegistration,
             fuel,
             body,
-            city,
             verifiedAt,
             input.transmission.trim(),
             input.color.trim(),
             input.seats?.takeIf { it > 0 },
             input.engine.trim(),
             photos,
+            projectInspectionReport(input.inspectionReport),
+            when (input.hasAccident.nonBlank()) {
+                "유사고" -> AccidentStatus.ACCIDENT
+                "무사고" -> AccidentStatus.NO_ACCIDENT
+                else -> AccidentStatus.UNKNOWN
+            },
+            input.options.mapNotNull { it.nonBlank() }.distinct(),
         )
+    }
+
+    private fun projectInspectionReport(input: InspectionReportInput?): List<String> {
+        if (input?.approvedForPublicDisplay != true) return emptyList()
+        val pages = input.pages
+        if (pages.any { !filePattern.matches(it) } || pages.distinct().size != pages.size) return emptyList()
+        return pages
     }
 
     private fun projectPhoto(input: PhotoInput): PublicPhoto? {

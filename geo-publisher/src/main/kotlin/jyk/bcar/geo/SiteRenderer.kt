@@ -8,7 +8,7 @@ internal class SiteRenderer(
     private val catalog: PublicCatalog,
     private val json: ObjectMapper,
 ) {
-    private val templateNames = listOf("page", "inventory", "card", "feature", "detail")
+    private val templateNames = listOf("page", "inventory", "card", "feature", "detail", "inspection-report")
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
     private val escapedCatalogLabel = if (catalog.sample) "디자인 시안 · 예시 매물" else "공개 검토본"
 
@@ -25,8 +25,7 @@ internal class SiteRenderer(
             mapOf(
                 "cards" to catalog.listings.joinToString("\n") { render("card", base, vehicle(it, base)) },
                 "count" to catalog.listings.size.toString(),
-                "locality" to escape(catalog.locality),
-                "region" to escape(catalog.region),
+                "locality" to SITE_LOCALITY,
                 "catalogLabel" to escapedCatalogLabel,
                 "heroArt" to heroArt(base, hero),
                 "featureLink" to (featured?.let { render("feature", base, vehicle(it, base)) } ?: ""),
@@ -36,7 +35,7 @@ internal class SiteRenderer(
         val items = catalog.listings.mapIndexed { index, listing ->
             mapOf("@type" to "ListItem", "position" to index + 1, "name" to listing.name, "url" to canonical(listing.path))
         }
-        val title = "${catalog.locality} 중고차 매물"
+        val title = "$SITE_LOCALITY 중고차 매물"
         return page(
             base,
             title,
@@ -53,11 +52,12 @@ internal class SiteRenderer(
     fun detail(listing: PublicListing): String {
         val base = "../../"
         val values = vehicle(listing, base) + mapOf(
-            "city" to escape(listing.city),
-            "serviceArea" to escape(catalog.serviceArea),
             "specs" to specs(listing),
-            "locationNote" to if (catalog.sample) "시안에 표시한 예시 지역입니다." else "",
-            "photoCaption" to if (catalog.sample) "디자인 시안용 예시 사진" else "",
+            "options" to options(listing.options),
+            "galleryControls" to galleryControls(listing.photos.size),
+            "galleryThumbnails" to galleryThumbnails(listing.photos, base),
+            "photoCaption" to if (catalog.sample) "<p class=\"photo-caption\">디자인 시안용 예시 사진</p>" else "",
+            "inspectionReport" to inspectionReport(listing, base),
         )
         val url = canonical(listing.path)
         val product = buildMap<String, Any> {
@@ -84,7 +84,7 @@ internal class SiteRenderer(
         return page(
             base,
             "${listing.name} 중고차",
-            "${listing.name}의 가격, 차량 제원과 소재지를 확인하세요.",
+            "${listing.name}의 사진, 가격과 차량 제원을 확인하세요.",
             listing.path,
             render("detail", base, values),
             product,
@@ -119,14 +119,26 @@ internal class SiteRenderer(
             "structuredData" to json.writeValueAsString(mapOf("@context" to "https://schema.org") + schema).replace("<", "\\u003c"),
             "bodyClass" to if (detail == null) "catalog" else "detail-page",
             "bodyAttributes" to (detail?.let { "data-vehicle=\"${it.id}\"" } ?: ""),
-            "consultOptions" to (detail?.let(::listOf) ?: catalog.listings).joinToString("") {
-                "<option value=\"${it.id}\">${escape(it.name)} · ${number(it.priceManwon)}만 원</option>"
-            },
+            "consultOptions" to consultOptions(detail),
             "consultDisabled" to if (catalog.listings.isEmpty()) " disabled" else "",
-            "footerNotice" to if (catalog.sample) "디자인 시안 · 모든 차량 사진, 가격, 소재지는 예시입니다." else "공개 검토본",
+            "consultFormAttributes" to (
+                catalog.consultationUrl?.let { "method=\"post\" action=\"${escape(it.toASCIIString())}\"" }
+                    ?: "method=\"dialog\""
+            ),
+            "consultHint" to if (catalog.consultationUrl == null) "<p class=\"dialog-note\">입력한 내용은 이 화면에서 미리 볼 수 있습니다.</p>" else "",
+            "consultSubmit" to if (catalog.consultationUrl == null) "상담 내용 미리보기" else "문의 남기기",
+            "footerNotice" to if (catalog.sample) "디자인 시안 · 차량 사진과 가격은 예시입니다." else "공개 검토본",
             "contents" to contents,
         ),
     )
+
+    private fun consultOptions(detail: PublicListing?): String = buildString {
+        if (detail == null) append("<option value=\"\">상담할 매물을 선택해 주세요</option>")
+        for (listing in detail?.let(::listOf) ?: catalog.listings) {
+            val name = escape(listing.name)
+            append("<option value=\"${listing.id}\" data-name=\"$name\">$name · 매물번호 ${listing.id}</option>")
+        }
+    }
 
     private fun heroArt(base: String, path: String?): String {
         val style = if (path == null) "" else " style=\"background-image:url('$base$path')\""
@@ -149,12 +161,57 @@ internal class SiteRenderer(
         "primaryPhoto" to photo(listing.photos.first(), base),
     )
 
-    private fun photo(photo: PublicPhoto, base: String): String {
+    private fun photo(photo: PublicPhoto, base: String, lazy: Boolean = false): String {
         val src = "$base${photo.path}"
         val alt = escape(photo.alt)
-        val tile = photo.tile ?: return "<img class=\"vehicle-photo vehicle-image\" src=\"$src\" alt=\"$alt\" decoding=\"async\">"
-        return "<div class=\"vehicle-photo photo-tile ${tile.cssClass}\" role=\"img\" aria-label=\"$alt\" " +
-            "style=\"background-image:url('$src')\"></div>"
+        val loading = if (lazy) " loading=\"lazy\"" else ""
+        val tile = photo.tile ?: return "<img class=\"vehicle-photo vehicle-image\" src=\"$src\" alt=\"$alt\" decoding=\"async\"$loading>"
+        return "<span class=\"vehicle-photo photo-tile ${tile.cssClass}\" role=\"img\" aria-label=\"$alt\" " +
+            "style=\"background-image:url('$src')\"></span>"
+    }
+
+    private fun galleryControls(count: Int): String = if (count == 1) {
+        ""
+    } else {
+        """
+        <div class="gallery-controls">
+          <button type="button" class="gallery-nav gallery-prev" data-photo-step="-1" aria-label="이전 사진">‹</button>
+          <span class="gallery-count" data-photo-count aria-live="polite">1 / $count</span>
+          <button type="button" class="gallery-nav gallery-next" data-photo-step="1" aria-label="다음 사진">›</button>
+        </div>
+        """.trimIndent()
+    }
+
+    private fun galleryThumbnails(photos: List<PublicPhoto>, base: String): String {
+        if (photos.size == 1) return ""
+
+        return buildString {
+            appendLine("<div class=\"gallery-thumbnails\" role=\"group\" aria-label=\"차량 사진 선택\">")
+            for ((index, image) in photos.withIndex()) {
+                append("  <button type=\"button\" class=\"gallery-thumbnail\" data-photo-index=\"$index\"")
+                append(" aria-pressed=\"${index == 0}\" aria-label=\"${index + 1}번째 사진\">")
+                append(photo(image, base, lazy = true))
+                appendLine("</button>")
+            }
+            append("</div>")
+        }
+    }
+
+    private fun inspectionReport(listing: PublicListing, base: String): String {
+        if (listing.inspectionReportPages.isEmpty()) return ""
+
+        val pages = listing.inspectionReportPages
+            .mapIndexed { index, file ->
+                val number = index + 1
+                val path = "$base${listing.inspectionPagePath(file)}"
+                """
+                <figure>
+                  <img src="$path" alt="성능·상태점검기록부 ${number}쪽" loading="lazy" decoding="async">
+                  <figcaption><a href="$path" target="_blank" rel="noopener">${number}쪽 크게 보기<span class="sr-only"> (새 탭)</span></a></figcaption>
+                </figure>
+                """.trimIndent()
+            }.joinToString("\n")
+        return render("inspection-report", base, mapOf("inspectionPages" to pages))
     }
 
     private fun specs(listing: PublicListing): String {
@@ -170,7 +227,14 @@ internal class SiteRenderer(
             "차량 색상" to listing.color,
             "승차 정원" to listing.seats?.let { "${it}인승" }.orEmpty(),
             "동력원" to listing.engine,
+            "사고 여부" to listing.accidentStatus.label,
         ).filter { it.second.isNotBlank() }.joinToString("") { (name, value) -> "<div><dt>$name</dt><dd>${escape(value)}</dd></div>" }
+    }
+
+    private fun options(options: List<String>): String = if (options.isEmpty()) {
+        "<p class=\"options-empty\">등록된 옵션 정보가 없습니다.</p>"
+    } else {
+        options.joinToString("", prefix = "<ul class=\"vehicle-options\">", postfix = "</ul>") { "<li>${escape(it)}</li>" }
     }
 
     private fun canonical(path: String): String = catalog.baseUrl.resolve(path).toASCIIString()
@@ -183,6 +247,7 @@ internal class SiteRenderer(
     private fun number(value: Int): String = NumberFormat.getIntegerInstance(Locale.KOREA).format(value)
 
     private companion object {
+        const val SITE_LOCALITY = "수원"
         val placeholder = Regex("\\{\\{([a-zA-Z]+)}}")
 
         fun escape(value: String): String = buildString(value.length) {

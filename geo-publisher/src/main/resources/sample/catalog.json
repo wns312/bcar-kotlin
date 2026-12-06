@@ -1,9 +1,6 @@
 {
   "site": {
-    "baseUrl": "https://bcar.example/",
-    "locality": "평택",
-    "region": "경기 평택",
-    "serviceArea": "평택 · 경기 남부"
+    "baseUrl": "https://bcar.example/"
   },
   "listings": [
     {
@@ -18,13 +15,25 @@
       "firstRegistration": "2022-07",
       "fuel": "가솔린",
       "body": "세단",
-      "city": "경기 평택시",
       "verifiedAt": "2026-12-03T03:00:00Z",
       "transmission": "무단변속기 (IVT)",
       "color": "화이트",
       "seats": 5,
       "engine": "1,598cc",
-      "photos": [{"file": "vehicles.webp", "alt": "화이트 현대 아반떼의 전면과 측면 예시 사진", "approvedForPublicDisplay": true, "tile": "TOP_LEFT"}]
+      "photos": [
+        {
+          "file": "vehicles.webp",
+          "alt": "화이트 현대 아반떼의 전면과 측면 예시 사진",
+          "approvedForPublicDisplay": true,
+          "tile": "TOP_LEFT"
+        },
+        {
+          "file": "vehicles-rear.webp",
+          "alt": "화이트 현대 아반떼의 후면과 측면 예시 사진",
+          "approvedForPublicDisplay": true,
+          "tile": "TOP_LEFT"
+        }
+      ]
     },
     {
       "publicId": "p4c8w2",
@@ -38,13 +47,31 @@
       "firstRegistration": "2021-09",
       "fuel": "디젤",
       "body": "SUV",
-      "city": "경기 평택시",
       "verifiedAt": "2026-12-03T02:00:00Z",
       "transmission": "자동 8단 DCT",
       "color": "그레이",
       "seats": 5,
       "engine": "2,151cc",
-      "photos": [{"file": "vehicles.webp", "alt": "그레이 기아 쏘렌토의 전면과 측면 예시 사진", "approvedForPublicDisplay": true, "tile": "TOP_RIGHT"}]
+      "hasAccident": "무사고",
+      "options": ["내비게이션", "후방 카메라", "앞좌석 열선 시트", "스마트 크루즈 컨트롤", "차로 유지 보조", "스마트키"],
+      "inspectionReport": {
+        "pages": ["inspection-example-1.webp", "inspection-example-2.webp"],
+        "approvedForPublicDisplay": true
+      },
+      "photos": [
+        {
+          "file": "vehicles.webp",
+          "alt": "그레이 기아 쏘렌토의 전면과 측면 예시 사진",
+          "approvedForPublicDisplay": true,
+          "tile": "TOP_RIGHT"
+        },
+        {
+          "file": "vehicles-rear.webp",
+          "alt": "그레이 기아 쏘렌토의 후면과 측면 예시 사진",
+          "approvedForPublicDisplay": true,
+          "tile": "TOP_RIGHT"
+        }
+      ]
     },
     {
       "publicId": "h6r3f8",
@@ -58,13 +85,25 @@
       "firstRegistration": "2022-04",
       "fuel": "전기",
       "body": "세단",
-      "city": "경기 평택시",
       "verifiedAt": "2026-12-03T01:00:00Z",
       "transmission": "감속기",
       "color": "딥 블루",
       "seats": 5,
       "engine": "전기 모터",
-      "photos": [{"file": "vehicles.webp", "alt": "딥 블루 테슬라 모델 3의 전면과 측면 예시 사진", "approvedForPublicDisplay": true, "tile": "BOTTOM_LEFT"}]
+      "photos": [
+        {
+          "file": "vehicles.webp",
+          "alt": "딥 블루 테슬라 모델 3의 전면과 측면 예시 사진",
+          "approvedForPublicDisplay": true,
+          "tile": "BOTTOM_LEFT"
+        },
+        {
+          "file": "vehicles-rear.webp",
+          "alt": "딥 블루 테슬라 모델 3의 후면과 측면 예시 사진",
+          "approvedForPublicDisplay": true,
+          "tile": "BOTTOM_LEFT"
+        }
+      ]
     },
     {
       "publicId": "b2s9n5",
@@ -78,13 +117,25 @@
       "firstRegistration": "2023-03",
       "fuel": "가솔린",
       "body": "경차",
-      "city": "경기 평택시",
       "verifiedAt": "2026-12-03T00:00:00Z",
       "transmission": "자동 4단",
       "color": "민트",
       "seats": 5,
       "engine": "998cc",
-      "photos": [{"file": "vehicles.webp", "alt": "민트 기아 레이의 전면과 측면 예시 사진", "approvedForPublicDisplay": true, "tile": "BOTTOM_RIGHT"}]
+      "photos": [
+        {
+          "file": "vehicles.webp",
+          "alt": "민트 기아 레이의 전면과 측면 예시 사진",
+          "approvedForPublicDisplay": true,
+          "tile": "BOTTOM_RIGHT"
+        },
+        {
+          "file": "vehicles-rear.webp",
+          "alt": "민트 기아 레이의 후면과 측면 예시 사진",
+          "approvedForPublicDisplay": true,
+          "tile": "BOTTOM_RIGHT"
+        }
+      ]
     }
   ]
 }

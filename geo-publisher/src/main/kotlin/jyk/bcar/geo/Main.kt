@@ -8,7 +8,7 @@ import java.nio.file.LinkOption
 import kotlin.io.path.Path
 
 fun main(args: Array<String>) {
-    val usage = "Usage: geo-publisher --sample <new-output-dir> or geo-publisher <catalog.json> <photo-dir> <new-output-dir>"
+    val usage = "Usage: geo-publisher --sample <new-output-dir> or geo-publisher <catalog.json> <approved-asset-dir> <new-output-dir>"
     if (args.contentEquals(arrayOf("--help"))) {
         println(usage)
         return
@@ -26,9 +26,9 @@ fun main(args: Array<String>) {
         if (sample) {
             resource("sample/$file")
         } else {
-            val photo = Path(args[1]).resolve(file)
-            require(Files.isRegularFile(photo, LinkOption.NOFOLLOW_LINKS)) { "Missing approved photo: $file" }
-            Files.newInputStream(photo, LinkOption.NOFOLLOW_LINKS)
+            val asset = Path(args[1]).resolve(file)
+            require(Files.isRegularFile(asset, LinkOption.NOFOLLOW_LINKS)) { "Missing approved asset: $file" }
+            Files.newInputStream(asset, LinkOption.NOFOLLOW_LINKS)
         }
     }.write(catalog, output)
     println("Generated ${catalog.listings.size} listing pages in ${output.toAbsolutePath().normalize()}")
