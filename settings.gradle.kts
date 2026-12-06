@@ -1,3 +1,3 @@
 rootProject.name = "bcar"
 
-include("core", "infrastructure", "app")
+include("core", "infrastructure", "app", "geo-publisher")

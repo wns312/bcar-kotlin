@@ -142,3 +142,10 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 운영 이미지를 게시한 뒤 Terraform에서 `asset_incremental_enabled`를 적용한다. 차량 상세 수집 잡은 활성 차량의 상세 정보와 사진 수집 요청을 DynamoDB 트랜잭션 한 번으로 저장한다. 사진 수집 요청은 환경의 사진 참조 테이블 `asset-photo-queue:thebestcar` 파티션에 차량당 하나로 남긴다. 사진 수집 잡은 차량번호·원천 매물 번호·URL 순서를 다시 확인하고 현재 차량에 해당하는 요청을 처리한다.
 - 운영 Scheduler는 15분마다 독립된 `asset-sync --asset-incremental=true` 배치를 시작한다. 사진 수집 잡은 한 번에 최대 20대를 처리하고, 기존 R2 버킷과 원천 공통 요청 제한을 사용한다. 개별 처리 실패는 30분 뒤 재시도할 수 있도록 남긴다. 원천이 403·429를 반환하면 수집 잡이 해당 실행을 멈추고 기존 요청 정지 상태를 적용한다.
 - 차량 수집 잡이 이미 보유한 상세를 새로 확인하는 시점은 기존 상세 수집 정책을 따른다. 자동 보관은 상세를 새로 저장한 차량에서 시작한다. 매물 등록 잡은 R2 우선 모드를 켠 환경에서 완전한 보관 목록이 준비되면 그 사진을 사용한다.
+
+### GEO 정적 사이트 생성기
+
+- `geo-publisher` 모듈은 승인 데이터에서 매물 목록과 상세 HTML, 구조화 데이터, sitemap을 생성한다. 생성기는 `active`와 `approvedForPublicDisplay`가 모두 참이고, 연식·가격·주행거리·소재지·확인 시각이 유효한 매물을 고른다. 생성기는 사진마다 공개 승인을 확인하며 승인된 사진이 하나 이상 있는 매물만 출력한다. 운영 수집 데이터와 업로드 잡은 기존 경로에서 실행된다.
+- `./gradlew :geo-publisher:run --args='--sample /tmp/bcar-geo-preview'`로 예시 매물 네 대를 생성한다. `python3 -m http.server 3000 --directory /tmp/bcar-geo-preview`로 목록 `/cars/`과 상세 `/cars/v7m2q9/`를 확인할 수 있다.
+- 승인 데이터 미리보기에는 `./gradlew :geo-publisher:run --args='/path/catalog.json /path/approved-photos /path/new-output'`를 사용한다. 입력 형식은 [예시 카탈로그](../geo-publisher/src/main/resources/sample/catalog.json)를 참고한다. 운영에서 사용할 사진은 이미지별 파일로 준비하고 `tile` 없이 전달한다. `publicId`는 차량번호·차대번호·원천 매물 번호와 별도로 발급한다. `site.baseUrl`은 canonical URL과 sitemap 기준이 되는 HTTPS 주소다.
+- 생성기는 성공한 결과를 새 디렉터리에 기록한다. 출력은 현재 검색 색인 차단 메타를 포함하는 검토본이다. 운영 데이터 연동, 가격과 광고 필수 정보 확인, 실제 상담과 공개 배포는 이후 단계에서 연결한다.

@@ -1,0 +1,111 @@
+package jyk.bcar.geo
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
+import java.nio.file.Path
+import kotlin.io.path.exists
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.readText
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class StaticPublisherTest {
+    @TempDir
+    lateinit var directory: Path
+
+    private val site = SiteInput("https://example.test/catalog/", "평택", "경기 평택", "경기 남부")
+    private val approved = ListingInput(
+        publicId = "car42x",
+        active = true,
+        approvedForPublicDisplay = true,
+        manufacturer = "현대",
+        model = "아반떼",
+        priceManwon = 1790,
+        mileageKm = 38200,
+        firstRegistration = "2022-07",
+        fuel = "가솔린",
+        body = "세단",
+        city = "평택시",
+        verifiedAt = "2026-12-03T03:00:00Z",
+        photos = listOf(PhotoInput("front.webp", "전면 사진", approvedForPublicDisplay = true)),
+    )
+
+    @Test
+    fun `only projects active approved listings with complete public data and individually approved photos`() {
+        val unapprovedPhoto = PhotoInput("private.webp", "확인 전 사진")
+        val cases = listOf(
+            approved.copy(photos = approved.photos + unapprovedPhoto),
+            approved.copy(publicId = "hidden1", active = false),
+            approved.copy(publicId = "hidden2", approvedForPublicDisplay = false),
+            approved.copy(publicId = "hidden3", priceManwon = null),
+            approved.copy(publicId = "hidden4", photos = listOf(unapprovedPhoto)),
+            approved.copy(publicId = "hidden5", photos = listOf(PhotoInput("../front.webp", "사진", true))),
+            approved.copy(publicId = "../hidden6"),
+        )
+        val catalog = CatalogProjector().project(CatalogInput(site, cases))
+        assertEquals(listOf("car42x"), catalog.listings.map { it.id })
+        assertEquals(
+            listOf("front.webp"),
+            catalog.listings
+                .single()
+                .photos
+                .map { it.file },
+        )
+        assertEquals(17_900_000L, catalog.listings.single().priceKrw)
+        assertFailsWith<IllegalArgumentException> { CatalogProjector().project(CatalogInput(site, listOf(approved, approved))) }
+    }
+
+    @Test
+    fun `writes escaped static HTML structured catalog data and only approved photo files`() {
+        val json = jacksonObjectMapper()
+        val catalog = CatalogProjector().project(
+            CatalogInput(
+                site,
+                listOf(
+                    approved.copy(model = "A & B </script>", photos = approved.photos + PhotoInput("private.webp", "비공개")),
+                    approved.copy(publicId = "hidden1", active = false),
+                ),
+            ),
+        )
+        val output = directory.resolve("preview")
+        StaticPublisher(json) { file ->
+            assertEquals("front.webp", file)
+            byteArrayOf(0, 1).inputStream()
+        }.write(catalog, output)
+
+        val list = output.resolve("cars/index.html").readText()
+        val detail = output.resolve("cars/car42x/index.html").readText()
+        val sitemap = output.resolve("sitemap.xml").readText()
+        assertTrue("A &amp; B &lt;/script&gt;" in detail && "A &amp; B" in list)
+        assertTrue("noindex,nofollow" in detail)
+        assertTrue("https://example.test/catalog/cars/car42x/" in sitemap)
+        assertFalse("hidden1" in sitemap || output.resolve("cars/hidden1").exists())
+        assertTrue(output.resolve("photos/front.webp").exists())
+        assertFalse(output.resolve("photos/private.webp").exists())
+        val ldJson = Regex("""<script type="application/ld\+json">(.*?)</script>""").find(detail)!!.groupValues[1]
+        assertFalse("</script>" in ldJson)
+        val product = json.readTree(ldJson)
+        assertEquals("현대 A & B </script>", product["name"].asText())
+        assertEquals(17_900_000, product["offers"]["price"].asInt())
+        assertEquals("https://example.test/catalog/photos/front.webp", product["image"][0].asText())
+    }
+
+    @Test
+    fun `keeps failed builds out of the destination and preserves an existing output`() {
+        val catalog = CatalogProjector().project(CatalogInput(site, listOf(approved)))
+        val output = directory.resolve("preview")
+        val broken = StaticPublisher(jacksonObjectMapper()) { throw IOException("Missing photo") }
+        assertFailsWith<IOException> { broken.write(catalog, output) }
+        assertFalse(output.exists())
+        assertEquals(emptyList(), directory.listDirectoryEntries())
+
+        val valid = StaticPublisher(jacksonObjectMapper()) { byteArrayOf(1).inputStream() }
+        valid.write(catalog, output)
+        assertFailsWith<IllegalArgumentException> { broken.write(catalog, output) }
+        assertTrue(output.resolve("cars/car42x/index.html").exists())
+    }
+}
