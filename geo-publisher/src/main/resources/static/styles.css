@@ -1332,7 +1332,7 @@ footer p span {
   font-size: 14px;
 }
 
-.options-empty {
+.options-empty,.inspection-unavailable {
   margin: 0;
   color: var(--muted);
   font-size: 14px;
@@ -1448,17 +1448,30 @@ dialog::backdrop {
   margin-top: 18px;
 }
 
-.dialog textarea {
+.dialog textarea,.dialog input {
   display: block;
   width: 100%;
-  min-height: 110px;
-  resize: vertical;
   border: 1px solid #cdd6dc;
   border-radius: 7px;
   background: white;
   font-size: 16px;
   line-height: 1.5;
   padding: 10px 12px;
+}
+
+.dialog textarea {
+  min-height: 110px;
+  resize: vertical;
+}
+
+.dialog .dialog-note + label {
+  margin-top: 16px;
+}
+
+#consult-feedback {
+  color: var(--ink);
+  margin: 10px 0 0;
+  font-size: 14px;
 }
 
 .dialog form > .btn {

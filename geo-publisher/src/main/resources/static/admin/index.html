@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>BCAR 상담 관리</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>상담 관리</h1>
+  <section aria-labelledby="inbox-title">
+    <h2 id="inbox-title">문의함</h2>
+    <form id="inbox-filter">
+      <label for="status">처리 상태</label>
+      <select id="status" name="status">
+        <option value="">전체</option>
+        <option value="new">신규</option>
+        <option value="in_progress">상담 중</option>
+        <option value="complete">완료</option>
+      </select>
+      <button type="submit">조회</button>
+    </form>
+    <p id="inbox-feedback" role="status"></p>
+    <ul id="inbox"></ul>
+    <button type="button" id="more" hidden>문의 더 보기</button>
+  </section>
+  <section aria-labelledby="reports-title">
+    <h2 id="reports-title">방문 및 접수 건수</h2>
+    <form id="report-filter">
+      <label for="period">기간 (한국시간)</label>
+      <select id="period" name="days">
+        <option value="1">오늘</option>
+        <option value="7" selected>최근 7일</option>
+        <option value="30">최근 30일</option>
+      </select>
+      <label for="listing">매물번호</label>
+      <input id="listing" name="listing" pattern="[a-z][a-z0-9]{5,23}" placeholder="매물별 조회">
+      <button type="submit">조회</button>
+    </form>
+    <p id="report-feedback" role="status"></p>
+    <dl id="totals"></dl>
+    <div class="report-table">
+      <table id="listing-totals" hidden>
+        <caption id="listing-caption">매물별 방문 및 접수 건수</caption>
+        <thead><tr><th scope="col">매물번호</th><th scope="col">상세 조회</th><th scope="col">사진 열기</th><th scope="col">기록부 노출</th><th scope="col">제출 시도</th><th scope="col">실제 접수</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+</body>
+</html>
