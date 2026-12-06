@@ -27,7 +27,7 @@ internal class StaticPublisher(
             for (photo in catalog.listings.flatMap(PublicListing::photos).distinctBy(PublicPhoto::file)) {
                 copy(stage, photo.path, openAsset(photo.file))
             }
-            writeText(stage, "index.html", renderer.inventory("./"))
+            writeText(stage, "index.html", renderer.home())
             writeText(stage, "cars/index.html", renderer.inventory("../"))
             for (listing in catalog.listings) {
                 for (file in listing.inspectionReportPages) {

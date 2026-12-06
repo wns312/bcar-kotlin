@@ -34,9 +34,10 @@
 
   function paintNav() {
     const savedView = isSavedView();
+    const home = document.body.classList.contains('home-page');
     document.body.classList.toggle('saved', savedView);
     for (const link of selectAll('.header-inner nav a')) {
-      const active = savedView === link.classList.contains('nav-saved');
+      const active = !home && savedView === link.classList.contains('nav-saved');
       link.classList.toggle('current', active);
       if (active) link.setAttribute('aria-current', 'location');
       else link.removeAttribute('aria-current');

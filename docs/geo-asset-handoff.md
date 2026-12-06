@@ -148,7 +148,8 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 ### GEO 정적 사이트 생성기
 
 - `geo-publisher` 모듈은 승인 데이터에서 매물 목록과 상세 HTML, 구조화 데이터, sitemap을 생성한다. 생성기는 `active`와 `approvedForPublicDisplay`가 모두 참이고, 연식·가격·주행거리·확인 시각이 유효한 매물을 고른다. 생성기는 사진마다 공개 승인을 확인하며 승인된 사진이 하나 이상 있는 매물만 출력한다. 상세 페이지는 승인된 사진을 입력 순서대로 표시한다. 운영 수집 데이터와 업로드 잡은 기존 경로에서 실행된다.
-- `./gradlew :geo-publisher:run --args='--sample /tmp/bcar-geo-preview'`로 예시 매물 네 대를 생성한다. `python3 -m http.server 3000 --directory /tmp/bcar-geo-preview`로 목록 `/cars/`과 상세 `/cars/v7m2q9/`를 확인할 수 있다.
+- 홈 `/`은 수원 BCAR 소개와 최근 확인한 공개 매물 최대 세 대를 보여준다. 방문자는 홈에서 전체 매물과 공통 구매 상담으로 이동할 수 있다. 목록 `/cars/`은 전체 매물의 검색·필터·정렬을 제공하며, 개별 상세는 `/cars/{publicId}/`에서 제공한다.
+- `./gradlew :geo-publisher:run --args='--sample /tmp/bcar-geo-preview'`로 예시 매물 네 대를 생성한다. `python3 -m http.server 3000 --directory /tmp/bcar-geo-preview`로 홈 `/`, 목록 `/cars/`과 상세 `/cars/v7m2q9/`를 확인할 수 있다.
 - 승인 데이터 미리보기에는 `./gradlew :geo-publisher:run --args='/path/catalog.json /path/approved-assets /path/new-output'`를 사용한다. 입력 형식은 [예시 카탈로그](../geo-publisher/src/main/resources/sample/catalog.json)를 참고한다. 운영에서 사용할 사진은 이미지별 파일로 준비하고 `tile` 없이 전달한다. `publicId`는 차량번호·차대번호·원천 매물 번호와 별도로 발급한다. `site.baseUrl`은 canonical URL과 sitemap 기준이 되는 HTTPS 주소다.
 - 상세 화면은 차량 기본정보, 옵션, 성능·상태점검기록부 순서로 정보를 표시한다. 수집된 `hasAccident` 값은 `유사고`와 `무사고`일 때만 사고 여부를 확정해 보여준다. 공개용 카탈로그의 `options`에는 확인된 옵션 이름을 배열로 넣는다. 상세 사진을 누르면 화면 크기에 맞춘 사진 열람 화면이 열리며, 방문자는 양옆의 화살표로 사진을 넘길 수 있다.
 - 차량 상세 수집 잡은 원천 기록부 주소를 차량 상세 `carCheckSrc`에 저장한다. GEO 상세에 성능·상태점검기록부를 표시하려면 해당 매물의 공개본을 검토하고 `inspectionReport.approvedForPublicDisplay`를 `true`로 지정한다. `inspectionReport.pages`에 JPEG·PNG·WebP 파일명을 읽는 순서대로 적고, 파일을 승인 자산 디렉터리에 둔다. 생성기는 승인된 페이지를 `reports/{publicId}/`에 함께 출력하며 방문자는 상세에서 바로 볼 수 있다. 원천 주소에서 공개용 페이지를 준비하는 절차는 운영 데이터 연동 단계에서 연결한다.

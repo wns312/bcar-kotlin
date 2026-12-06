@@ -221,6 +221,142 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
   background: #f2f5f6;
 }
 
+.home-hero {
+  background: #edf1f3;
+  border-bottom: 1px solid var(--line);
+}
+
+.home-hero-inner {
+  display: grid;
+  align-items: center;
+  gap: clamp(24px,4vw,56px);
+  padding-block: clamp(32px,5vw,68px);
+}
+
+.home-copy h1 {
+  margin: 0;
+  color: var(--navy);
+  font-size: clamp(40px,5.1vw,74px);
+  font-weight: 790;
+  line-height: 1.05;
+  letter-spacing: -.06em;
+}
+
+.home-copy p {
+  max-width: 340px;
+  margin: 20px 0 26px;
+  color: var(--muted);
+  font-size: clamp(15px,1.4vw,18px);
+  line-height: 1.62;
+  word-break: keep-all;
+}
+
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.home-actions .btn {
+  padding-inline: 16px;
+}
+
+.home-actions button:disabled {
+  display: none;
+}
+
+.home-image {
+  position: relative;
+  display: block;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #c2ccd3;
+}
+
+.home-image .vehicle-photo {
+  height: auto;
+  aspect-ratio: 1.58;
+}
+
+.home-image .photo-tile {
+  aspect-ratio: 1.5;
+}
+
+.home-image-caption {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid #ffffff70;
+  border-radius: 8px;
+  background: #152638e8;
+  color: white;
+  font-size: 14px;
+  font-weight: 660;
+}
+
+.home-image-caption .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.home-listings {
+  padding-block: clamp(28px,4.5vw,65px);
+}
+
+.home-listings-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.home-listings-heading h2 {
+  margin: 0 0 5px;
+  font-size: clamp(23px,2.4vw,35px);
+  letter-spacing: -.045em;
+}
+
+.home-listings-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--action);
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+  padding-block: 8px;
+}
+
+.home-listings-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.home-listings-link .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.home-empty {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+  color: var(--muted);
+  margin: 0;
+  padding: 20px;
+}
+
+@media(min-width:800px) {
+  .home-hero-inner:has(.home-image) {
+    grid-template-columns: minmax(0,.85fr) minmax(0,1.35fr);
+  }
+}
+
 .hero {
   position: relative;
   isolation: isolate;
@@ -555,6 +691,22 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
   display: grid;
   grid-template-columns: repeat(4,minmax(0,1fr));
   gap: clamp(14px,1.55vw,24px);
+}
+
+.grid.home-grid {
+  grid-template-columns: repeat(3,minmax(0,1fr));
+}
+
+@media(max-width:720px) {
+  .grid.home-grid {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+  }
+}
+
+@media(max-width:480px) {
+  .grid.home-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .card {
