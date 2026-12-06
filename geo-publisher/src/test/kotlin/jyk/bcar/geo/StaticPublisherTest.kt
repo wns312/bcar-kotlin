@@ -1,9 +1,11 @@
 package jyk.bcar.geo
 
+import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.exists
 import kotlin.io.path.listDirectoryEntries
@@ -92,6 +94,38 @@ class StaticPublisherTest {
         assertEquals("현대 A & B </script>", product["name"].asText())
         assertEquals(17_900_000, product["offers"]["price"].asInt())
         assertEquals("https://example.test/catalog/photos/front.webp", product["image"][0].asText())
+    }
+
+    @Test
+    fun `catalog CLI omits source dealership information while keeping the listing and consultation`() {
+        val json = jacksonObjectMapper()
+        val input = json.valueToTree<ObjectNode>(CatalogInput(site, listOf(approved)))
+        val details = mapOf(
+            "dealershipName" to "검증용 비공개 상사명",
+            "dealershipDescription" to "검증용 비공개 상사 소개",
+            "dealershipPhone" to "000-0000-9191",
+        )
+        for (node in listOf(input["site"] as ObjectNode, input["listings"][0] as ObjectNode)) {
+            for ((key, value) in details) node.put(key, value)
+        }
+        val catalogFile = directory.resolve("catalog.json")
+        json.writeValue(catalogFile.toFile(), input)
+        val photoDir = Files.createDirectory(directory.resolve("input-photos"))
+        Files.write(photoDir.resolve("front.webp"), byteArrayOf(1))
+        val output = directory.resolve("preview")
+
+        main(arrayOf(catalogFile.toString(), photoDir.toString(), output.toString()))
+
+        val detail = output.resolve("cars/car42x/index.html").readText()
+        assertTrue("현대 아반떼" in detail && "평택시" in detail)
+        assertTrue("이 차량 구매 상담" in detail)
+        for (file in listOf("index.html", "cars/index.html", "cars/car42x/index.html", "sitemap.xml")) {
+            val content = output.resolve(file).readText()
+            for ((key, value) in details) {
+                assertFalse(key in content || value in content, "$file exposes $key")
+            }
+            assertFalse("AutoDealer" in content)
+        }
     }
 
     @Test
