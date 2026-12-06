@@ -48,6 +48,7 @@
 - isActive=false는 SOLD로 단정하지 않는다. 게시 가능 상태와 판매 확인/철회 구분. 비활성/권한 철회/필수 정보 누락은 목록 및 sitemap 제거, 상세 URL 404/410 처리, 캐시 및 과거 공개본 제거. 내부 원본과 공개본 분리.
 - Manifest(비공개)로 contentHash, firstPublishedAt, lastModifiedAt, 상태, 배포 ID 관리. 변경만 IndexNow로 통지; 실패 재시도. 활성 sitemap만 포함, lastmod는 실제 변경 시각. Google Search Console/Bing Webmaster/Naver Search Advisor 등록, 검색용 크롤러 허용 여부 확인.
 - 측정: 색인율, 검색 클릭, AI 인용/언급률, 추천 가격·판매 상태 정확도, 유입, 상담 및 판매. 초기 Golden Set 40문항 × 3개 소비자용 검색 서비스, 조건 고정 주 1회 평가. API 평가와 소비자 UI 평가는 분리. 검색 인용 보장은 없음.
+- 방문 이벤트 수집, D1 보관, 관리자 대시보드와 홈페이지 Google 광고 적용 기준은 [GEO 방문 이벤트·관리자 대시보드 설계](geo-analytics-admin-design.md)를 따른다.
 
 ## 비용 가정 (실측 전)
 
