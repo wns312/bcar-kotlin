@@ -54,10 +54,6 @@
       "engine": "2,151cc",
       "hasAccident": "무사고",
       "options": ["내비게이션", "후방 카메라", "앞좌석 열선 시트", "스마트 크루즈 컨트롤", "차로 유지 보조", "스마트키"],
-      "inspectionReport": {
-        "pages": ["inspection-example-1.webp", "inspection-example-2.webp"],
-        "approvedForPublicDisplay": true
-      },
       "photos": [
         {
           "file": "vehicles.webp",

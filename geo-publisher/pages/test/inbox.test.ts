@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+
+const issuer = "https://bcar-test.cloudflareaccess.com";
+const application = "bcar-test-only";
+const adminEmail = "admin@example.test";
+const host = "https://geo.example.test";
+const listing = "test001";
+const otherListing = "test002";
+const unlisted = "hidden1";
+const temporary = mkdtempSync(join(tmpdir(), "bcar-geo-pages-test-"));
+const { privateKey, publicKey } = await generateKeyPair("RS256", { extractable: true });
+const publicJwk = { ...(await exportJWK(publicKey)), kid: "bcar-test", alg: "RS256" };
+const { privateKey: wrongKey } = await generateKeyPair("RS256");
+let publicListings = [listing, otherListing];
+let runtime: Miniflare;
+let db: D1Database;
+
+before(async () => {
+  execFileSync("node", ["node_modules/wrangler/bin/wrangler.js", "pages", "functions", "build", "--outdir", temporary], {
+    env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
+    stdio: "pipe"
+  });
+  runtime = new Miniflare(convertV4MiniflareOptions({
+    modules: true,
+    modulesRoot: temporary,
+    cf: false,
+    scriptPath: join(temporary, "index.js"),
+    compatibilityDate: "2026-12-06",
+    d1Databases: { GEO_DB: "00000000-0000-4000-8000-000000000001" },
+    bindings: {
+      ACCESS_TEAM_DOMAIN: issuer,
+      ACCESS_AUD: application,
+      ACCESS_ADMIN_EMAILS: adminEmail,
+      GEO_INBOX_ENABLED: "true",
+      GEO_EVENTS_ENABLED: "true",
+      GEO_PUBLIC_ORIGIN: host,
+    },
+    outboundService: (request) => {
+      assert.equal(request.url, issuer + "/cdn-cgi/access/certs");
+      return Response.json({ keys: [publicJwk] });
+    },
+    serviceBindings: {
+      ASSETS: (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === "/_geo-listings.json") return Response.json(publicListings);
+        if (path === "/admin/" || path === "/admin/index.html") return new Response("admin test page");
+        return new Response("fixture not found", { status: 404 });
+      },
+    },
+  }));
+  db = (await runtime.getBindings<{ GEO_DB: typeof db }>()).GEO_DB;
+  const migration = readFileSync(new URL("../migrations/0001_inbox.sql", import.meta.url), "utf8");
+  const statements = migration.trim().split(/;\n\s*(?=CREATE )/);
+  await db.batch(statements.map(sql => db.prepare(sql)));
+});
+
+after(async () => {
+  await runtime?.dispose();
+  rmSync(temporary, { recursive: true, force: true });
+});
+
+function jwt(email = adminEmail, audience = application, expires = "5m", key = privateKey) {
+  return new SignJWT({ email, type: "app" })
+    .setProtectedHeader({ alg: "RS256", kid: "bcar-test" })
+    .setIssuedAt().setExpirationTime(expires).setSubject("local-test-user").setIssuer(issuer).setAudience(audience)
+    .sign(key);
+}
+
+function post(path: string, body: unknown, key?: string, origin = host) {
+  const headers = new Headers({ "Content-Type": "application/json", Origin: origin });
+  if (key) headers.set("Idempotency-Key", key);
+  return runtime.dispatchFetch(host + path, { method: "POST", headers, body: JSON.stringify(body) });
+}
+
+const inquiry = { listingId: listing, contact: "reply@example.test", message: "가상의 구매 문의입니다." };
+const validEvent = { name: "listing_view", page: "detail", version: 1, listingId: listing };
+
+test("authenticated Pages routes reject absent, forged, expired, wrong-audience and non-admin tokens", async () => {
+  for (const path of ["/admin", "/admin/", "/admin/index.html", "/api/admin/consultations", "/api/admin/events"]) {
+    const anonymous = await runtime.dispatchFetch(host + path);
+    assert.equal(anonymous.status, 401, path);
+    const denied = await runtime.dispatchFetch(host + path, {
+      headers: { "Cf-Access-Jwt-Assertion": await jwt("viewer@example.test") },
+    });
+    assert.equal(denied.status, 403, path);
+  }
+  for (const token of [
+    await jwt(adminEmail, "other-application"),
+    await jwt(adminEmail, application, "-1m"),
+    await jwt(adminEmail, application, "5m", wrongKey),
+  ]) {
+    const denied = await runtime.dispatchFetch(host + "/api/admin/consultations", {
+      headers: { "Cf-Access-Jwt-Assertion": token },
+    });
+    assert.equal(denied.status, 401);
+  }
+  const accepted = await runtime.dispatchFetch(host + "/admin/", {
+    headers: { "Cf-Access-Jwt-Assertion": await jwt() },
+  });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(await accepted.text(), "admin test page");
+});
+
+test("consultation, duplicate receipt, catalog removal, status updates and redacted report", async () => {
+  const api = "/api/consultations";
+  assert.equal((await runtime.dispatchFetch("https://different.example.test" + api, { method: "POST" })).status, 404);
+  assert.equal((await post(api, inquiry, crypto.randomUUID(), "https://other.example.test")).status, 403);
+  assert.equal((await post(api, { ...inquiry, contact: "bad" }, crypto.randomUUID())).status, 400);
+  assert.equal((await post(api, { ...inquiry, listingId: unlisted }, crypto.randomUUID())).status, 400);
+  assert.equal((await post(api, { ...inquiry, message: "a".repeat(20_000) }, crypto.randomUUID())).status, 413);
+
+  const key = crypto.randomUUID();
+  const attempts = await Promise.all([post(api, inquiry, key), post(api, inquiry, key)]);
+  assert.deepEqual(attempts.map(response => response.status).sort(), [200, 201]);
+  const [{ receipt }, duplicate] = await Promise.all(attempts.map(response => response.json()));
+  assert.match(receipt, /^BCAR-[0-9A-F]{16}$/);
+  assert.deepEqual(duplicate, { receipt });
+  assert.equal((await post(api, { ...inquiry, message: "changed" }, key)).status, 409);
+
+  publicListings = [otherListing];
+  const archived = await post(api, inquiry, key);
+  assert.equal(archived.status, 200);
+  assert.deepEqual(await archived.json(), { receipt });
+  assert.equal((await post(api, inquiry, crypto.randomUUID())).status, 400);
+
+  const events = "/api/events";
+  const event = { ...validEvent, id: crypto.randomUUID() };
+  assert.equal((await post(events, event)).status, 202);
+  assert.equal((await post(events, event)).status, 202);
+  assert.equal((await post(events, { ...event, name: "consultation_received" })).status, 400);
+  assert.equal((await post(events, { ...event, contact: inquiry.contact })).status, 400);
+  assert.equal((await post(events, { ...event, page: "home" })).status, 400);
+  assert.equal((await post(events, { ...event, id: crypto.randomUUID(), page: "inventory", name: "search_submit", listingId: undefined })).status, 202);
+
+  const token = await jwt();
+  const inbox = "/api/admin/consultations";
+  const headers = { "Cf-Access-Jwt-Assertion": token };
+  const newRequests = await runtime.dispatchFetch(host + inbox + "?status=new", { headers });
+  assert.equal(newRequests.status, 200);
+  const [found] = (await newRequests.json()).consultations;
+  assert.equal(found.receipt, receipt);
+  assert.equal(found.listingId, inquiry.listingId);
+  assert.equal(found.contact, inquiry.contact);
+  assert.equal(found.message, inquiry.message);
+  assert.equal(found.status, "new");
+  assert.equal(found.version, 1);
+
+  const setStatus = (status: string, version: number, origin = host) =>
+    runtime.dispatchFetch(host + inbox + "/" + receipt, {
+      method: "PATCH",
+      headers: { ...headers, Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ status, version }),
+    });
+  assert.equal((await setStatus("in_progress", 1, "https://other.example.test")).status, 403);
+  assert.equal((await setStatus("in_progress", 1)).status, 200);
+  assert.equal((await setStatus("complete", 1)).status, 409);
+  assert.equal((await setStatus("complete", 2)).status, 200);
+  assert.equal((await setStatus("complete", 2)).status, 200);
+  const history = await db.prepare("SELECT status, changed_by FROM consultation_status_history ORDER BY version").all();
+  assert.deepEqual(history.results, [
+    { status: "in_progress", changed_by: adminEmail },
+    { status: "complete", changed_by: adminEmail },
+  ]);
+
+  const report = await runtime.dispatchFetch(host + "/api/admin/events?days=1&listing=" + listing, { headers });
+  assert.equal(report.status, 200);
+  const result = await report.json();
+  assert.equal(new Date(result.since).getUTCHours(), 15);
+  assert.equal(result.until - result.since, 86_400_000);
+  assert.deepEqual(result.totals, [
+    { name: "consultation_received", count: 1 },
+    { name: "listing_view", count: 1 },
+    { name: "search_submit", count: 1 },
+  ]);
+  assert.deepEqual(result.listings, [
+    { listingId: listing, name: "consultation_received", count: 1 },
+    { listingId: listing, name: "listing_view", count: 1 },
+  ]);
+  const rows = await db.prepare("SELECT * FROM events").all();
+  assert.equal(rows.results.length, 3);
+  const rendered = JSON.stringify({ result, events: rows.results });
+  for (const secret of [inquiry.contact, inquiry.message, receipt, key]) assert.ok(!rendered.includes(secret));
+});

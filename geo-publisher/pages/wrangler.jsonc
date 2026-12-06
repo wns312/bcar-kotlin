@@ -1,0 +1,12 @@
+{
+  // Local-only configuration. Deployments configure their own isolated bindings.
+  "name": "bcar-geo-local",
+  "compatibility_date": "2026-12-06",
+  "d1_databases": [
+    {
+      "binding": "GEO_DB",
+      "database_name": "bcar-geo-local",
+      "database_id": "00000000-0000-4000-8000-000000000000"
+    }
+  ]
+}
