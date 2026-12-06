@@ -57,6 +57,12 @@ variable "asset_incremental_enabled" {
   default     = false
 }
 
+variable "asset_upload_prefer_archive_enabled" {
+  type        = bool
+  description = "Prefer verified R2 photos in every production sync-upload job."
+  default     = false
+}
+
 variable "pipeline_schedule" {
   type        = string
   description = "collect-draft 라운드를 여는 Scheduler cron(Asia/Seoul). null이면 스케줄을 만들지 않는다."
