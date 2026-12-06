@@ -43,10 +43,14 @@ on:
         description: "Vehicle number and exact source listing number joined by |"
         required: false
         default: "45가6861|77011665"
+      scheduled_r2_audit_since:
+        description: "Read-only scheduled R2 audit since a timestamp with timezone"
+        required: false
+        default: ""
 
 jobs:
   admin:
-    if: inputs.login_preview_ref == ''
+    if: inputs.login_preview_ref == '' && inputs.scheduled_r2_audit_since == ''
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     steps:
@@ -113,7 +117,7 @@ jobs:
         run: uv run --with playwright tools/bcar_r2_pilot_listing_audit.py
 
   build_login_preview:
-    if: inputs.environment == 'prod' && inputs.login_preview_ref != ''
+    if: inputs.environment == 'prod' && inputs.login_preview_ref != '' && inputs.scheduled_r2_audit_since == ''
     environment: prod
     runs-on: ubuntu-latest
     steps:
@@ -145,3 +149,21 @@ jobs:
           docker build --build-arg JAR_FILE=app/build/libs/*.jar -t "$IMAGE_TAG_URI:$tag" .
           docker push "$IMAGE_TAG_URI:$tag"
           printf 'Isolated image tag %s\n' "$tag"
+
+  scheduled_r2_audit:
+    if: inputs.environment == 'prod' && inputs.scheduled_r2_audit_since != ''
+    environment: prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+      - name: Read the production photo pipeline
+        env:
+          BCAR_R2_AUDIT_SINCE: ${{ inputs.scheduled_r2_audit_since }}
+        run: uv run tools/bcar_scheduled_r2_audit.py
