@@ -36,10 +36,41 @@ def job_logs(batch, logs, summaries_to_read):
             if not stream:
                 continue
             try:
-                reply = logs.get_log_events(logGroupName=LOG_GROUP, logStreamName=stream, limit=100)
+                token = None
+                lines = []
+                while True:
+                    request = {"logGroupName": LOG_GROUP, "logStreamName": stream, "startFromHead": True}
+                    if token:
+                        request["nextToken"] = token
+                    reply = logs.get_log_events(**request)
+                    lines.extend(event["message"] for event in reply["events"])
+                    if reply["nextForwardToken"] == token:
+                        break
+                    token = reply["nextForwardToken"]
             except logs.exceptions.ResourceNotFoundException:
                 continue
-            yield job, [event["message"] for event in reply["events"]]
+            yield job, lines
+
+
+def normal_registration(batch, logs, since):
+    definitions = batch.describe_job_definitions(jobDefinitionName="bcar-prod-sync-upload-job", status="ACTIVE")["jobDefinitions"]
+    definition = max(definitions, key=lambda item: item["revision"])
+    properties = definition["containerProperties"]
+    jobs = summaries(batch, "bcar-prod-sync-and-upload-queue", since, lambda name: name.startswith("sync-upload-"))
+    observations = []
+    for job, lines in job_logs(batch, logs, jobs):
+        args = job.get("container", {}).get("command", [])
+        if "--submit=false" in args or not job.get("jobDefinition", "").split("/")[-1].startswith("bcar-prod-sync-upload-job:"):
+            continue
+        archived = sum("Loaded archived upload photos" in line for line in lines)
+        origin = sum("Using source upload photos" in line for line in lines)
+        uploaded = sum(re.search(r"\s올림 \d+/\d+:", line) is not None for line in lines)
+        failures = sum("업로드 실패:" in line for line in lines)
+        observations.append({"job": job["jobId"], "name": job["jobName"], "status": job["status"],
+                             "selected_r2": archived, "selected_origin": origin, "uploaded": uploaded, "upload_failures": failures})
+    return {"active_definition": definition["jobDefinitionArn"],
+            "profiles": [entry["value"] for entry in properties.get("environment", []) if entry["name"] == "SPRING_PROFILES_ACTIVE"],
+            "role": properties["jobRoleArn"].split("/")[-1], "jobs": observations}
 
 
 def verify_snapshot(database, plate, start):
@@ -118,7 +149,8 @@ def main():
           "schedules": {name: {key: val[key] for key in ("State", "ScheduleExpression", "ScheduleExpressionTimezone")}
                         for name, val in schedules.items()}, "queue_depth": queue_depth,
           "detail_jobs": {job["jobId"]: job["status"] for job in details}, "detail_results": detail_results,
-          "scheduled_photo_jobs": {job["jobId"]: job["status"] for job in photo_jobs}, "photos": photos}, ensure_ascii=False))
+          "scheduled_photo_jobs": {job["jobId"]: job["status"] for job in photo_jobs}, "photos": photos,
+          "registration": normal_registration(batch, logs, since)}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
