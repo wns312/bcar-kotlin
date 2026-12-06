@@ -40,10 +40,11 @@
 ### GEO Publisher
 
 - 독립 geo-publisher 모듈(예정), 읽기 전용 IAM, 정적 HTML/JSON-LD/sitemap 생성. 기존 배치와 별도 실행/배포. 원천 수집 성공 및 신선도 확인, 실패/급감 시 배포 중단; 오래된 판매 광고의 별도 차단 절차 필요.
-- PublicListing: opaque publicId, 제목/제조사/모델/연식/가격 KRW(만원×10000)/주행거리/연료/변속기/색상/검증된 사고정보/권한이 있는 이미지/실제 소재지/상사 공식 정보/실제 확인 시각. 원본을 통째로 직렬화 금지. 가격 및 상세 오류 검증, 리스·승계 제외. 기존 업로드의 마진 정책과 공개 판매가는 별도 합의.
+- PublicListing: opaque publicId, 제목/제조사/모델/연식/가격 KRW(만원×10000)/주행거리/연료/변속기/색상/검증된 사고정보/권한이 있는 이미지/실제 소재지/실제 확인 시각. 원본을 통째로 직렬화 금지. 가격 및 상세 오류 검증, 리스·승계 제외. 기존 업로드의 마진 정책과 공개 판매가는 별도 합의.
+- 생성기는 원천 매물의 상사 이름·소개·연락처를 GEO 화면과 구조화 데이터에서 제외한다. 모든 차량의 구매 상담은 사이트 공통으로 설정한 우리 상사의 상담 창구 한 곳으로 연결한다. 상담에는 사용자가 고른 공개 매물 번호를 전달한다.
 - 매물 광고 전 소유자 동의 및 자동차관리법/시행규칙의 적용되는 필수 표시 항목을 최신 법령과 계약에 대조 검증. 누락/권한 미확인 시 게시하지 않는다.
 - /, /cars/, /cars/{publicId}/, /regions/{region}/, /about/, /contact/ 등. 지역은 실제 소재지와 상담 가능 지역을 구분하고 유의미한 데이터가 있을 때만 생성. HTML 초기 응답에 필수 정보 포함, canonical 및 내부 링크. 템플릿 자연어 요약; LLM 생성 불필요.
-- JSON-LD Car/Product/Offer, AutoDealer, BreadcrumbList, ItemList. 화면과 동일 사실만 사용. 가격/상태 변경 시 동시 갱신.
+- JSON-LD Car/Product/Offer, BreadcrumbList, ItemList. 화면과 동일 사실만 사용. 가격/상태 변경 시 동시 갱신.
 - isActive=false는 SOLD로 단정하지 않는다. 게시 가능 상태와 판매 확인/철회 구분. 비활성/권한 철회/필수 정보 누락은 목록 및 sitemap 제거, 상세 URL 404/410 처리, 캐시 및 과거 공개본 제거. 내부 원본과 공개본 분리.
 - Manifest(비공개)로 contentHash, firstPublishedAt, lastModifiedAt, 상태, 배포 ID 관리. 변경만 IndexNow로 통지; 실패 재시도. 활성 sitemap만 포함, lastmod는 실제 변경 시각. Google Search Console/Bing Webmaster/Naver Search Advisor 등록, 검색용 크롤러 허용 여부 확인.
 - 측정: 색인율, 검색 클릭, AI 인용/언급률, 추천 가격·판매 상태 정확도, 유입, 상담 및 판매. 초기 Golden Set 40문항 × 3개 소비자용 검색 서비스, 조건 고정 주 1회 평가. API 평가와 소비자 UI 평가는 분리. 검색 인용 보장은 없음.
@@ -59,11 +60,11 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 3. 별도 AssetSyncJob과 스케줄/지표. 승인된 범위의 기존 활성/비활성 차량 backfill; 원천 요청량 제한과 예산 설정. 비활성 차량의 원본이 이미 삭제된 경우 과거 자료 복원 보장 못 함.
 4. UploadCar provider 추상화 및 기존/신규 비교, 검증 후 feature flag 전환. 기존 처리량/성공률 회귀 확인.
 5. 공개 Projection/권한 정책/광고 필수 정보 및 GEO SSG, 공개 Asset 제공/철회 검증, 테스트 사이트 배포.
-6. 실제 상사 설정과 승인된 계약 데이터 확보 후 운영 공개, 검색 등록 및 측정.
+6. 공통 상담 창구 설정과 승인된 계약 데이터 확보 후 운영 공개, 검색 등록 및 측정.
 
 ## 검증/미확정
 
-- 계약 원문, 원천 URL 접근 조건, 실제 파일 크기, iframe 응답 타입, 광고 권한, 상사 소재지/가격 규칙, AWS 비용/네트워크, 월 신규 유입은 미확인.
+- 계약 원문, 원천 URL 접근 조건, 실제 파일 크기, iframe 응답 타입, 광고 권한, 차량 소재지/가격 규칙, AWS 비용/네트워크, 월 신규 유입은 미확인.
 - 첫 작업에는 실제 원천 요청, R2/DynamoDB 리소스 생성, 프로덕션 자격증명, 스케줄 활성화, 기존 배치 변경을 포함하지 않는다.
 - 기존 테스트: ./gradlew :core:test :core:ktlintCheck ; 이후 ./gradlew check. 커넥터 작업에서 실행 환경이 없으면 실행 여부를 명시하고 CI 결과를 확인한다.
 
@@ -142,3 +143,10 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 운영 이미지를 게시한 뒤 Terraform에서 `asset_incremental_enabled`를 적용한다. 차량 상세 수집 잡은 활성 차량의 상세 정보와 사진 수집 요청을 DynamoDB 트랜잭션 한 번으로 저장한다. 사진 수집 요청은 환경의 사진 참조 테이블 `asset-photo-queue:thebestcar` 파티션에 차량당 하나로 남긴다. 사진 수집 잡은 차량번호·원천 매물 번호·URL 순서를 다시 확인하고 현재 차량에 해당하는 요청을 처리한다.
 - 운영 Scheduler는 15분마다 독립된 `asset-sync --asset-incremental=true` 배치를 시작한다. 사진 수집 잡은 한 번에 최대 20대를 처리하고, 기존 R2 버킷과 원천 공통 요청 제한을 사용한다. 개별 처리 실패는 30분 뒤 재시도할 수 있도록 남긴다. 원천이 403·429를 반환하면 수집 잡이 해당 실행을 멈추고 기존 요청 정지 상태를 적용한다.
 - 차량 수집 잡이 이미 보유한 상세를 새로 확인하는 시점은 기존 상세 수집 정책을 따른다. 자동 보관은 상세를 새로 저장한 차량에서 시작한다. 매물 등록 잡은 R2 우선 모드를 켠 환경에서 완전한 보관 목록이 준비되면 그 사진을 사용한다.
+
+### GEO 정적 사이트 생성기
+
+- `geo-publisher` 모듈은 승인 데이터에서 매물 목록과 상세 HTML, 구조화 데이터, sitemap을 생성한다. 생성기는 `active`와 `approvedForPublicDisplay`가 모두 참이고, 연식·가격·주행거리·소재지·확인 시각이 유효한 매물을 고른다. 생성기는 사진마다 공개 승인을 확인하며 승인된 사진이 하나 이상 있는 매물만 출력한다. 운영 수집 데이터와 업로드 잡은 기존 경로에서 실행된다.
+- `./gradlew :geo-publisher:run --args='--sample /tmp/bcar-geo-preview'`로 예시 매물 네 대를 생성한다. `python3 -m http.server 3000 --directory /tmp/bcar-geo-preview`로 목록 `/cars/`과 상세 `/cars/v7m2q9/`를 확인할 수 있다.
+- 승인 데이터 미리보기에는 `./gradlew :geo-publisher:run --args='/path/catalog.json /path/approved-photos /path/new-output'`를 사용한다. 입력 형식은 [예시 카탈로그](../geo-publisher/src/main/resources/sample/catalog.json)를 참고한다. 운영에서 사용할 사진은 이미지별 파일로 준비하고 `tile` 없이 전달한다. `publicId`는 차량번호·차대번호·원천 매물 번호와 별도로 발급한다. `site.baseUrl`은 canonical URL과 sitemap 기준이 되는 HTTPS 주소다.
+- 생성기는 성공한 결과를 새 디렉터리에 기록한다. 출력은 현재 검색 색인 차단 메타를 포함하는 검토본이다. 운영 데이터 연동, 가격과 광고 필수 정보 확인, 실제 상담과 공개 배포는 이후 단계에서 연결한다.
