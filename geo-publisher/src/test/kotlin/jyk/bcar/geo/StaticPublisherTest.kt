@@ -136,6 +136,9 @@ class StaticPublisherTest {
         assertEquals(listOf("front.webp") + pages, files)
         val html = output.resolve("cars/car42x/index.html").readText()
         assertTrue("성능·상태점검기록부" in html)
+        assertTrue(html.indexOf("차량 기본 정보") in 0 until html.indexOf("차량 옵션"))
+        assertTrue(html.indexOf("차량 옵션") in 0 until html.indexOf("성능·상태점검기록부"))
+        assertFalse("<details" in html)
         assertTrue(html.indexOf(pages.first()) in 0 until html.indexOf(pages.last()))
         for (page in pages) {
             assertTrue(output.resolve("reports/car42x/$page").exists())
@@ -144,6 +147,26 @@ class StaticPublisherTest {
             assertFalse("inspection-report" in output.resolve("cars/$id/index.html").readText())
             assertFalse(output.resolve("reports/$id").exists())
         }
+    }
+
+    @Test
+    fun `detail displays confirmed accident status and distinct escaped option names`() {
+        val candidates = listOf(
+            approved.copy(hasAccident = " 무사고 ", options = listOf(" 내비게이션 ", "", "내비게이션", "A & B <카메라>")),
+            approved.copy(publicId = "car43x", hasAccident = "유사고"),
+            approved.copy(publicId = "car44x", hasAccident = "단순수리"),
+            approved.copy(publicId = "car45x"),
+        )
+        val catalog = CatalogProjector().project(CatalogInput(site, candidates))
+        val renderer = SiteRenderer(catalog, jacksonObjectMapper())
+        val pages = catalog.listings.associate { it.id to renderer.detail(it) }
+        val detail = pages.getValue("car42x")
+        assertTrue("<dt>사고 여부</dt><dd>사고 없음</dd>" in detail)
+        assertTrue("<dt>사고 여부</dt><dd>사고 있음</dd>" in pages.getValue("car43x"))
+        assertTrue("<dt>사고 여부</dt><dd>미확인</dd>" in pages.getValue("car44x"))
+        assertTrue("<dt>사고 여부</dt><dd>미확인</dd>" in pages.getValue("car45x"))
+        assertTrue("<li>내비게이션</li><li>A &amp; B &lt;카메라&gt;</li></ul>" in detail)
+        assertTrue("등록된 옵션 정보가 없습니다." in pages.getValue("car45x"))
     }
 
     @Test

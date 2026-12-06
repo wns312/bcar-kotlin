@@ -33,6 +33,8 @@ internal data class ListingInput(
     val engine: String = "",
     val photos: List<PhotoInput> = emptyList(),
     val inspectionReport: InspectionReportInput? = null,
+    val hasAccident: String? = null,
+    val options: List<String> = emptyList(),
 )
 
 internal data class InspectionReportInput(
@@ -80,6 +82,8 @@ internal data class PublicListing(
     val engine: String,
     val photos: List<PublicPhoto>,
     val inspectionReportPages: List<String>,
+    val accidentStatus: AccidentStatus,
+    val options: List<String>,
 ) {
     val name: String get() = "$manufacturer $model"
     val priceKrw: Long get() = priceManwon.toLong() * 10_000
@@ -94,6 +98,14 @@ internal data class PublicPhoto(
     val tile: PhotoTile?,
 ) {
     val path: String get() = "photos/$file"
+}
+
+internal enum class AccidentStatus(
+    val label: String,
+) {
+    ACCIDENT("사고 있음"),
+    NO_ACCIDENT("사고 없음"),
+    UNKNOWN("미확인"),
 }
 
 internal class CatalogProjector(
@@ -155,6 +167,12 @@ internal class CatalogProjector(
             input.engine.trim(),
             photos,
             projectInspectionReport(input.inspectionReport),
+            when (input.hasAccident.nonBlank()) {
+                "유사고" -> AccidentStatus.ACCIDENT
+                "무사고" -> AccidentStatus.NO_ACCIDENT
+                else -> AccidentStatus.UNKNOWN
+            },
+            input.options.mapNotNull { it.nonBlank() }.distinct(),
         )
     }
 

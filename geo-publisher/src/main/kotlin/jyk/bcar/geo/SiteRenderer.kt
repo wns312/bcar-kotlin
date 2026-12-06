@@ -53,6 +53,7 @@ internal class SiteRenderer(
         val base = "../../"
         val values = vehicle(listing, base) + mapOf(
             "specs" to specs(listing),
+            "options" to options(listing.options),
             "galleryControls" to galleryControls(listing.photos.size),
             "galleryThumbnails" to galleryThumbnails(listing.photos, base),
             "photoCaption" to if (catalog.sample) "<p class=\"photo-caption\">디자인 시안용 예시 사진</p>" else "",
@@ -165,8 +166,8 @@ internal class SiteRenderer(
         val alt = escape(photo.alt)
         val loading = if (lazy) " loading=\"lazy\"" else ""
         val tile = photo.tile ?: return "<img class=\"vehicle-photo vehicle-image\" src=\"$src\" alt=\"$alt\" decoding=\"async\"$loading>"
-        return "<div class=\"vehicle-photo photo-tile ${tile.cssClass}\" role=\"img\" aria-label=\"$alt\" " +
-            "style=\"background-image:url('$src')\"></div>"
+        return "<span class=\"vehicle-photo photo-tile ${tile.cssClass}\" role=\"img\" aria-label=\"$alt\" " +
+            "style=\"background-image:url('$src')\"></span>"
     }
 
     private fun galleryControls(count: Int): String = if (count == 1) {
@@ -226,7 +227,14 @@ internal class SiteRenderer(
             "차량 색상" to listing.color,
             "승차 정원" to listing.seats?.let { "${it}인승" }.orEmpty(),
             "동력원" to listing.engine,
+            "사고 여부" to listing.accidentStatus.label,
         ).filter { it.second.isNotBlank() }.joinToString("") { (name, value) -> "<div><dt>$name</dt><dd>${escape(value)}</dd></div>" }
+    }
+
+    private fun options(options: List<String>): String = if (options.isEmpty()) {
+        "<p class=\"options-empty\">등록된 옵션 정보가 없습니다.</p>"
+    } else {
+        options.joinToString("", prefix = "<ul class=\"vehicle-options\">", postfix = "</ul>") { "<li>${escape(it)}</li>" }
     }
 
     private fun canonical(path: String): String = catalog.baseUrl.resolve(path).toASCIIString()

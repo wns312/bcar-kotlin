@@ -592,6 +592,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
 }
 
 .vehicle-photo {
+  display: block;
   width: 100%;
   aspect-ratio: 1.5;
   background: #b8b8b8 center / cover no-repeat;
@@ -857,12 +858,27 @@ footer p span {
   align-items: start;
 }
 
+.detail-visual {
+  min-width: 0;
+}
+
 .detail-image {
   border-radius: 14px;
 }
 
 .detail-image .vehicle-photo {
   aspect-ratio: 1.5;
+}
+
+.gallery-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  cursor: zoom-in;
+}
+
+.gallery-open:focus-visible {
+  outline-offset: -4px;
 }
 
 .gallery-controls {
@@ -957,7 +973,7 @@ footer p span {
   height: 15px;
 }
 
-.zoom:hover {
+.gallery-open:hover .zoom {
   background: var(--navy);
 }
 
@@ -1068,52 +1084,17 @@ footer p span {
 }
 
 .inspection-report {
-  margin-top: 24px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: white;
-}
-
-.inspection-report summary {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 15px clamp(14px,3vw,22px);
-  border-radius: inherit;
-  cursor: pointer;
-  font-size: 16px;
-  font-weight: 680;
-}
-
-.inspection-report summary::-webkit-details-marker {
-  display: none;
-}
-
-.inspection-report summary:hover {
-  color: var(--action);
-}
-
-.inspection-report summary:focus-visible {
-  outline: 3px solid #1674a1;
-  outline-offset: 3px;
-}
-
-.inspection-chevron {
-  margin-left: auto;
-}
-
-.inspection-report[open] .inspection-chevron {
-  transform: rotate(180deg);
+  scroll-margin-top: 18px;
 }
 
 .inspection-pages {
   display: grid;
   gap: 22px;
   justify-items: center;
-  padding: clamp(12px,3vw,24px);
-  border-top: 1px solid var(--line);
-  background: var(--paper);
-  border-radius: 0 0 12px 12px;
+  padding: clamp(8px,3vw,24px);
+  border: 1px solid var(--line);
+  background: #eef1f3;
+  border-radius: 12px;
 }
 
 .inspection-pages figure {
@@ -1142,11 +1123,11 @@ footer p span {
   text-underline-offset: 3px;
 }
 
-.spec-section {
+.spec-section,.options-section,.inspection-report {
   margin-top: 34px;
 }
 
-.spec-section h2 {
+.spec-section h2,.options-section h2,.inspection-report h2 {
   font-size: 25px;
   font-weight: 740;
   letter-spacing: -.04em;
@@ -1180,6 +1161,31 @@ footer p span {
   font-weight: 630;
 }
 
+.vehicle-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vehicle-options li {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+
+.options-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
 .back-link {
   display: inline-flex;
   align-items: center;
@@ -1202,7 +1208,7 @@ dialog::backdrop {
   background: #101b27a6;
 }
 
-.dialog,.photo-dialog {
+.dialog {
   border: 1px solid var(--line);
   padding: 28px;
   width: min(430px,calc(100% - 32px));
@@ -1351,28 +1357,109 @@ dialog::backdrop {
 }
 
 .photo-dialog {
-  width: min(920px,calc(100% - 32px));
-  padding: 12px;
-  overflow: auto;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: #111922;
+  color: #f8f9fa;
+}
+
+.photo-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0,1fr);
+}
+
+body:has(.photo-dialog[open]) {
+  overflow: hidden;
 }
 
 .gallery-expanded {
   position: relative;
-  width: min(100%,max(240px,calc(135dvh - 95px)));
+  display: grid;
+  grid-template-rows: minmax(0,1fr);
+  width: min(100%,1360px);
+  min-height: 0;
   margin-inline: auto;
+  padding: 8px clamp(52px,calc(2vw + 48px),80px) 52px;
+}
+
+#dialog-photo {
+  display: grid;
+  grid-template-rows: minmax(0,1fr);
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
 }
 
 .photo-dialog .vehicle-photo {
-  border-radius: 7px;
+  width: min(100%,1200px);
+  border-radius: 5px;
+}
+
+.photo-dialog .vehicle-image {
+  height: 100%;
+  min-height: 0;
+  aspect-ratio: auto;
   object-fit: contain;
+  background: transparent;
+}
+
+.photo-dialog .photo-tile {
+  width: min(100%,1200px,calc(max(0px,100dvh - 118px) * 1.5));
+}
+
+.photo-dialog .gallery-controls {
+  inset: 0 0 44px;
+}
+
+.photo-dialog .gallery-nav {
+  background: #303e4c;
+}
+
+.photo-dialog .gallery-nav:hover {
+  background: #4a5a6a;
+}
+
+.photo-dialog .gallery-prev {
+  left: clamp(4px,2vw,28px);
+}
+
+.photo-dialog .gallery-next {
+  right: clamp(4px,2vw,28px);
+}
+
+.photo-dialog .gallery-count {
+  top: auto;
+  bottom: -32px;
+  left: 50%;
+  transform: translateX(-50%);
 }
 
 .photo-dialog-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
-  padding-left: 3px;
+  gap: 12px;
+  min-height: 58px;
+  padding: 7px clamp(12px,3vw,30px);
+}
+
+.photo-dialog-top .dialog-close {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  background: #303e4c;
+  color: inherit;
+}
+
+.photo-dialog-top .dialog-close:hover {
+  background: #4a5a6a;
 }
 
 @media(min-width:1700px) {
@@ -1819,7 +1906,7 @@ dialog::backdrop {
   .detail-price {
     font-size: 35px;
   }
-  .spec-section h2 {
+  .spec-section h2,.options-section h2,.inspection-report h2 {
     font-size: 22px;
   }
   .spec-table {
