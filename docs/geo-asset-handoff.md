@@ -126,7 +126,8 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 사진 수집 잡은 차량의 승인된 URL 처리를 마치고 R2 원본과 사진 참조를 저장한 뒤, DynamoDB에 사진 순서별 버전을 한 번에 기록한다. 기록은 `asset-current:thebestcar:{매물 번호}` 파티션에 차량번호 해시를 정렬 키로 사용한다. 수집 잡은 원천 사진 URL 전체의 순서와 관측 시작 시각을 함께 저장한다. 같은 URL이 A→B→A로 바뀌면 기록이 다시 A를 가리키며, 늦게 끝난 오래된 수집은 최신 기록을 덮어쓰지 않는다.
 - 매물 등록 잡은 `upload.image-shadow.enabled=true`에 `upload.image-shadow.prefer-archive=true`를 함께 설정했을 때 R2 사진을 우선 읽는다. 등록 잡은 차량번호·매물 번호·현재 사진 목록을 대조한 뒤, 폼에 첨부할 앞 16장 모두의 참조와 원본 해시를 확인한다. 이 중 하나라도 확인할 수 없으면 등록 잡은 해당 차량의 사진 전체를 기존 원천 공급자에서 받는다.
 - 기존 수집분에 현재 버전 기록이 없으면, 매물 등록 잡은 각 사진 순서와 원천 URL에 저장된 버전이 하나씩인 경우 그 사진을 사용한다. 사진 버전이 여러 개이거나 기록된 현재 사진 목록과 차량 사진 목록이 다르면 등록 잡이 원천 사진을 받는다.
-- 등록 잡에는 환경별 참조 테이블의 `dynamodb:GetItem`(현재 버전), `dynamodb:Query`(기존 참조), `dynamodb:BatchGetItem`(선택된 버전)과 R2 Object Read 권한을 설정한다. 등록 잡의 기본 공급자는 원천 사진을 읽으며, 운영 설정 변경과 실제 등록 시험은 별도로 진행한다.
+- 운영 Terraform의 `asset_upload_prefer_archive_enabled`는 `bcar-prod-sync-upload-job`에 `upload-r2-preferred` 프로필을 적용한다. 이 잡을 사용하는 모든 계정에 같은 사진 선택 규칙이 적용된다. 전용 역할은 운영 차량 상태를 동기화하고 다음 계정의 잡을 제출하며, 사진 참조 테이블과 R2 자격증명 시크릿은 읽기 권한으로 접근한다.
+- 운영 매물 등록 잡은 R2를 사용하면 `Loaded archived upload photos`, 원천 사진을 받으면 `Using source upload photos`를 남긴다. R2 우선 사용을 되돌릴 때는 `asset_upload_prefer_archive_enabled=false`로 설정하고 운영 Terraform을 적용한다.
 
 ### 운영 등록 폼 드라이런
 

@@ -1,0 +1,9 @@
+spring:
+  config:
+    import: "aws-secretsmanager:bcar-prod-upload-r2"
+
+upload:
+  image-shadow:
+    enabled: true
+    prefer-archive: true
+    reference-table: bcar-prod-asset-references

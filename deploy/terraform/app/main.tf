@@ -459,7 +459,12 @@ resource "aws_batch_job_definition" "sync_upload" {
   platform_capabilities = ["FARGATE"]
 
   container_properties = jsonencode(merge(local.container_properties, {
-    command = ["--job=sync-upload", "--next=false"]
+    command    = ["--job=sync-upload", "--next=false"]
+    jobRoleArn = local.upload_r2_preferred ? aws_iam_role.sync_upload_r2[0].arn : local.container_properties.jobRoleArn
+    environment = local.upload_r2_preferred ? [{
+      name  = "SPRING_PROFILES_ACTIVE"
+      value = "${var.environment},upload-r2-preferred"
+    }] : local.container_properties.environment
   }))
 
   # 재시도 금지 — 후속 유저를 제출한 잡이 다시 돌면 체인이 두 갈래가 된다. 실패한 유저는 다음 launch에서 다시 맞춘다
