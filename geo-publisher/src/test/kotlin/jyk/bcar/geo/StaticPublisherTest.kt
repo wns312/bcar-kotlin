@@ -129,6 +129,41 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `all listings use one configured consultation destination and sample remains a preview`() {
+        val commonUrl = "https://consult.example/inquiry?source=geo&branch=main#form"
+        val candidates = listOf(approved, approved.copy(publicId = "car53z", model = "쏘나타"))
+        val input = CatalogInput(site.copy(consultationUrl = commonUrl), candidates)
+        val catalog = CatalogProjector().project(input)
+        val renderer = SiteRenderer(catalog, jacksonObjectMapper())
+        val destinationAttribute = "data-destination=\"https://consult.example/inquiry?source=geo&amp;branch=main#form\""
+        assertTrue(destinationAttribute in renderer.inventory("../"))
+        for (listing in catalog.listings) {
+            val detail = renderer.detail(listing)
+            assertTrue(destinationAttribute in detail)
+            assertTrue("<option value=\"${listing.id}\">" in detail)
+            assertTrue("상담 창구 열기" in detail)
+        }
+
+        val sample = CatalogProjector(sample = true).project(input)
+        val sampleDetail = SiteRenderer(sample, jacksonObjectMapper()).detail(sample.listings.first())
+        assertFalse("data-destination" in sampleDetail || "consult.example" in sampleDetail)
+        assertTrue("상담 내용 미리보기" in sampleDetail)
+    }
+
+    @Test
+    fun `configured consultation destination requires an absolute HTTPS address`() {
+        for (url in listOf(
+            "consult.example/inquiry",
+            "http://consult.example/inquiry",
+            "javascript:alert(1)",
+            "https://user@consult.example/",
+        )) {
+            val input = CatalogInput(site.copy(consultationUrl = url), listOf(approved))
+            assertFailsWith<IllegalArgumentException> { CatalogProjector().project(input) }
+        }
+    }
+
+    @Test
     fun `keeps failed builds out of the destination and preserves an existing output`() {
         val catalog = CatalogProjector().project(CatalogInput(site, listOf(approved)))
         val output = directory.resolve("preview")

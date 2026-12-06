@@ -150,3 +150,4 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - `./gradlew :geo-publisher:run --args='--sample /tmp/bcar-geo-preview'`로 예시 매물 네 대를 생성한다. `python3 -m http.server 3000 --directory /tmp/bcar-geo-preview`로 목록 `/cars/`과 상세 `/cars/v7m2q9/`를 확인할 수 있다.
 - 승인 데이터 미리보기에는 `./gradlew :geo-publisher:run --args='/path/catalog.json /path/approved-photos /path/new-output'`를 사용한다. 입력 형식은 [예시 카탈로그](../geo-publisher/src/main/resources/sample/catalog.json)를 참고한다. 운영에서 사용할 사진은 이미지별 파일로 준비하고 `tile` 없이 전달한다. `publicId`는 차량번호·차대번호·원천 매물 번호와 별도로 발급한다. `site.baseUrl`은 canonical URL과 sitemap 기준이 되는 HTTPS 주소다.
 - 생성기는 성공한 결과를 새 디렉터리에 기록한다. 출력은 현재 검색 색인 차단 메타를 포함하는 검토본이다. 운영 데이터 연동, 가격과 광고 필수 정보 확인, 실제 상담과 공개 배포는 이후 단계에서 연결한다.
+- 사이트 공통 상담을 연결할 때 `site.consultationUrl`에 사용자가 열 수 있는 우리 상사의 HTTPS 주소를 지정한다. 상담 버튼은 이 주소에 선택한 공개 매물 번호 `listingId`와 문의 항목 `topic`을 붙여 이동한다. 사이트의 기존 URL 매개변수는 유지한다. 실제 상담 창구가 이 값을 받아 표시하거나 저장하는지는 연동할 때 확인한다. 주소가 없는 검토본과 `--sample`은 상담 미리보기로 동작한다.

@@ -14,6 +14,7 @@ internal data class SiteInput(
     val locality: String,
     val region: String,
     val serviceArea: String,
+    val consultationUrl: String? = null,
 )
 
 internal data class ListingInput(
@@ -60,6 +61,7 @@ internal data class PublicCatalog(
     val serviceArea: String,
     val listings: List<PublicListing>,
     val sample: Boolean,
+    val consultationUrl: URI?,
 )
 
 internal data class PublicListing(
@@ -111,7 +113,16 @@ internal class CatalogProjector(
 
         val listings = input.listings.mapNotNull(::projectListing).sortedByDescending(PublicListing::verifiedAt)
         require(listings.distinctBy(PublicListing::id).size == listings.size) { "Duplicate public listing ID" }
-        return PublicCatalog(url, site.locality.trim(), site.region.trim(), site.serviceArea.trim(), listings, sample)
+        val consultationUrl = if (sample) null else site.consultationUrl.nonBlank()?.let(::parseConsultationUrl)
+        return PublicCatalog(url, site.locality.trim(), site.region.trim(), site.serviceArea.trim(), listings, sample, consultationUrl)
+    }
+
+    private fun parseConsultationUrl(value: String): URI {
+        val url = URI.create(value)
+        require(url.scheme.equals("https", ignoreCase = true) && url.host != null && url.rawUserInfo == null) {
+            "The common consultation URL must be an absolute HTTPS URL without user information"
+        }
+        return url
     }
 
     private fun projectListing(input: ListingInput): PublicListing? {

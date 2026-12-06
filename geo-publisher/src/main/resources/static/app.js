@@ -187,8 +187,16 @@
     event.preventDefault();
     const selection = select('#consult-vehicle').selectedOptions[0];
     if (!selection) return;
-    const vehicle = selection.textContent.split(' · ')[0];
     const topic = new FormData(consultForm).get('topic');
+    const configuredDestination = consultForm.dataset.destination;
+    if (configuredDestination) {
+      const destination = new URL(configuredDestination);
+      destination.searchParams.set('listingId', selection.value);
+      if (typeof topic === 'string') destination.searchParams.set('topic', topic);
+      window.location.assign(destination.href);
+      return;
+    }
+    const vehicle = selection.textContent.split(' · ')[0];
     const summary = select('.consult-summary');
     summary.replaceChildren();
     for (const [key, value] of [['상담 차량', vehicle], ['문의 내용', topic]]) {

@@ -123,6 +123,13 @@ internal class SiteRenderer(
                 "<option value=\"${it.id}\">${escape(it.name)} · ${number(it.priceManwon)}만 원</option>"
             },
             "consultDisabled" to if (catalog.listings.isEmpty()) " disabled" else "",
+            "consultDestination" to (catalog.consultationUrl?.let { " data-destination=\"${escape(it.toASCIIString())}\"" } ?: ""),
+            "consultHint" to if (catalog.consultationUrl == null) {
+                "미리보기에서 선택한 내용은 전송되지 않습니다."
+            } else {
+                "공통 상담 창구로 이동할 때 선택한 매물 번호와 문의 항목을 전달합니다."
+            },
+            "consultSubmit" to if (catalog.consultationUrl == null) "상담 내용 미리보기" else "상담 창구 열기",
             "footerNotice" to if (catalog.sample) "디자인 시안 · 모든 차량 사진, 가격, 소재지는 예시입니다." else "공개 검토본",
             "contents" to contents,
         ),
