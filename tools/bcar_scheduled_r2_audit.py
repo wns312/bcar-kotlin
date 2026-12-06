@@ -153,5 +153,144 @@ def main():
           "registration": normal_registration(batch, logs, since)}, ensure_ascii=False))
 
 
-if __name__ == "__main__":
-    main()
+# Bounded event-level check of the same completed production cycle.
+from collections import Counter, defaultdict
+
+TERMINAL_OK = re.compile(r"\s올림 \d+/\d+:\s+([0-9]{2,3}[가-힣][0-9]{4})")
+TERMINAL_FAIL = re.compile(r"업로드 실패:\s+([0-9]{2,3}[가-힣][0-9]{4})")
+LIMIT = int(datetime.fromisoformat("2026-12-07T04:40:41+09:00").timestamp() * 1000)
+
+
+def events_by_job(batch, logs, jobs, since):
+    ids = [job["jobId"] for job in jobs if job["createdAt"] < LIMIT]
+    for offset in range(0, len(ids), 100):
+        for job in batch.describe_jobs(jobs=ids[offset:offset + 100])["jobs"]:
+            stream = job.get("container", {}).get("logStreamName")
+            lines = []
+            if stream:
+                opts = {"logGroupName": LOG_GROUP, "logStreamName": stream, "startTime": since,
+                        "endTime": LIMIT, "startFromHead": True}
+                try:
+                    for _ in range(150):
+                        result = logs.get_log_events(**opts)
+                        lines.extend((event["timestamp"], event["message"]) for event in result["events"])
+                        token = result["nextForwardToken"]
+                        if token == opts.get("nextToken"):
+                            break
+                        opts["nextToken"] = token
+                    else:
+                        raise RuntimeError("Log pagination limit exceeded")
+                except logs.exceptions.ResourceNotFoundException:
+                    pass
+            yield job, lines
+
+
+def diagnostics(job, events):
+    content = "\n".join(line for _, line in events)
+    sigs = []
+    for label, pattern in (
+        ("maintenance_notice", r"(?i)maintenance|점검\s*(안내|중|페이지)|서비스 점검"),
+        ("login_failure", r"(?i)login[^\n]{0,65}(fail|timeout|required|redirect|reject)|로그인[^\n]{0,50}(실패|시간|불가|안내)"),
+        ("playwright_timeout", r"(?i)Playwright.{0,40}Timeout|TimeoutError|Timeout \d+ms exceeded"),
+        ("no_browser_context", r"(?i)TargetClosedError|page or context .*closed"),
+        ("quota", r"(무료 등록 한도|잔여 한도|무료 등록 건수)"),
+        ("category_missing", r"(?i)no category tree|분류 불가"),
+        ("navigation_error", r"(?i)net::ERR_[A-Z_]+"),
+    ):
+        if re.search(pattern, content):
+            sigs.append(label)
+    kinds = sorted(set(re.findall(r"\b([A-Za-z][A-Za-z0-9]*(?:Exception|Error))(?=[:\n])", content)))[:8]
+    operations = sorted(set(re.findall(r"(?i)\b(?:Page|Locator|Browser)\.(?:waitForURL|waitForSelector|navigate|click|fill|waitForLoadState)\b", content)))[:6]
+    start_markers = {"entered_login": bool(re.search(r"(?i)TargetAdminLogin|login|로그인",content)),
+                     "entered_upload": bool(re.search(r"Loaded archived upload photos|Using source upload photos|업로드 실패:",content))}
+    return {
+        "account": job["jobName"].removeprefix("sync-upload-user"),
+        "status_reason": job.get("statusReason", ""),
+        "exit_code": job.get("container", {}).get("exitCode"),
+        "signatures": sigs, "exception_types": kinds, "operations": operations, **start_markers,
+    }
+
+
+def correlate():
+    timestamp = datetime.fromisoformat(os.environ["BCAR_R2_AUDIT_SINCE"])
+    since = int(timestamp.timestamp() * 1000)
+    session = boto3.Session(region_name=REGION)
+    assert session.client("sts").get_caller_identity()["Account"] == "313736530215"
+    logs, batch, db = session.client("logs"), session.client("batch"), session.client("dynamodb")
+    photo_jobs = summaries(batch,"bcar-prod-queue",since,lambda name: name == "asset-incremental")
+    archive_by_plate = defaultdict(list)
+    archive_status = Counter()
+    for job, lines in events_by_job(batch, logs, photo_jobs, since):
+        for occurred, line in lines:
+            match = VEHICLE_COLLECTION.search(line)
+            if not match:
+                continue
+            archive_status["photo_vehicle_lines"] += 1
+            if int(match[2]) == 0 or re.search(r"paused|failed", line, re.I):
+                archive_status["zero_or_warning_lines"] += 1
+                continue
+            current = verify_snapshot(db, match[1], max(since, job.get("startedAt", since)))
+            if current and current["observed_at_ms"] <= occurred:
+                archive_by_plate[match[1]].append((occurred,current))
+    jobs = summaries(batch,"bcar-prod-sync-and-upload-queue",since,lambda name:name.startswith("sync-upload-"))
+    counts = Counter()
+    definitions = Counter()
+    profiles = Counter()
+    failure_notes = []
+    eligible_matches = []
+    for job, lines in events_by_job(batch, logs, jobs, since):
+        container = job.get("container", {})
+        args = container.get("command", [])
+        definition = job.get("jobDefinition", "").split("/")[-1]
+        if (not definition.startswith("bcar-prod-sync-upload-job:") or
+                any(arg in args for arg in ("--submit=false", "--archive-pilot=true"))):
+            continue
+        counts[f"jobs_{job['status']}"] += 1
+        definitions[definition] += 1
+        values={e["name"]:e["value"] for e in container.get("environment",[])}
+        profiles[values.get("SPRING_PROFILES_ACTIVE","(not resolved in container)")]+=1
+        if job["status"]=="FAILED":
+            failure_notes.append(diagnostics(job,lines))
+        pending = None
+        for occurred, line in lines:
+            if "Loaded archived upload photos" in line or "Using source upload photos" in line:
+                if pending is not None:
+                    counts[f"{pending[0]}_without_outcome"] += 1
+                mode = "r2" if "Loaded archived upload photos" in line else "source"
+                pending = (mode, occurred)
+                counts[f"{mode}_selected"] += 1
+                continue
+            ok = TERMINAL_OK.search(line)
+            failed = TERMINAL_FAIL.search(line)
+            if not ok and not failed:
+                continue
+            if pending is None:
+                counts["outcomes_without_photo_selection"] += 1
+                continue
+            mode, selected_at = pending
+            pending = None
+            counts[f"{mode}_{'posted' if ok else 'failed'}"] += 1
+            if not ok:
+                continue
+            plate = ok[1]
+            snapshots = archive_by_plate.get(plate, [])
+            before = [entry for entry in snapshots if entry[0] <= selected_at]
+            if before:
+                counts[f"{mode}_posted_after_same_cycle_archive"] += 1
+                if mode == "r2":
+                    at, snapshot = max(before, key=lambda item:item[0])
+                    eligible_matches.append({"vehicle_suffix": plate[-5:],
+                        "source_listing":snapshot["source_listing"], "archive_logged_at_ms":at,
+                        "r2_selected_at_ms":selected_at,"posted_at_ms":occurred})
+            elif snapshots:
+                counts[f"{mode}_posted_before_same_cycle_archive"] += 1
+        if pending is not None:
+            counts[f"{pending[0]}_without_outcome"] += 1
+    payload = {"since":timestamp.isoformat(),"cutoff_ms":LIMIT,"definitions":definitions,"profiles":profiles,
+               "counts":counts,"archive_status":archive_status,"matched_archive_vehicles":len(archive_by_plate),
+               "failed_jobs":failure_notes,"same_cycle_r2_examples":eligible_matches[:3]}
+    print("BCAR_R2_CORRELATION "+json.dumps(payload,ensure_ascii=False))
+
+
+if __name__=="__main__":
+    correlate()
