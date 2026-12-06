@@ -40,10 +40,10 @@
 ### GEO Publisher
 
 - 독립 geo-publisher 모듈(예정), 읽기 전용 IAM, 정적 HTML/JSON-LD/sitemap 생성. 기존 배치와 별도 실행/배포. 원천 수집 성공 및 신선도 확인, 실패/급감 시 배포 중단; 오래된 판매 광고의 별도 차단 절차 필요.
-- PublicListing: opaque publicId, 제목/제조사/모델/연식/가격 KRW(만원×10000)/주행거리/연료/변속기/색상/검증된 사고정보/권한이 있는 이미지/실제 소재지/실제 확인 시각. 원본을 통째로 직렬화 금지. 가격 및 상세 오류 검증, 리스·승계 제외. 기존 업로드의 마진 정책과 공개 판매가는 별도 합의.
-- 생성기는 원천 매물의 상사 이름·소개·연락처를 GEO 화면과 구조화 데이터에서 제외한다. 모든 차량의 구매 상담은 사이트 공통으로 설정한 우리 상사의 상담 창구 한 곳으로 연결한다. 상담에는 사용자가 고른 공개 매물 번호를 전달한다.
+- PublicListing: opaque publicId, 제목/제조사/모델/연식/가격 KRW(만원×10000)/주행거리/연료/변속기/색상/검증된 사고정보/권한이 있는 이미지/실제 확인 시각. 원본을 통째로 직렬화 금지. 가격 및 상세 오류 검증, 리스·승계 제외. 기존 업로드의 마진 정책과 공개 판매가는 별도 합의.
+- 생성기는 원천 매물의 상사 이름·소개·연락처를 GEO 화면과 구조화 데이터에서 제외한다. 모든 차량의 구매 상담은 사이트 공통으로 설정한 우리 상사의 상담 창구 한 곳으로 연결한다. 상담에는 사용자가 고른 공개 매물번호와 자유 입력한 문의 내용을 전달한다.
 - 매물 광고 전 소유자 동의 및 자동차관리법/시행규칙의 적용되는 필수 표시 항목을 최신 법령과 계약에 대조 검증. 누락/권한 미확인 시 게시하지 않는다.
-- /, /cars/, /cars/{publicId}/, /regions/{region}/, /about/, /contact/ 등. 지역은 실제 소재지와 상담 가능 지역을 구분하고 유의미한 데이터가 있을 때만 생성. HTML 초기 응답에 필수 정보 포함, canonical 및 내부 링크. 템플릿 자연어 요약; LLM 생성 불필요.
+- /, /cars/, /cars/{publicId}/, /about/, /contact/ 등. 매물 목록의 공통 안내에 수원을 표시한다. 매물 상세에서는 차량 소재지와 상담 가능 지역을 반복 표시하지 않는다. HTML 초기 응답에 필수 정보, canonical 및 내부 링크를 포함한다. 자연어 요약은 템플릿으로 생성한다.
 - JSON-LD Car/Product/Offer, BreadcrumbList, ItemList. 화면과 동일 사실만 사용. 가격/상태 변경 시 동시 갱신.
 - isActive=false는 SOLD로 단정하지 않는다. 게시 가능 상태와 판매 확인/철회 구분. 비활성/권한 철회/필수 정보 누락은 목록 및 sitemap 제거, 상세 URL 404/410 처리, 캐시 및 과거 공개본 제거. 내부 원본과 공개본 분리.
 - Manifest(비공개)로 contentHash, firstPublishedAt, lastModifiedAt, 상태, 배포 ID 관리. 변경만 IndexNow로 통지; 실패 재시도. 활성 sitemap만 포함, lastmod는 실제 변경 시각. Google Search Console/Bing Webmaster/Naver Search Advisor 등록, 검색용 크롤러 허용 여부 확인.
@@ -146,8 +146,8 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 
 ### GEO 정적 사이트 생성기
 
-- `geo-publisher` 모듈은 승인 데이터에서 매물 목록과 상세 HTML, 구조화 데이터, sitemap을 생성한다. 생성기는 `active`와 `approvedForPublicDisplay`가 모두 참이고, 연식·가격·주행거리·소재지·확인 시각이 유효한 매물을 고른다. 생성기는 사진마다 공개 승인을 확인하며 승인된 사진이 하나 이상 있는 매물만 출력한다. 운영 수집 데이터와 업로드 잡은 기존 경로에서 실행된다.
+- `geo-publisher` 모듈은 승인 데이터에서 매물 목록과 상세 HTML, 구조화 데이터, sitemap을 생성한다. 생성기는 `active`와 `approvedForPublicDisplay`가 모두 참이고, 연식·가격·주행거리·확인 시각이 유효한 매물을 고른다. 생성기는 사진마다 공개 승인을 확인하며 승인된 사진이 하나 이상 있는 매물만 출력한다. 상세 페이지는 승인된 사진을 입력 순서대로 표시한다. 운영 수집 데이터와 업로드 잡은 기존 경로에서 실행된다.
 - `./gradlew :geo-publisher:run --args='--sample /tmp/bcar-geo-preview'`로 예시 매물 네 대를 생성한다. `python3 -m http.server 3000 --directory /tmp/bcar-geo-preview`로 목록 `/cars/`과 상세 `/cars/v7m2q9/`를 확인할 수 있다.
 - 승인 데이터 미리보기에는 `./gradlew :geo-publisher:run --args='/path/catalog.json /path/approved-photos /path/new-output'`를 사용한다. 입력 형식은 [예시 카탈로그](../geo-publisher/src/main/resources/sample/catalog.json)를 참고한다. 운영에서 사용할 사진은 이미지별 파일로 준비하고 `tile` 없이 전달한다. `publicId`는 차량번호·차대번호·원천 매물 번호와 별도로 발급한다. `site.baseUrl`은 canonical URL과 sitemap 기준이 되는 HTTPS 주소다.
 - 생성기는 성공한 결과를 새 디렉터리에 기록한다. 출력은 현재 검색 색인 차단 메타를 포함하는 검토본이다. 운영 데이터 연동, 가격과 광고 필수 정보 확인, 실제 상담과 공개 배포는 이후 단계에서 연결한다.
-- 사이트 공통 상담을 연결할 때 `site.consultationUrl`에 사용자가 열 수 있는 우리 상사의 HTTPS 주소를 지정한다. 상담 버튼은 이 주소에 선택한 공개 매물 번호 `listingId`와 문의 항목 `topic`을 붙여 이동한다. 사이트의 기존 URL 매개변수는 유지한다. 실제 상담 창구가 이 값을 받아 표시하거나 저장하는지는 연동할 때 확인한다. 주소가 없는 검토본과 `--sample`은 상담 미리보기로 동작한다.
+- 사이트 공통 상담을 연결할 때 `site.consultationUrl`에 우리 상사의 HTTPS 수신 주소를 지정한다. 상담 폼은 공개 매물번호 `listingId`와 자유 입력한 문의 내용 `message`를 `application/x-www-form-urlencoded` 형식의 POST 본문으로 전달한다. 주소에 설정된 기존 URL 매개변수는 유지한다. 실제 상담 창구에 연결할 때 접수 및 사용자 확인 화면을 검증한다. 주소가 없는 검토본과 `--sample`은 상담 미리보기로 동작한다.

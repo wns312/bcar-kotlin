@@ -171,12 +171,15 @@
   const consult = select('#consult-dialog');
   const consultForm = select('#consult-form');
   const consultResult = select('#consult-result');
+  const consultMessage = select('#consult-message');
+  consultMessage.addEventListener('input', () => consultMessage.setCustomValidity(''));
   selectAll('[data-consult]').forEach((button) => {
     button.addEventListener('click', () => {
       consultForm.reset();
+      consultMessage.setCustomValidity('');
       if (document.body.dataset.vehicle) select('#consult-vehicle').value = document.body.dataset.vehicle;
       select('#consult-heading').textContent = '구매 상담';
-      select('.dialog-description').textContent = '상담할 차량과 궁금한 내용을 선택해 주세요.';
+      select('.dialog-description').textContent = '상담할 매물을 고르고 궁금한 점을 적어 주세요.';
       consultForm.hidden = false;
       consultResult.hidden = true;
       consult.showModal();
@@ -184,22 +187,21 @@
   });
 
   consultForm.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const selection = select('#consult-vehicle').selectedOptions[0];
-    if (!selection) return;
-    const topic = new FormData(consultForm).get('topic');
-    const configuredDestination = consultForm.dataset.destination;
-    if (configuredDestination) {
-      const destination = new URL(configuredDestination);
-      destination.searchParams.set('listingId', selection.value);
-      if (typeof topic === 'string') destination.searchParams.set('topic', topic);
-      window.location.assign(destination.href);
+    const message = consultMessage.value.trim();
+    if (!message) {
+      event.preventDefault();
+      consultMessage.setCustomValidity('문의 내용을 적어 주세요.');
+      consultMessage.reportValidity();
       return;
     }
-    const vehicle = selection.textContent.split(' · ')[0];
+    consultMessage.value = message;
+    if (consultForm.method === 'post') return;
+
+    event.preventDefault();
+    const listing = select('#consult-vehicle').selectedOptions[0];
     const summary = select('.consult-summary');
     summary.replaceChildren();
-    for (const [key, value] of [['상담 차량', vehicle], ['문의 내용', topic]]) {
+    for (const [key, value] of [['상담 차량', listing.dataset.name], ['매물번호', listing.value], ['문의 내용', message]]) {
       const row = document.createElement('p');
       const label = document.createElement('span');
       const result = document.createElement('strong');
@@ -209,11 +211,53 @@
       summary.append(row);
     }
     select('#consult-heading').textContent = '상담 내용 미리보기';
-    select('.dialog-description').textContent = '선택한 예시 상담 내용입니다. 실제 상담 요청은 전송되지 않습니다.';
+    select('.dialog-description').textContent = '검토용 상담 내용입니다.';
     consultForm.hidden = true;
     consultResult.hidden = false;
     consultResult.querySelector('button').focus();
   });
+
+  const thumbnails = selectAll('[data-photo-index]');
+  if (thumbnails.length > 1) {
+    const photoFrames = selectAll('#gallery-photo, #dialog-photo');
+    const photoCounts = selectAll('[data-photo-count]');
+    let photoIndex = 0;
+
+    function showPhoto(index) {
+      const next = (index + thumbnails.length) % thumbnails.length;
+      if (next === photoIndex) return;
+      thumbnails[photoIndex].setAttribute('aria-pressed', 'false');
+      photoIndex = next;
+      const thumbnail = thumbnails[photoIndex];
+      thumbnail.setAttribute('aria-pressed', 'true');
+      for (const frame of photoFrames) {
+        const photo = thumbnail.firstElementChild.cloneNode(true);
+        photo.removeAttribute('loading');
+        frame.replaceChildren(photo);
+      }
+      for (const count of photoCounts) count.textContent = (photoIndex + 1) + ' / ' + thumbnails.length;
+
+      const strip = thumbnail.parentElement;
+      const stripBounds = strip.getBoundingClientRect();
+      const thumbBounds = thumbnail.getBoundingClientRect();
+      if (thumbBounds.left < stripBounds.left) strip.scrollLeft += thumbBounds.left - stripBounds.left;
+      if (thumbBounds.right > stripBounds.right) strip.scrollLeft += thumbBounds.right - stripBounds.right;
+    }
+
+    for (const thumbnail of thumbnails) {
+      thumbnail.addEventListener('click', () => showPhoto(Number(thumbnail.dataset.photoIndex)));
+    }
+    for (const button of selectAll('[data-photo-step]')) {
+      button.addEventListener('click', () => showPhoto(photoIndex + Number(button.dataset.photoStep)));
+    }
+    for (const gallery of selectAll('.detail-visual, #photo-dialog')) {
+      gallery.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        showPhoto(photoIndex + (event.key === 'ArrowLeft' ? -1 : 1));
+      });
+    }
+  }
 
   select('#zoom')?.addEventListener('click', () => select('#photo-dialog').showModal());
   selectAll('[data-close]').forEach((button) => {

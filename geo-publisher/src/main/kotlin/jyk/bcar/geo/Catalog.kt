@@ -11,9 +11,6 @@ internal data class CatalogInput(
 
 internal data class SiteInput(
     val baseUrl: String,
-    val locality: String,
-    val region: String,
-    val serviceArea: String,
     val consultationUrl: String? = null,
 )
 
@@ -29,7 +26,6 @@ internal data class ListingInput(
     val firstRegistration: String? = null,
     val fuel: String? = null,
     val body: String? = null,
-    val city: String? = null,
     val verifiedAt: String? = null,
     val transmission: String = "",
     val color: String = "",
@@ -56,9 +52,6 @@ internal enum class PhotoTile(
 
 internal data class PublicCatalog(
     val baseUrl: URI,
-    val locality: String,
-    val region: String,
-    val serviceArea: String,
     val listings: List<PublicListing>,
     val sample: Boolean,
     val consultationUrl: URI?,
@@ -74,7 +67,6 @@ internal data class PublicListing(
     val firstRegistration: YearMonth,
     val fuel: String,
     val body: String,
-    val city: String,
     val verifiedAt: Instant,
     val transmission: String,
     val color: String,
@@ -109,12 +101,10 @@ internal class CatalogProjector(
                 url.rawFragment == null &&
                 url.normalize() == url,
         ) { "The site base URL must be an absolute, normalized HTTPS URL" }
-        require(listOf(site.locality, site.region, site.serviceArea).all(String::isNotBlank)) { "Missing site or service area" }
-
         val listings = input.listings.mapNotNull(::projectListing).sortedByDescending(PublicListing::verifiedAt)
         require(listings.distinctBy(PublicListing::id).size == listings.size) { "Duplicate public listing ID" }
         val consultationUrl = if (sample) null else site.consultationUrl.nonBlank()?.let(::parseConsultationUrl)
-        return PublicCatalog(url, site.locality.trim(), site.region.trim(), site.serviceArea.trim(), listings, sample, consultationUrl)
+        return PublicCatalog(url, listings, sample, consultationUrl)
     }
 
     private fun parseConsultationUrl(value: String): URI {
@@ -132,7 +122,6 @@ internal class CatalogProjector(
         val model = input.model.nonBlank() ?: return null
         val fuel = input.fuel.nonBlank() ?: return null
         val body = input.body.nonBlank() ?: return null
-        val city = input.city.nonBlank() ?: return null
         val price = input.priceManwon?.takeIf { it > 0 } ?: return null
         val mileage = input.mileageKm?.takeIf { it >= 0 } ?: return null
         val firstRegistration = input.firstRegistration?.let { runCatching { YearMonth.parse(it) }.getOrNull() } ?: return null
@@ -150,7 +139,6 @@ internal class CatalogProjector(
             firstRegistration,
             fuel,
             body,
-            city,
             verifiedAt,
             input.transmission.trim(),
             input.color.trim(),

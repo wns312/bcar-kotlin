@@ -32,7 +32,7 @@ body {
   min-width: 320px;
 }
 
-button,select,input {
+button,select,input,textarea {
   font: inherit;
   color: inherit;
 }
@@ -55,7 +55,7 @@ a {
   text-decoration: none;
 }
 
-button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible {
+button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible {
   outline: 3px solid #1674a1;
   outline-offset: 3px;
 }
@@ -253,22 +253,6 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible {
 
 .hero-copy {
   position: relative;
-}
-
-.location {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin: 0 0 15px;
-  font-size: 14px;
-  color: #f7b295;
-  letter-spacing: -.015em;
-  font-weight: 650;
-}
-
-.location .icon {
-  width: 17px;
-  height: 17px;
 }
 
 .hero h1 {
@@ -754,7 +738,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible {
   padding: 44px 16px 48px;
 }
 
-.empty-icon,.dialog-icon,.place-icon {
+.empty-icon,.dialog-icon {
   width: 43px;
   height: 43px;
   display: grid;
@@ -881,6 +865,77 @@ footer p span {
   aspect-ratio: 1.5;
 }
 
+.gallery-controls {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.gallery-nav,.gallery-count {
+  position: absolute;
+  background: #243340e6;
+  color: white;
+  border: 1px solid #ffffff6b;
+}
+
+.gallery-nav {
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 27px;
+  line-height: 1;
+  pointer-events: auto;
+}
+
+.gallery-nav:hover {
+  background: var(--navy);
+}
+
+.gallery-prev {
+  left: 10px;
+}
+
+.gallery-next {
+  right: 10px;
+}
+
+.gallery-count {
+  top: 12px;
+  left: 12px;
+  padding: 5px 9px;
+  border-radius: 16px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gallery-thumbnails {
+  display: flex;
+  gap: 8px;
+  padding: 4px;
+  margin: 6px -4px 0;
+  overflow-x: auto;
+}
+
+.gallery-thumbnail {
+  flex: 0 0 clamp(72px,12vw,96px);
+  border: 2px solid transparent;
+  border-radius: 8px;
+  padding: 2px;
+}
+
+.gallery-thumbnail[aria-pressed="true"] {
+  border-color: var(--action);
+}
+
+.gallery-thumbnail .vehicle-photo {
+  border-radius: 4px;
+}
+
 .zoom {
   position: absolute;
   right: 14px;
@@ -956,6 +1011,17 @@ footer p span {
   line-height: 1.5;
 }
 
+.listing-reference {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.listing-reference strong {
+  margin-left: 3px;
+  color: var(--ink);
+}
+
 .detail-price {
   margin: 20px 0 22px;
   font-size: clamp(33px,3vw,44px);
@@ -1005,7 +1071,7 @@ footer p span {
   margin-top: 34px;
 }
 
-.spec-section h2,.location-section h2 {
+.spec-section h2 {
   font-size: 25px;
   font-weight: 740;
   letter-spacing: -.04em;
@@ -1037,48 +1103,6 @@ footer p span {
 .spec-table dd {
   margin: 0;
   font-weight: 630;
-}
-
-.location-section {
-  display: flex;
-  align-items: flex-start;
-  gap: 16px;
-  margin-top: 27px;
-  padding: 21px;
-  background: white;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-
-.location-section h2 {
-  font-size: 18px;
-  margin: 0 0 7px;
-}
-
-.location-section p {
-  color: var(--muted);
-  margin: 0 0 5px;
-  line-height: 1.55;
-  font-size: 14px;
-}
-
-.location-section strong {
-  font-weight: 640;
-  color: var(--ink);
-  margin-left: 3px;
-}
-
-.location-section i {
-  display: inline-block;
-  height: .8em;
-  width: 1px;
-  background: var(--line);
-  margin: 0 12px;
-}
-
-.location-section small {
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .back-link {
@@ -1155,7 +1179,8 @@ dialog::backdrop {
   margin-top: 22px;
 }
 
-.dialog form>label,.dialog legend {
+.dialog form>label {
+  display: block;
   font-size: 14px;
   font-weight: 660;
   line-height: 1.5;
@@ -1186,55 +1211,30 @@ dialog::backdrop {
   pointer-events: none;
 }
 
-.dialog fieldset {
-  padding: 0;
-  border: 0;
-  margin: 20px 0;
+.select-shell + label {
+  margin-top: 18px;
 }
 
-.dialog legend {
-  padding: 0;
-}
-
-.topics {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.topics label {
-  position: relative;
-  cursor: pointer;
-}
-
-.topics input {
-  position: absolute;
-  opacity: 0;
-  left: 0;
-}
-
-.topics span {
+.dialog textarea {
   display: block;
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  padding: 7px 13px;
-  font-size: 13px;
+  width: 100%;
+  min-height: 110px;
+  resize: vertical;
+  border: 1px solid #cdd6dc;
+  border-radius: 7px;
+  background: white;
+  font-size: 16px;
+  line-height: 1.5;
+  padding: 10px 12px;
 }
 
-.topics input:checked+span {
-  background: var(--ink);
-  color: white;
-  border-color: var(--ink);
-}
-
-.topics input:focus-visible+span {
-  outline: 3px solid #1674a1;
-  outline-offset: 2px;
+.dialog form > .btn {
+  margin-top: 16px;
 }
 
 .dialog-note {
   font-size: 12px;
-  margin-bottom: 13px;
+  margin-top: 10px;
 }
 
 .consult-summary {
@@ -1254,10 +1254,23 @@ dialog::backdrop {
 }
 
 .consult-summary p:last-child {
-  margin-bottom: 0;
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.consult-summary p:last-child strong {
+  white-space: pre-wrap;
+}
+
+.consult-summary span {
+  flex: none;
 }
 
 .consult-summary strong {
+  overflow-wrap: anywhere;
   color: var(--ink);
   font-weight: 650;
 }
@@ -1268,10 +1281,15 @@ dialog::backdrop {
   overflow: auto;
 }
 
-.photo-dialog .vehicle-photo {
+.gallery-expanded {
+  position: relative;
   width: min(100%,max(240px,calc(135dvh - 95px)));
-  margin: auto;
+  margin-inline: auto;
+}
+
+.photo-dialog .vehicle-photo {
   border-radius: 7px;
+  object-fit: contain;
 }
 
 .photo-dialog-top {
@@ -1425,9 +1443,6 @@ dialog::backdrop {
   .spec-table>div {
     grid-template-columns: 75px 1fr;
   }
-  .place-icon {
-    flex: none;
-  }
 }
 
 @media(max-width:540px) {
@@ -1485,15 +1500,6 @@ dialog::backdrop {
   .hero h1 {
     font-size: clamp(37px,9.7vw,51px);
     letter-spacing: -.055em;
-  }
-  .location {
-    font-size: 12px;
-    margin: 0 0 10px;
-    gap: 4px;
-  }
-  .location .icon {
-    width: 14px;
-    height: 14px;
   }
   .hero-sub {
     max-width: none;
@@ -1748,31 +1754,8 @@ dialog::backdrop {
     grid-template-columns: 100px 1fr;
     padding-block: 10px;
   }
-  .location-section {
-    padding: 15px;
-    gap: 10px;
-  }
-  .location-section h2 {
-    font-size: 16px;
-  }
-  .location-section p {
-    font-size: 12px;
-  }
-  .location-section i {
-    display: block;
-    height: 4px;
-    opacity: 0;
-  }
   .photo-caption {
     font-size: 10px;
-  }
-  .place-icon {
-    width: 32px;
-    height: 32px;
-  }
-  .place-icon .icon {
-    width: 16px;
-    height: 16px;
   }
 }
 

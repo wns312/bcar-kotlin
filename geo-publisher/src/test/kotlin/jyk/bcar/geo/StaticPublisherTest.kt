@@ -19,7 +19,7 @@ class StaticPublisherTest {
     @TempDir
     lateinit var directory: Path
 
-    private val site = SiteInput("https://example.test/catalog/", "평택", "경기 평택", "경기 남부")
+    private val site = SiteInput("https://example.test/catalog/")
     private val approved = ListingInput(
         publicId = "car42x",
         active = true,
@@ -31,7 +31,6 @@ class StaticPublisherTest {
         firstRegistration = "2022-07",
         fuel = "가솔린",
         body = "세단",
-        city = "평택시",
         verifiedAt = "2026-12-03T03:00:00Z",
         photos = listOf(PhotoInput("front.webp", "전면 사진", approvedForPublicDisplay = true)),
     )
@@ -85,6 +84,7 @@ class StaticPublisherTest {
         assertTrue("A &amp; B &lt;/script&gt;" in detail && "A &amp; B" in list)
         assertTrue("noindex,nofollow" in detail)
         assertTrue("https://example.test/catalog/cars/car42x/" in sitemap)
+        assertFalse("data-photo-step" in detail || "data-photo-index" in detail)
         assertFalse("hidden1" in sitemap || output.resolve("cars/hidden1").exists())
         assertTrue(output.resolve("photos/front.webp").exists())
         assertFalse(output.resolve("photos/private.webp").exists())
@@ -97,13 +97,35 @@ class StaticPublisherTest {
     }
 
     @Test
-    fun `catalog CLI omits source dealership information while keeping the listing and consultation`() {
+    fun `detail gallery preserves the approved photo order and excludes unpublished photos`() {
+        val listing = approved.copy(
+            photos = approved.photos + listOf(
+                PhotoInput("private.webp", "비공개 사진"),
+                PhotoInput("rear.webp", "후면 사진", approvedForPublicDisplay = true),
+            ),
+        )
+        val catalog = CatalogProjector().project(CatalogInput(site, listOf(listing)))
+        val detail = SiteRenderer(catalog, jacksonObjectMapper()).detail(catalog.listings.single())
+        val gallery = detail.substringAfter("id=\"gallery-photo\"").substringBefore("<section class=\"summary\"")
+        assertTrue(gallery.indexOf("front.webp") in 0 until gallery.indexOf("rear.webp"))
+        assertTrue("data-photo-count aria-live=\"polite\">1 / 2" in gallery)
+        assertTrue("data-photo-index=\"0\" aria-pressed=\"true\"" in gallery)
+        assertTrue("data-photo-index=\"1\" aria-pressed=\"false\"" in gallery)
+        assertFalse("private.webp" in detail)
+    }
+
+    @Test
+    fun `catalog CLI omits source dealership and location fields while keeping the listing and consultation`() {
         val json = jacksonObjectMapper()
         val input = json.valueToTree<ObjectNode>(CatalogInput(site, listOf(approved)))
         val details = mapOf(
             "dealershipName" to "검증용 비공개 상사명",
             "dealershipDescription" to "검증용 비공개 상사 소개",
             "dealershipPhone" to "000-0000-9191",
+            "city" to "검증용 소재지",
+            "locality" to "검증용 지역",
+            "region" to "검증용 소재 지역",
+            "serviceArea" to "검증용 상담 지역",
         )
         for (node in listOf(input["site"] as ObjectNode, input["listings"][0] as ObjectNode)) {
             for ((key, value) in details) node.put(key, value)
@@ -117,8 +139,9 @@ class StaticPublisherTest {
         main(arrayOf(catalogFile.toString(), photoDir.toString(), output.toString()))
 
         val detail = output.resolve("cars/car42x/index.html").readText()
-        assertTrue("현대 아반떼" in detail && "평택시" in detail)
-        assertTrue("이 차량 구매 상담" in detail)
+        assertTrue("현대 아반떼" in detail && "이 차량 구매 상담" in detail)
+        assertTrue("수원에서." in output.resolve("cars/index.html").readText())
+        assertFalse("차량 소재지" in detail || "상담 가능 지역" in detail)
         for (file in listOf("index.html", "cars/index.html", "cars/car42x/index.html", "sitemap.xml")) {
             val content = output.resolve(file).readText()
             for ((key, value) in details) {
@@ -135,19 +158,21 @@ class StaticPublisherTest {
         val input = CatalogInput(site.copy(consultationUrl = commonUrl), candidates)
         val catalog = CatalogProjector().project(input)
         val renderer = SiteRenderer(catalog, jacksonObjectMapper())
-        val destinationAttribute = "data-destination=\"https://consult.example/inquiry?source=geo&amp;branch=main#form\""
+        val destinationAttribute = "method=\"post\" action=\"https://consult.example/inquiry?source=geo&amp;branch=main#form\""
         assertTrue(destinationAttribute in renderer.inventory("../"))
         for (listing in catalog.listings) {
             val detail = renderer.detail(listing)
             assertTrue(destinationAttribute in detail)
-            assertTrue("<option value=\"${listing.id}\">" in detail)
-            assertTrue("상담 창구 열기" in detail)
+            assertTrue("value=\"${listing.id}\" data-name=" in detail)
+            assertTrue("매물번호 ${listing.id}</option>" in detail)
+            assertTrue("name=\"message\"" in detail && "문의 남기기" in detail)
+            assertFalse("name=\"topic\"" in detail)
         }
 
         val sample = CatalogProjector(sample = true).project(input)
         val sampleDetail = SiteRenderer(sample, jacksonObjectMapper()).detail(sample.listings.first())
-        assertFalse("data-destination" in sampleDetail || "consult.example" in sampleDetail)
-        assertTrue("상담 내용 미리보기" in sampleDetail)
+        assertFalse("consult.example" in sampleDetail)
+        assertTrue("method=\"dialog\"" in sampleDetail && "상담 내용 미리보기" in sampleDetail)
     }
 
     @Test
