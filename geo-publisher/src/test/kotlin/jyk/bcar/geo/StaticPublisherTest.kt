@@ -115,6 +115,38 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `only publishes complete approved inspection reports in their recorded order`() {
+        val pages = listOf("report-b.webp", "report-a.png")
+        val report = InspectionReportInput(pages, approvedForPublicDisplay = true)
+        val candidates = listOf(
+            approved.copy(inspectionReport = report),
+            approved.copy(publicId = "car43x", inspectionReport = InspectionReportInput(listOf("private.webp"))),
+            approved.copy(publicId = "car44x", inspectionReport = report.copy(pages = pages + "../original.webp")),
+            approved.copy(publicId = "car45x", inspectionReport = report.copy(pages = pages + pages.first())),
+            approved.copy(publicId = "car46x", active = false, inspectionReport = report.copy(pages = listOf("inactive.webp"))),
+        )
+        val catalog = CatalogProjector().project(CatalogInput(site, candidates))
+        val output = directory.resolve("inspection")
+        val files = mutableListOf<String>()
+        StaticPublisher(jacksonObjectMapper()) { file ->
+            files.add(file)
+            byteArrayOf(1).inputStream()
+        }.write(catalog, output)
+
+        assertEquals(listOf("front.webp") + pages, files)
+        val html = output.resolve("cars/car42x/index.html").readText()
+        assertTrue("성능·상태점검기록부" in html)
+        assertTrue(html.indexOf(pages.first()) in 0 until html.indexOf(pages.last()))
+        for (page in pages) {
+            assertTrue(output.resolve("reports/car42x/$page").exists())
+        }
+        for (id in listOf("car43x", "car44x", "car45x")) {
+            assertFalse("inspection-report" in output.resolve("cars/$id/index.html").readText())
+            assertFalse(output.resolve("reports/$id").exists())
+        }
+    }
+
+    @Test
     fun `catalog CLI omits source dealership and location fields while keeping the listing and consultation`() {
         val json = jacksonObjectMapper()
         val input = json.valueToTree<ObjectNode>(CatalogInput(site, listOf(approved)))
@@ -126,6 +158,7 @@ class StaticPublisherTest {
             "locality" to "검증용 지역",
             "region" to "검증용 소재 지역",
             "serviceArea" to "검증용 상담 지역",
+            "carCheckSrc" to "https://source.example/private-report?token=test",
         )
         for (node in listOf(input["site"] as ObjectNode, input["listings"][0] as ObjectNode)) {
             for ((key, value) in details) node.put(key, value)

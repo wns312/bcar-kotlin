@@ -9,7 +9,7 @@ import java.util.Comparator
 
 internal class StaticPublisher(
     private val json: ObjectMapper,
-    private val openPhoto: (String) -> InputStream,
+    private val openAsset: (String) -> InputStream,
 ) {
     fun write(catalog: PublicCatalog, output: Path) {
         val destination = output.toAbsolutePath().normalize()
@@ -25,11 +25,14 @@ internal class StaticPublisher(
             if (catalog.sample) copy(stage, "assets/hero.webp", resource("sample/hero.webp"))
 
             for (photo in catalog.listings.flatMap(PublicListing::photos).distinctBy(PublicPhoto::file)) {
-                copy(stage, photo.path, openPhoto(photo.file))
+                copy(stage, photo.path, openAsset(photo.file))
             }
             writeText(stage, "index.html", renderer.inventory("./"))
             writeText(stage, "cars/index.html", renderer.inventory("../"))
             for (listing in catalog.listings) {
+                for (file in listing.inspectionReportPages) {
+                    copy(stage, listing.inspectionPagePath(file), openAsset(file))
+                }
                 writeText(stage, "${listing.path}index.html", renderer.detail(listing))
             }
             writeText(stage, "sitemap.xml", renderer.sitemap())

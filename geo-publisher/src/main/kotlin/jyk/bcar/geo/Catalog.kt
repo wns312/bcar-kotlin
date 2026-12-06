@@ -32,6 +32,12 @@ internal data class ListingInput(
     val seats: Int? = null,
     val engine: String = "",
     val photos: List<PhotoInput> = emptyList(),
+    val inspectionReport: InspectionReportInput? = null,
+)
+
+internal data class InspectionReportInput(
+    val pages: List<String> = emptyList(),
+    val approvedForPublicDisplay: Boolean = false,
 )
 
 internal data class PhotoInput(
@@ -73,10 +79,13 @@ internal data class PublicListing(
     val seats: Int?,
     val engine: String,
     val photos: List<PublicPhoto>,
+    val inspectionReportPages: List<String>,
 ) {
     val name: String get() = "$manufacturer $model"
     val priceKrw: Long get() = priceManwon.toLong() * 10_000
     val path: String get() = "cars/$id/"
+
+    fun inspectionPagePath(file: String): String = "reports/$id/$file"
 }
 
 internal data class PublicPhoto(
@@ -145,7 +154,15 @@ internal class CatalogProjector(
             input.seats?.takeIf { it > 0 },
             input.engine.trim(),
             photos,
+            projectInspectionReport(input.inspectionReport),
         )
+    }
+
+    private fun projectInspectionReport(input: InspectionReportInput?): List<String> {
+        if (input?.approvedForPublicDisplay != true) return emptyList()
+        val pages = input.pages
+        if (pages.any { !filePattern.matches(it) } || pages.distinct().size != pages.size) return emptyList()
+        return pages
     }
 
     private fun projectPhoto(input: PhotoInput): PublicPhoto? {

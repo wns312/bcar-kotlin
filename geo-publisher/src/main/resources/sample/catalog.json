@@ -52,6 +52,10 @@
       "color": "그레이",
       "seats": 5,
       "engine": "2,151cc",
+      "inspectionReport": {
+        "pages": ["inspection-example-1.webp", "inspection-example-2.webp"],
+        "approvedForPublicDisplay": true
+      },
       "photos": [
         {
           "file": "vehicles.webp",

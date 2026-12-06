@@ -8,7 +8,7 @@ internal class SiteRenderer(
     private val catalog: PublicCatalog,
     private val json: ObjectMapper,
 ) {
-    private val templateNames = listOf("page", "inventory", "card", "feature", "detail")
+    private val templateNames = listOf("page", "inventory", "card", "feature", "detail", "inspection-report")
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
     private val escapedCatalogLabel = if (catalog.sample) "디자인 시안 · 예시 매물" else "공개 검토본"
 
@@ -56,6 +56,7 @@ internal class SiteRenderer(
             "galleryControls" to galleryControls(listing.photos.size),
             "galleryThumbnails" to galleryThumbnails(listing.photos, base),
             "photoCaption" to if (catalog.sample) "<p class=\"photo-caption\">디자인 시안용 예시 사진</p>" else "",
+            "inspectionReport" to inspectionReport(listing, base),
         )
         val url = canonical(listing.path)
         val product = buildMap<String, Any> {
@@ -193,6 +194,23 @@ internal class SiteRenderer(
             }
             append("</div>")
         }
+    }
+
+    private fun inspectionReport(listing: PublicListing, base: String): String {
+        if (listing.inspectionReportPages.isEmpty()) return ""
+
+        val pages = listing.inspectionReportPages
+            .mapIndexed { index, file ->
+                val number = index + 1
+                val path = "$base${listing.inspectionPagePath(file)}"
+                """
+                <figure>
+                  <img src="$path" alt="성능·상태점검기록부 ${number}쪽" loading="lazy" decoding="async">
+                  <figcaption><a href="$path" target="_blank" rel="noopener">${number}쪽 크게 보기<span class="sr-only"> (새 탭)</span></a></figcaption>
+                </figure>
+                """.trimIndent()
+            }.joinToString("\n")
+        return render("inspection-report", base, mapOf("inspectionPages" to pages))
     }
 
     private fun specs(listing: PublicListing): String {

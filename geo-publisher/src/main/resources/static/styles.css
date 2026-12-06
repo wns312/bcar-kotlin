@@ -1067,6 +1067,81 @@ footer p span {
   text-align: center;
 }
 
+.inspection-report {
+  margin-top: 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+}
+
+.inspection-report summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 15px clamp(14px,3vw,22px);
+  border-radius: inherit;
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 680;
+}
+
+.inspection-report summary::-webkit-details-marker {
+  display: none;
+}
+
+.inspection-report summary:hover {
+  color: var(--action);
+}
+
+.inspection-report summary:focus-visible {
+  outline: 3px solid #1674a1;
+  outline-offset: 3px;
+}
+
+.inspection-chevron {
+  margin-left: auto;
+}
+
+.inspection-report[open] .inspection-chevron {
+  transform: rotate(180deg);
+}
+
+.inspection-pages {
+  display: grid;
+  gap: 22px;
+  justify-items: center;
+  padding: clamp(12px,3vw,24px);
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 0 0 12px 12px;
+}
+
+.inspection-pages figure {
+  width: min(100%,800px);
+  margin: 0;
+}
+
+.inspection-pages img {
+  display: block;
+  max-width: 100%;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+}
+
+.inspection-pages figcaption {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.inspection-pages a {
+  padding: 10px 2px 2px;
+  font-size: 14px;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .spec-section {
   margin-top: 34px;
 }
