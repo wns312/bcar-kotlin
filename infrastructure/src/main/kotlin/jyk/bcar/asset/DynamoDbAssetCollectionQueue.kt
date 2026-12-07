@@ -10,12 +10,13 @@ import java.time.Clock
 import java.time.Duration
 import java.util.UUID
 
-class DynamoDbAssetPhotoQueue(
+class DynamoDbAssetCollectionQueue(
     private val client: DynamoDbClient,
     private val tableName: String,
+    private val kind: AssetCollectionKind = AssetCollectionKind.PHOTOS,
     private val clock: Clock = Clock.systemUTC(),
-) : AssetPhotoQueue {
-    override suspend fun ready(limit: Int): List<AssetPhotoRequest> = withContext(Dispatchers.IO) {
+) : AssetCollectionQueue {
+    override suspend fun ready(limit: Int): List<AssetCollectionRequest> = withContext(Dispatchers.IO) {
         client
             .queryPaginator {
                 it
@@ -24,29 +25,29 @@ class DynamoDbAssetPhotoQueue(
                     .filterExpression(
                         "(attribute_not_exists(retryAfter) OR retryAfter <= :now) AND " +
                             "(attribute_not_exists(leaseUntil) OR leaseUntil <= :now)",
-                    ).expressionAttributeValues(mapOf(":queue" to AttributeValue.fromS(PARTITION), ":now" to number(clock.millis())))
+                    ).expressionAttributeValues(mapOf(":queue" to AttributeValue.fromS(partition(kind)), ":now" to number(clock.millis())))
                     .consistentRead(true)
             }.items()
             .asSequence()
             .take(limit)
             .map {
-                AssetPhotoRequest(
+                AssetCollectionRequest(
                     carNumber = it.getValue("referenceId").s(),
                     listingId = it.getValue("sourceListingId").s(),
-                    photoListHash = it.getValue("photoListHash").s(),
+                    fingerprint = it.getValue(fingerprintAttribute(kind)).s(),
                     generation = it.getValue("generation").s(),
                 )
             }.toList()
     }
 
-    override suspend fun claim(request: AssetPhotoRequest): AssetPhotoLease? = withContext(Dispatchers.IO) {
+    override suspend fun claim(request: AssetCollectionRequest): AssetCollectionLease? = withContext(Dispatchers.IO) {
         val now = clock.instant()
-        val lease = AssetPhotoLease(request, UUID.randomUUID().toString())
+        val lease = AssetCollectionLease(request, UUID.randomUUID().toString())
         try {
             client.updateItem {
                 it
                     .tableName(tableName)
-                    .key(key(request.carNumber))
+                    .key(key(request.carNumber, kind))
                     .conditionExpression(
                         "generation = :generation AND (attribute_not_exists(leaseUntil) OR leaseUntil <= :now) AND " +
                             "(attribute_not_exists(retryAfter) OR retryAfter <= :now)",
@@ -63,21 +64,21 @@ class DynamoDbAssetPhotoQueue(
         }
     }
 
-    override suspend fun acknowledge(lease: AssetPhotoLease) = ifOwned {
+    override suspend fun acknowledge(lease: AssetCollectionLease) = ifOwned {
         client.deleteItem {
             it
                 .tableName(tableName)
-                .key(key(lease.request.carNumber))
+                .key(key(lease.request.carNumber, kind))
                 .conditionExpression(OWNER_CONDITION)
                 .expressionAttributeValues(ownerValues(lease))
         }
     }
 
-    override suspend fun defer(lease: AssetPhotoLease) = ifOwned {
+    override suspend fun defer(lease: AssetCollectionLease) = ifOwned {
         client.updateItem {
             it
                 .tableName(tableName)
-                .key(key(lease.request.carNumber))
+                .key(key(lease.request.carNumber, kind))
                 .conditionExpression(OWNER_CONDITION)
                 .updateExpression("SET retryAfter = :retryAfter REMOVE leaseOwner, leaseUntil")
                 .expressionAttributeValues(ownerValues(lease) + (":retryAfter" to number(clock.instant().plus(RETRY_DELAY).toEpochMilli())))
@@ -93,35 +94,44 @@ class DynamoDbAssetPhotoQueue(
     }
 
     companion object {
-        private const val PARTITION = "asset-photo-queue:thebestcar"
         private const val OWNER_CONDITION = "generation = :generation AND leaseOwner = :owner"
 
         // The lease exceeds the 15-minute incremental Batch timeout.
         private val LEASE = Duration.ofMinutes(16)
         private val RETRY_DELAY = Duration.ofMinutes(30)
 
-        fun enqueue(tableName: String, vehicle: AssetVehicle): TransactWriteItem = TransactWriteItem
+        fun enqueue(tableName: String, vehicle: AssetVehicle, kind: AssetCollectionKind): TransactWriteItem = TransactWriteItem
             .builder()
             .put {
                 it
                     .tableName(tableName)
                     .item(
-                        key(vehicle.carNumber) + mapOf(
+                        key(vehicle.carNumber, kind) + mapOf(
                             "sourceListingId" to AttributeValue.fromS(vehicle.listingId),
-                            "photoListHash" to AttributeValue.fromS(vehicle.photoListHash()),
+                            fingerprintAttribute(kind) to AttributeValue.fromS(checkNotNull(kind.fingerprint(vehicle))),
                             "generation" to AttributeValue.fromS(UUID.randomUUID().toString()),
                         ),
                     )
             }.build()
 
-        private fun key(carNumber: String) = mapOf(
-            "listingId" to AttributeValue.fromS(PARTITION),
+        private fun partition(kind: AssetCollectionKind) = when (kind) {
+            AssetCollectionKind.PHOTOS -> "asset-photo-queue:thebestcar"
+            AssetCollectionKind.INSPECTION_REPORT -> "asset-report-queue:thebestcar"
+        }
+
+        private fun fingerprintAttribute(kind: AssetCollectionKind) = when (kind) {
+            AssetCollectionKind.PHOTOS -> "photoListHash"
+            AssetCollectionKind.INSPECTION_REPORT -> "reportUrlHash"
+        }
+
+        private fun key(carNumber: String, kind: AssetCollectionKind) = mapOf(
+            "listingId" to AttributeValue.fromS(partition(kind)),
             "referenceId" to AttributeValue.fromS(carNumber),
         )
 
         private fun number(value: Long) = AttributeValue.fromN(value.toString())
 
-        private fun ownerValues(lease: AssetPhotoLease) = mapOf(
+        private fun ownerValues(lease: AssetCollectionLease) = mapOf(
             ":generation" to AttributeValue.fromS(lease.request.generation),
             ":owner" to AttributeValue.fromS(lease.owner),
         )

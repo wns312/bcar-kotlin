@@ -490,10 +490,16 @@ resource "aws_batch_job_definition" "detail" {
 
   container_properties = jsonencode(merge(local.container_properties, {
     command = ["--job=collect-detail", "--next=false", "--shards=1"]
-    environment = concat(local.container_properties.environment, local.asset_incremental ? [{
-      name  = "DYNAMODB_ASSETPHOTOQUEUETABLE"
-      value = aws_dynamodb_table.asset_references[0].name
-    }] : [])
+    environment = concat(local.container_properties.environment, local.asset_incremental ? [
+      {
+        name  = "DYNAMODB_ASSETPHOTOQUEUETABLE"
+        value = aws_dynamodb_table.asset_references[0].name
+      },
+      {
+        name  = "DYNAMODB_ASSETREPORTQUEUEENABLED"
+        value = "true"
+      }
+    ] : [])
   }))
 
   retry_strategy {
@@ -505,6 +511,8 @@ resource "aws_batch_job_definition" "detail" {
   }
 
   tags = local.tags
+
+  depends_on = [aws_iam_role_policy.detail_asset_photo_queue]
 }
 
 resource "aws_iam_role" "scheduler" {
@@ -543,7 +551,9 @@ resource "aws_iam_role_policy" "scheduler_submit" {
           "${aws_batch_job_definition.main.arn_prefix}:*"
           ] : [], local.asset_incremental ? [
           aws_batch_job_definition.asset_incremental[0].arn_prefix,
-          "${aws_batch_job_definition.asset_incremental[0].arn_prefix}:*"
+          "${aws_batch_job_definition.asset_incremental[0].arn_prefix}:*",
+          aws_batch_job_definition.asset_report_incremental[0].arn_prefix,
+          "${aws_batch_job_definition.asset_report_incremental[0].arn_prefix}:*"
         ] : [])
       }
     ]

@@ -1,5 +1,6 @@
 package jyk.bcar.repository
 
+import jyk.bcar.asset.AssetCollectionKind
 import jyk.bcar.asset.AssetVehicle
 import jyk.bcar.configuration.DynamoDbProperties
 import jyk.bcar.domain.Car
@@ -22,18 +23,22 @@ import java.time.Instant
 
 class DynamoDbCarRepositoryTest {
     @Test
-    fun bindsTheBatchEnvironmentVariableForThePhotoQueue() {
+    fun bindsTheBatchEnvironmentVariablesForAssetQueues() {
         val environment = StandardEnvironment().apply {
             propertySources.replace(
                 StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
                 SystemEnvironmentPropertySource(
                     StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
-                    mapOf("DYNAMODB_CARSTABLE" to "cars", "DYNAMODB_ASSETPHOTOQUEUETABLE" to "references"),
+                    mapOf(
+                        "DYNAMODB_CARSTABLE" to "cars",
+                        "DYNAMODB_ASSETPHOTOQUEUETABLE" to "references",
+                        "DYNAMODB_ASSETREPORTQUEUEENABLED" to "true",
+                    ),
                 ),
             )
         }
         val properties = Binder.get(environment).bind("dynamodb", DynamoDbProperties::class.java).get()
-        assertEquals(DynamoDbProperties("cars", "references"), properties)
+        assertEquals(DynamoDbProperties("cars", "references", assetReportQueueEnabled = true), properties)
     }
 
     @Test
@@ -111,7 +116,7 @@ class DynamoDbCarRepositoryTest {
             "2025-02-01",
             false,
             false,
-            "",
+            "https://ck.carmodoo.com/carCheck/carmodooPrint.do?example=yes",
             listOf("/first.jpg", "/second.jpg"),
         )
         val car = Car("11가1111", "현대 유니버스", "현대", "12345678", "상사", "판매자", "", 4200, isActive = true, detail = detail)
@@ -137,5 +142,17 @@ class DynamoDbCarRepositoryTest {
         assertEquals(car.carNumber, queued.item().getValue("referenceId").s())
         assertEquals(vehicle.listingId, queued.item().getValue("sourceListingId").s())
         assertEquals(vehicle.photoListHash(), queued.item().getValue("photoListHash").s())
+
+        writes.clear()
+        val reportOnly = car.copy(detail = detail.copy(images = emptyList()))
+        DynamoDbCarRepository(DynamoDbProperties("cars", "references", assetReportQueueEnabled = true), client)
+            .saveCollectedDetails(listOf(reportOnly))
+        val reportItems = writes.single().transactItems()
+        assertEquals(2, reportItems.size)
+        val reportRequest = reportItems[1].put().item()
+        assertEquals("asset-report-queue:thebestcar", reportRequest.getValue("listingId").s())
+        assertEquals(vehicle.listingId, reportRequest.getValue("sourceListingId").s())
+        val reportVehicle = vehicle.copy(inspectionReportUrl = detail.carCheckSrc)
+        assertEquals(AssetCollectionKind.INSPECTION_REPORT.fingerprint(reportVehicle), reportRequest.getValue("reportUrlHash").s())
     }
 }

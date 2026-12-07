@@ -55,7 +55,21 @@ class AssetIncrementalJobTest {
         assertEquals(listOf("plate-1", "plate-3"), queue.deferred)
     }
 
-    private fun requestFor(vehicle: AssetVehicle) = AssetPhotoRequest(
+    @Test
+    fun inspectionRequestsAreSupersededWhenTheReportLinkChanges() = runTest {
+        val kind = AssetCollectionKind.INSPECTION_REPORT
+        val earlier = AssetVehicle("active", "103", listOf("/same.jpg"), "https://check.example/earlier")
+        val current = earlier.copy(inspectionReportUrl = "https://check.example/current")
+        val request = requestFor(earlier).copy(fingerprint = checkNotNull(kind.fingerprint(earlier)))
+        val queue = RecordingQueue(listOf(request))
+        val job = AssetIncrementalJob(queue, { current }, kind = kind) { _, _ ->
+            error("Do not archive a superseded report request")
+        }
+        assertTrue(job.execute(limit = 10).success)
+        assertEquals(listOf(earlier.carNumber), queue.finished)
+    }
+
+    private fun requestFor(vehicle: AssetVehicle) = AssetCollectionRequest(
         vehicle.carNumber,
         vehicle.listingId,
         vehicle.photoListHash(),
@@ -63,20 +77,20 @@ class AssetIncrementalJobTest {
     )
 
     private class RecordingQueue(
-        private val requests: List<AssetPhotoRequest>,
-    ) : AssetPhotoQueue {
+        private val requests: List<AssetCollectionRequest>,
+    ) : AssetCollectionQueue {
         val finished = mutableListOf<String>()
         val deferred = mutableListOf<String>()
 
         override suspend fun ready(limit: Int) = requests.take(limit)
 
-        override suspend fun claim(request: AssetPhotoRequest) = AssetPhotoLease(request, "owner")
+        override suspend fun claim(request: AssetCollectionRequest) = AssetCollectionLease(request, "owner")
 
-        override suspend fun acknowledge(lease: AssetPhotoLease) {
+        override suspend fun acknowledge(lease: AssetCollectionLease) {
             finished += lease.request.carNumber
         }
 
-        override suspend fun defer(lease: AssetPhotoLease) {
+        override suspend fun defer(lease: AssetCollectionLease) {
             deferred += lease.request.carNumber
         }
     }

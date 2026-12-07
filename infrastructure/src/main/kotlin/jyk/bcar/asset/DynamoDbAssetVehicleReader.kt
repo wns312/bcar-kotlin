@@ -5,7 +5,7 @@ import kotlinx.coroutines.withContext
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
-/** Reads only the identifiers and photo URLs already collected by the vehicle pipeline. */
+/** Reads only the identifiers and asset URLs already collected by the vehicle pipeline. */
 class DynamoDbAssetVehicleReader(
     private val client: DynamoDbClient,
     private val tableName: String,
@@ -45,7 +45,7 @@ class DynamoDbAssetVehicleReader(
                     .tableName(tableName)
                     .limit(limit)
                     .consistentRead(true)
-                    .projectionExpression("carNumber, detailPageNum, detail.images, isActive")
+                    .projectionExpression("carNumber, detailPageNum, detail.images, detail.carCheckSrc, isActive")
                 after?.let { key -> it.exclusiveStartKey(mapOf("carNumber" to AttributeValue.fromS(key))) }
                 shard?.let { segment -> it.segment(segment).totalSegments(BACKFILL_SHARDS) }
             }
@@ -59,7 +59,7 @@ class DynamoDbAssetVehicleReader(
 
     private fun readCar(carNumber: String, activeOnly: Boolean = false): AssetVehicle? {
         if (carNumber.isBlank() || carNumber.startsWith("_")) return null
-        val projection = "carNumber, detailPageNum, detail.images"
+        val projection = "carNumber, detailPageNum, detail.images, detail.carCheckSrc"
         val item = client
             .getItem {
                 it
@@ -75,13 +75,12 @@ class DynamoDbAssetVehicleReader(
     private fun Map<String, AttributeValue>.toVehicle(carNumber: String): AssetVehicle? {
         if (carNumber.isBlank() || carNumber.startsWith("_")) return null
         val listingId = get("detailPageNum")?.s()?.takeIf(String::isNotBlank) ?: return null
-        val imageUrls = get("detail")
-            ?.m()
-            ?.get("images")
+        val detail = get("detail")?.m().orEmpty()
+        val imageUrls = detail["images"]
             ?.l()
             .orEmpty()
             .map { it.s().orEmpty() }
-        return AssetVehicle(carNumber, listingId, imageUrls)
+        return AssetVehicle(carNumber, listingId, imageUrls, detail["carCheckSrc"]?.s()?.takeIf(String::isNotBlank))
     }
 
     companion object {
