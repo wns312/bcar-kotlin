@@ -14,18 +14,7 @@ import kotlin.test.assertEquals
 class AssetSyncConfigurationTest {
     @Test
     fun registersTheProductionJobOnlyForTheDedicatedBatchProfile() {
-        val runner = ApplicationContextRunner()
-            .withUserConfiguration(AssetSyncConfiguration::class.java)
-            .withBean(ApplicationArguments::class.java, { DefaultApplicationArguments("--car-number=12가1234") })
-            .withBean(DynamoDbProperties::class.java, { DynamoDbProperties("bcar-prod-cars") })
-            .withPropertyValues(
-                "job=asset-sync",
-                "bcar.asset.reference-table=bcar-prod-asset-references",
-                "bcar.asset.r2.endpoint=https://account.r2.cloudflarestorage.com",
-                "bcar.asset.r2.bucket=bcar-image-storage",
-                "bcar.asset.r2.access-key-id=test-id",
-                "bcar.asset.r2.secret-access-key=test-key",
-            )
+        val runner = assetJobRunner("--car-number=12가1234")
 
         runner.withInitializer { it.environment.setActiveProfiles("prod") }.run {
             assertThat(it).doesNotHaveBean(AutomationJob::class.java)
@@ -36,6 +25,29 @@ class AssetSyncConfigurationTest {
             assertThat(it).doesNotHaveBean(AutomationJob::class.java)
         }
     }
+
+    @Test
+    fun registersAnInspectionReportShardForProductionBatch() {
+        assetJobRunner(
+            "--asset-inspection-report=true",
+            "--asset-backfill=report-active",
+            "--asset-backfill-shard=1",
+        ).withInitializer { it.environment.setActiveProfiles("prod", "asset-sync-prod") }
+            .run { assertThat(it).hasSingleBean(AutomationJob::class.java) }
+    }
+
+    private fun assetJobRunner(vararg args: String) = ApplicationContextRunner()
+        .withUserConfiguration(AssetSyncConfiguration::class.java)
+        .withBean(ApplicationArguments::class.java, { DefaultApplicationArguments(*args) })
+        .withBean(DynamoDbProperties::class.java, { DynamoDbProperties("bcar-prod-cars") })
+        .withPropertyValues(
+            "job=asset-sync",
+            "bcar.asset.reference-table=bcar-prod-asset-references",
+            "bcar.asset.r2.endpoint=https://account.r2.cloudflarestorage.com",
+            "bcar.asset.r2.bucket=bcar-image-storage",
+            "bcar.asset.r2.access-key-id=test-id",
+            "bcar.asset.r2.secret-access-key=test-key",
+        )
 
     @Test
     fun bindsExplicitApprovalsAndTheCommonBucket() {

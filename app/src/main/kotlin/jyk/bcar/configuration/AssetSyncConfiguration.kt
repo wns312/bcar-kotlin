@@ -109,7 +109,7 @@ class AssetSyncConfiguration {
         require(!reports || carNumber != null || listingId != null || incremental || backfillId != null) {
             "--asset-inspection-report requires a vehicle selector, --asset-backfill, or --asset-incremental"
         }
-        require(!reports || (shard == null && !includeInactive && (backfillLimit ?: 10) <= 10)) {
+        require(!reports || (!includeInactive && (backfillLimit ?: 10) <= 10)) {
             "Inspection report backfills process at most 10 active vehicles per page"
         }
         require(settings.images.size <= 100) { "Asset sync accepts at most 100 approved images" }
@@ -132,6 +132,7 @@ class AssetSyncConfiguration {
                         requestGate,
                         backfillId,
                         backfillLimit ?: 10,
+                        shard,
                     )
                     incremental -> collectQueuedPhotos(settings, dynamo, dynamoDbProperties.carsTable, checkNotNull(requestGate))
                     backfillId != null -> backfill(
@@ -200,6 +201,7 @@ class AssetSyncConfiguration {
         requestGate: DynamoDbAssetRequestGate?,
         backfillId: String?,
         limit: Int,
+        shard: Int?,
     ): JobResult {
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
         val selected = if (incremental || backfillId != null) {
@@ -211,7 +213,7 @@ class AssetSyncConfiguration {
         }
         if (dryRun) {
             if (backfillId != null) {
-                val page = reader.backfillPage(null, limit, includeInactive = false)
+                val page = reader.backfillPage(null, limit, includeInactive = false, shard = shard)
                 val eligible = page.rows.count { it.vehicle?.inspectionSource()?.let(InspectionReportArchive::accepts) == true }
                 return AssetLookupResult("inspection report backfill preview: ${page.rows.size} rows, $eligible supported links")
             }
@@ -234,9 +236,24 @@ class AssetSyncConfiguration {
                 return@use archiveReport(collector, selected, skipMissing = false)
             }
             if (backfillId != null) {
-                val scope = sha256Hex(listOf(carsTable, settings.r2.endpoint, settings.r2.bucket).joinToString("\n").encodeToByteArray())
-                val checkpoint = DynamoDbAssetBackfillCheckpoint(dynamo, settings.referenceTable, "inspection:$backfillId")
-                return@use backfillReports(collector, reader, checkpoint, scope, limit)
+                val scope = sha256Hex(
+                    listOf(
+                        carsTable,
+                        settings.r2.endpoint,
+                        settings.r2.bucket,
+                        shard?.let { "$it/${DynamoDbAssetVehicleReader.BACKFILL_SHARDS}" },
+                    ).filterNotNull()
+                        .joinToString("\n")
+                        .encodeToByteArray(),
+                )
+                val runId = shard?.let { "inspection:shard:$backfillId:$it" } ?: "inspection:$backfillId"
+                val checkpoint = DynamoDbAssetBackfillCheckpoint(
+                    dynamo,
+                    settings.referenceTable,
+                    runId,
+                    leaseDuration = Duration.ofMinutes(if (shard == null) 35 else 95),
+                )
+                return@use backfillReports(collector, reader, checkpoint, scope, limit, shard)
             }
             val kind = AssetCollectionKind.INSPECTION_REPORT
             val queue = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable, kind)
@@ -252,21 +269,31 @@ class AssetSyncConfiguration {
         checkpoint: DynamoDbAssetBackfillCheckpoint,
         scope: String,
         limit: Int,
+        shard: Int?,
     ): JobResult = checkpoint.use(scope) { after, complete, advance ->
         if (complete) return@use AssetLookupResult("inspection report backfill was already complete")
-        val page = reader.backfillPage(after, limit, includeInactive = false)
-        for (row in page.rows) {
-            val vehicle = row.vehicle
-            if (vehicle != null) {
-                val result = archiveReport(collector, vehicle, skipMissing = true)
-                logger.info("Listing {} inspection report collection. {}", vehicle.detailPageNum, result.message)
-                if (!result.success) return@use result
+        var cursor = after
+        var scanned = 0
+        do {
+            val page = reader.backfillPage(cursor, limit, includeInactive = false, shard = shard)
+            check(!page.hasMore || page.rows.isNotEmpty()) { "Inspection report backfill could not advance" }
+            for (row in page.rows) {
+                val vehicle = row.vehicle
+                if (vehicle != null) {
+                    val result = archiveReport(collector, vehicle, skipMissing = true)
+                    logger.info("Listing {} inspection report collection. {}", vehicle.detailPageNum, result.message)
+                    if (!result.success) return@use result
+                }
+                advance(row.carNumber, false)
+                cursor = row.carNumber
+                scanned++
             }
-            advance(row.carNumber, false)
-        }
-        if (!page.hasMore) advance(null, true)
-        val state = if (page.hasMore) "run again with the same ID to continue" else "scan complete"
-        AssetLookupResult("inspection report backfill: scanned ${page.rows.size} rows, $state")
+            if (!page.hasMore) {
+                advance(null, true)
+                return@use AssetLookupResult("inspection report backfill: scanned $scanned rows, scan complete")
+            }
+        } while (shard != null)
+        AssetLookupResult("inspection report backfill: scanned $scanned rows, run again with the same ID to continue")
     }
 
     private suspend fun archiveReport(
