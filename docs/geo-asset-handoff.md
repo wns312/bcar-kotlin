@@ -129,7 +129,8 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 매물 등록 잡은 `upload.image-shadow.enabled=true`에 `upload.image-shadow.prefer-archive=true`를 함께 설정했을 때 R2 사진을 우선 읽는다. 등록 잡은 차량번호·매물 번호·현재 사진 목록을 대조한 뒤, 폼에 첨부할 앞 16장 모두의 참조와 원본 해시를 확인한다. 이 중 하나라도 확인할 수 없으면 등록 잡은 해당 차량의 사진 전체를 기존 원천 공급자에서 받는다.
 - 기존 수집분에 현재 버전 기록이 없으면, 매물 등록 잡은 각 사진 순서와 원천 URL에 저장된 버전이 하나씩인 경우 그 사진을 사용한다. 사진 버전이 여러 개이거나 기록된 현재 사진 목록과 차량 사진 목록이 다르면 등록 잡이 원천 사진을 받는다.
 - 운영 Terraform의 `asset_upload_prefer_archive_enabled`는 `bcar-prod-sync-upload-job`에 `upload-r2-preferred` 프로필을 적용한다. 이 잡을 사용하는 모든 계정에 같은 사진 선택 규칙이 적용된다. 전용 역할은 운영 차량 상태를 동기화하고 다음 계정의 잡을 제출하며, 사진 참조 테이블과 R2 자격증명 시크릿은 읽기 권한으로 접근한다.
-- 운영 매물 등록 잡은 R2를 사용하면 `Loaded archived upload photos`, 원천 사진을 받으면 `Using source upload photos`를 남긴다. R2 우선 사용을 되돌릴 때는 `asset_upload_prefer_archive_enabled=false`로 설정하고 운영 Terraform을 적용한다.
+- 운영 매물 등록 잡은 R2를 사용하면 `Loaded archived upload photos`, 보관본 조회를 시도한 뒤 원천 사진으로 전환하면 `Using source upload photos`를 남긴다. 전환 로그에서 `reason`은 현재 버전 조회 불가, 버전 불일치, 개별 참조 누락, R2 객체 누락, 지원하지 않는 파일 형식, 시간 초과, 읽기 오류를 구분한다. `listing`은 원천 매물번호, `photoOrder`는 문제가 있는 사진의 1부터 시작하는 순서, `elapsedMs`는 보관 참조와 R2 사진을 조회하는 데 걸린 시간이다.
+- R2 우선 사용을 되돌릴 때는 `asset_upload_prefer_archive_enabled=false`로 설정하고 운영 Terraform을 적용한다.
 
 ### 운영 등록 폼 드라이런
 
@@ -144,6 +145,15 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 운영 이미지를 게시한 뒤 Terraform에서 `asset_incremental_enabled`를 적용한다. 차량 상세 수집 잡은 활성 차량의 상세 정보와 사진 수집 요청을 DynamoDB 트랜잭션 한 번으로 저장한다. 사진 수집 요청은 환경의 사진 참조 테이블 `asset-photo-queue:thebestcar` 파티션에 차량당 하나로 남긴다. 사진 수집 잡은 차량번호·원천 매물 번호·URL 순서를 다시 확인하고 현재 차량에 해당하는 요청을 처리한다.
 - 운영 Scheduler는 15분마다 독립된 `asset-sync --asset-incremental=true` 배치를 시작한다. 사진 수집 잡은 한 번에 최대 20대를 처리하고, 기존 R2 버킷과 원천 공통 요청 제한을 사용한다. 개별 처리 실패는 30분 뒤 재시도할 수 있도록 남긴다. 원천이 403·429를 반환하면 수집 잡이 해당 실행을 멈추고 기존 요청 정지 상태를 적용한다.
 - 차량 수집 잡이 이미 보유한 상세를 새로 확인하는 시점은 기존 상세 수집 정책을 따른다. 자동 보관은 상세를 새로 저장한 차량에서 시작한다. 매물 등록 잡은 R2 우선 모드를 켠 환경에서 완전한 보관 목록이 준비되면 그 사진을 사용한다.
+
+### 성능·상태점검기록부 원본 보관
+
+- 차량 상세 수집 잡은 활성 차량의 상세를 저장할 때 카모두 공식 인쇄 페이지에 해당하는 `carCheckSrc`를 확인하고, 기록부 수집 요청을 같은 트랜잭션에 넣는다. 기록부 요청은 기존 참조 테이블의 `asset-report-queue:thebestcar` 파티션에 둔다. 기록부 수집 잡은 15분마다 최대 10대의 현재 차량번호·매물번호·기록부 링크를 확인한다. 카모두 기록부 요청 제한은 사진 요청 제한과 별개다.
+- 카모두가 반환한 인쇄 HTML은 별지 제82호와 차량 등록번호가 일치해야 한다. 수집 잡은 HTML 응답 바이트를 비공개 R2에 먼저 저장한다. 열람 ZIP에는 같은 바이트를 `original.html`로, 원천의 이미지·스타일·스크립트를 `source-assets/`에 넣는다. ZIP 안의 `SHA256SUMS`는 원문과 첨부 파일의 해시를 기록하며, 격리된 `view.html`은 네트워크 없이 같은 페이지를 열람하는 데 사용한다. 검증된 PDF나 JPEG·PNG 응답은 파일 그대로 보관한다.
+- 기록부 수집 잡은 기존 비공개 R2 버킷의 `inspection/sha256/`에 저장한다. DynamoDB 참조에는 원본 `PERFORMANCE_REPORT` 또는 열람본 `PERFORMANCE_REPORT_SNAPSHOT`, 원천 매물 번호, 차량번호, 원천 링크, 실제 받은 링크, 수집 시각, 해시와 R2 키를 남긴다. 같은 바이트의 재수집은 중복 저장하지 않고 내용이 바뀌면 새 버전을 추가한다. GEO에서 사용할 공개본은 별도 공개 승인과 확인 절차를 거친다.
+- 이미 상세가 저장된 활성 차량은 운영의 자산 수집 잡에 `--job=asset-sync --next=false --asset-inspection-report=true --car-number=<차량번호>`로 지정한다. 같은 방식의 백필은 차량번호 대신 `--asset-backfill=<실행ID> --asset-backfill-limit=10`을 사용하며, 같은 ID로 재실행하면 다음 페이지에서 이어서 수집한다. `--asset-dry-run=true`는 저장된 대상 링크만 확인한다.
+
+- 기존 활성 차량의 대량 수집은 기존 `bcar-prod-asset-backfill`에서 `assetKind`를 `inspection-report`로 지정한다. 첫 실행은 `{"runId":"report-active-first","assetKind":"inspection-report","firstShard":0,"lastShard":1,"maxConcurrency":2}`로 검증한다. 전체 범위는 0~999이며 동일 실행 ID로 이어서 실행할 수 있다. 기록부 진행 위치는 사진 백필 및 신규 기록부 큐와 분리한다.
 
 ### GEO 정적 사이트 생성기
 

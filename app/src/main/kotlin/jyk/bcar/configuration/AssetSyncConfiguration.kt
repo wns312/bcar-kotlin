@@ -3,26 +3,35 @@ package jyk.bcar.configuration
 import jyk.bcar.asset.ArchiveAsset
 import jyk.bcar.asset.AssetBackfillJob
 import jyk.bcar.asset.AssetBackfillPage
+import jyk.bcar.asset.AssetBackfillResult
 import jyk.bcar.asset.AssetBackfillRow
+import jyk.bcar.asset.AssetCollectionKind
 import jyk.bcar.asset.AssetImageFetcher
 import jyk.bcar.asset.AssetImageRequest
 import jyk.bcar.asset.AssetIncrementalJob
 import jyk.bcar.asset.AssetReference
 import jyk.bcar.asset.AssetSource
+import jyk.bcar.asset.AssetSourceHttpException
 import jyk.bcar.asset.AssetSyncJob
 import jyk.bcar.asset.AssetType
 import jyk.bcar.asset.AssetVehicle
 import jyk.bcar.asset.DynamoDbAssetBackfillCheckpoint
-import jyk.bcar.asset.DynamoDbAssetPhotoQueue
+import jyk.bcar.asset.DynamoDbAssetCollectionQueue
 import jyk.bcar.asset.DynamoDbAssetReferenceRepository
 import jyk.bcar.asset.DynamoDbAssetRequestGate
 import jyk.bcar.asset.DynamoDbAssetVehicleReader
 import jyk.bcar.asset.HttpAssetImageFetcher
+import jyk.bcar.asset.InspectionReportArchive
+import jyk.bcar.asset.InspectionSnapshotException
 import jyk.bcar.asset.R2AssetArchiveStorage
+import jyk.bcar.asset.sha256Hex
 import jyk.bcar.automation.job.AutomationJob
 import jyk.bcar.automation.job.boolOption
 import jyk.bcar.automation.job.result.JobResult
 import jyk.bcar.repository.DynamoDbCarRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeout
+import org.slf4j.LoggerFactory
 import org.springframework.boot.ApplicationArguments
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.bind.Binder
@@ -55,6 +64,8 @@ class AssetSyncConfiguration {
         val probe = args.boolOption("asset-probe", default = false)
         val dryRun = args.boolOption("asset-dry-run", default = false)
         val incremental = args.boolOption("asset-incremental", default = false)
+        val reports = args.boolOption("asset-inspection-report", default = false)
+        val kind = if (reports) AssetCollectionKind.INSPECTION_REPORT else AssetCollectionKind.PHOTOS
         val carNumber = args.assetIdentifier("car-number")
         val listingId = args.assetIdentifier("listing-id")
         val backfillId = args.assetIdentifier("asset-backfill")
@@ -71,7 +82,7 @@ class AssetSyncConfiguration {
                 "Production asset sync accepts --car-number, --asset-backfill, or --asset-incremental"
             }
         }
-        require(!incremental || production) { "Incremental photo collection requires the production asset sync profile" }
+        require(!incremental || production) { "Incremental asset collection requires the production asset sync profile" }
         require(backfillId != null || backfillLimit == null && !args.containsOption("asset-backfill-include-inactive")) {
             "Backfill options require --asset-backfill"
         }
@@ -95,15 +106,34 @@ class AssetSyncConfiguration {
         require(!dryRun || carNumber != null || listingId != null || backfillId != null) {
             "--asset-dry-run requires a vehicle selector or backfill ID"
         }
+        require(!reports || carNumber != null || listingId != null || incremental || backfillId != null) {
+            "--asset-inspection-report requires a vehicle selector, --asset-backfill, or --asset-incremental"
+        }
+        require(!reports || (!includeInactive && (backfillLimit ?: 10) <= 10)) {
+            "Inspection report backfills process at most 10 active vehicles per page"
+        }
         require(settings.images.size <= 100) { "Asset sync accepts at most 100 approved images" }
 
         return object : AutomationJob<JobResult> {
             override val name = "asset-sync"
 
             override suspend fun execute(): JobResult = DynamoDbCarRepository.defaultClient().use { dynamo ->
-                val requestGate = if (production) DynamoDbAssetRequestGate(dynamo, settings.referenceTable) else null
+                val requestGate = if (production) DynamoDbAssetRequestGate(dynamo, settings.referenceTable, kind = kind) else null
                 when {
                     probe -> runProbe(settings, dynamo)
+                    reports -> collectInspectionReports(
+                        settings,
+                        dynamo,
+                        dynamoDbProperties.carsTable,
+                        carNumber,
+                        listingId,
+                        incremental,
+                        dryRun,
+                        requestGate,
+                        backfillId,
+                        backfillLimit ?: 10,
+                        shard,
+                    )
                     incremental -> collectQueuedPhotos(settings, dynamo, dynamoDbProperties.carsTable, checkNotNull(requestGate))
                     backfillId != null -> backfill(
                         settings,
@@ -139,7 +169,7 @@ class AssetSyncConfiguration {
     ): JobResult {
         val source = requireNotNull(settings.vehicleSource) { "Configure the approved bcar.asset.vehicle-source" }
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
-        val queue = DynamoDbAssetPhotoQueue(dynamo, settings.referenceTable)
+        val queue = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable)
         return r2Client(settings.r2).use { s3 ->
             val approved = mutableSetOf<AssetSource>()
             val fetcher = HttpAssetImageFetcher(
@@ -157,6 +187,148 @@ class AssetSyncConfiguration {
                 val collector = AssetBackfillJob(fetcher, archive, { requests }, references, Clock.fixed(observedAt, ZoneOffset.UTC))
                 collector.execute(AssetBackfillPage(listOf(AssetBackfillRow(vehicle.carNumber, vehicle)), hasMore = false)) { _, _ -> }
             }.execute(limit = 20)
+        }
+    }
+
+    private suspend fun collectInspectionReports(
+        settings: AssetSyncSettings,
+        dynamo: DynamoDbClient,
+        carsTable: String,
+        carNumber: String?,
+        listingId: String?,
+        incremental: Boolean,
+        dryRun: Boolean,
+        requestGate: DynamoDbAssetRequestGate?,
+        backfillId: String?,
+        limit: Int,
+        shard: Int?,
+    ): JobResult {
+        val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
+        val selected = if (incremental || backfillId != null) {
+            null
+        } else {
+            requireNotNull(
+                if (carNumber != null) reader.findActiveByCarNumber(carNumber) else reader.findByListingId(checkNotNull(listingId)),
+            ) { "No vehicle matched the inspection report selection" }
+        }
+        if (dryRun) {
+            if (backfillId != null) {
+                val page = reader.backfillPage(null, limit, includeInactive = false, shard = shard)
+                val eligible = page.rows.count { it.vehicle?.inspectionSource()?.let(InspectionReportArchive::accepts) == true }
+                return AssetLookupResult("inspection report backfill preview: ${page.rows.size} rows, $eligible supported links")
+            }
+            val eligible = selected?.inspectionSource()?.let(InspectionReportArchive::accepts) == true
+            return AssetLookupResult("selected one vehicle, supported inspection report link: $eligible (dry run)")
+        }
+
+        return r2Client(settings.r2).use { s3 ->
+            val collector = InspectionReportArchive(
+                ArchiveAsset(
+                    InspectionReportArchive::canRetain,
+                    R2AssetArchiveStorage(s3, settings.r2.bucket),
+                    DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable),
+                    keyPrefix = "inspection/sha256",
+                ),
+                requestGate,
+                requestDelay = if (requestGate == null) Duration.ofSeconds(1) else Duration.ZERO,
+            )
+            if (selected != null) {
+                return@use archiveReport(collector, selected, skipMissing = false)
+            }
+            if (backfillId != null) {
+                val scope = sha256Hex(
+                    listOf(
+                        carsTable,
+                        settings.r2.endpoint,
+                        settings.r2.bucket,
+                        shard?.let { "$it/${DynamoDbAssetVehicleReader.BACKFILL_SHARDS}" },
+                    ).filterNotNull()
+                        .joinToString("\n")
+                        .encodeToByteArray(),
+                )
+                val runId = shard?.let { "inspection:shard:$backfillId:$it" } ?: "inspection:$backfillId"
+                val checkpoint = DynamoDbAssetBackfillCheckpoint(
+                    dynamo,
+                    settings.referenceTable,
+                    runId,
+                    leaseDuration = Duration.ofMinutes(if (shard == null) 35 else 95),
+                )
+                return@use backfillReports(collector, reader, checkpoint, scope, limit, shard)
+            }
+            val kind = AssetCollectionKind.INSPECTION_REPORT
+            val queue = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable, kind)
+            AssetIncrementalJob(queue, reader::findActiveByCarNumber, kind = kind) { vehicle, _ ->
+                archiveReport(collector, vehicle, skipMissing = true)
+            }.execute(limit = 10)
+        }
+    }
+
+    private suspend fun backfillReports(
+        collector: InspectionReportArchive,
+        reader: DynamoDbAssetVehicleReader,
+        checkpoint: DynamoDbAssetBackfillCheckpoint,
+        scope: String,
+        limit: Int,
+        shard: Int?,
+    ): JobResult = checkpoint.use(scope) { after, complete, advance ->
+        if (complete) return@use AssetLookupResult("inspection report backfill was already complete")
+        var cursor = after
+        var scanned = 0
+        do {
+            val page = reader.backfillPage(cursor, limit, includeInactive = false, shard = shard)
+            check(!page.hasMore || page.rows.isNotEmpty()) { "Inspection report backfill could not advance" }
+            for (row in page.rows) {
+                val vehicle = row.vehicle
+                if (vehicle != null) {
+                    val result = archiveReport(collector, vehicle, skipMissing = true)
+                    logger.info("Listing {} inspection report collection. {}", vehicle.detailPageNum, result.message)
+                    if (!result.success) return@use result
+                }
+                advance(row.carNumber, false)
+                cursor = row.carNumber
+                scanned++
+            }
+            if (!page.hasMore) {
+                advance(null, true)
+                return@use AssetLookupResult("inspection report backfill: scanned $scanned rows, scan complete")
+            }
+        } while (shard != null)
+        AssetLookupResult("inspection report backfill: scanned $scanned rows, run again with the same ID to continue")
+    }
+
+    private suspend fun archiveReport(
+        collector: InspectionReportArchive,
+        vehicle: AssetVehicle,
+        skipMissing: Boolean,
+    ): AssetBackfillResult {
+        val source = vehicle.inspectionSource()?.takeIf(InspectionReportArchive::accepts)
+            ?: return AssetBackfillResult(skipMissing, "no supported inspection report link")
+        return try {
+            val report = withTimeout(90_000) { collector.collect(source) }
+            val original = report.original.asset
+            val snapshot = report.snapshot
+                ?.asset
+                ?.sizeBytes
+                ?.let { ", $it snapshot bytes" }
+                .orEmpty()
+            AssetBackfillResult(true, "archived inspection report (${original.sizeBytes} bytes, ${original.contentType}$snapshot)")
+        } catch (ex: InspectionSnapshotException) {
+            val status = (ex.cause as? AssetSourceHttpException)?.status
+            val permanent = status in setOf(404, 410) || ex.cause is IllegalArgumentException
+            val reason = status?.let { "source HTTP $it" } ?: ex.cause?.javaClass?.simpleName
+            AssetBackfillResult(
+                skipMissing && permanent,
+                "archived inspection report original (${ex.archivedOriginal.asset.sizeBytes} bytes), snapshot incomplete ($reason)",
+                status,
+            )
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: AssetSourceHttpException) {
+            AssetBackfillResult(skipMissing && ex.status in setOf(404, 410), "inspection source HTTP ${ex.status}", ex.status)
+        } catch (_: IllegalArgumentException) {
+            AssetBackfillResult(skipMissing, "inspection report failed source validation")
+        } catch (ex: Exception) {
+            AssetBackfillResult(false, "inspection collection failed (${ex.javaClass.simpleName})")
         }
     }
 
@@ -331,6 +503,10 @@ class AssetSyncConfiguration {
         return requireNotNull(values?.singleOrNull()?.trim()?.takeIf(String::isNotEmpty)) {
             "Specify one value for --$name"
         }
+    }
+
+    private companion object {
+        val logger = LoggerFactory.getLogger(AssetSyncConfiguration::class.java)
     }
 
     private class AssetLookupResult(

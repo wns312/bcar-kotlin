@@ -3,8 +3,10 @@ package jyk.bcar.repository
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import jyk.bcar.asset.AssetCollectionKind
 import jyk.bcar.asset.AssetVehicle
-import jyk.bcar.asset.DynamoDbAssetPhotoQueue
+import jyk.bcar.asset.DynamoDbAssetCollectionQueue
+import jyk.bcar.asset.InspectionReportArchive
 import jyk.bcar.configuration.DynamoDbProperties
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
@@ -107,22 +109,28 @@ class DynamoDbCarRepository(
 
     override suspend fun saveCollectedDetails(cars: List<Car>) {
         val queueTable = properties.assetPhotoQueueTable ?: return saveAll(cars)
-        val (withPhotos, other) = cars.partition { car ->
-            car.isActive &&
-                car.detailPageNum.isNotBlank() &&
-                car.detail
-                    ?.images
-                    .orEmpty()
-                    .any(String::isNotBlank)
+        val requests = cars.map { car ->
+            val detail = car.detail
+            val queued = if (car.isActive && car.detailPageNum.isNotBlank() && detail != null) {
+                val vehicle = AssetVehicle(car.carNumber, car.detailPageNum, detail.images, detail.carCheckSrc)
+                buildList {
+                    if (detail.images.any(String::isNotBlank)) {
+                        add(DynamoDbAssetCollectionQueue.enqueue(queueTable, vehicle, AssetCollectionKind.PHOTOS))
+                    }
+                    if (properties.assetReportQueueEnabled && vehicle.inspectionSource()?.let(InspectionReportArchive::accepts) == true) {
+                        add(DynamoDbAssetCollectionQueue.enqueue(queueTable, vehicle, AssetCollectionKind.INSPECTION_REPORT))
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            car to queued
         }
-        saveAll(other)
+        val (queued, other) = requests.partition { it.second.isNotEmpty() }
+        saveAll(other.map { it.first })
         withContext(Dispatchers.IO) {
-            for (car in withPhotos) {
+            for ((car, assetRequests) in queued) {
                 val detail = checkNotNull(car.detail)
-                val photoRequest = DynamoDbAssetPhotoQueue.enqueue(
-                    queueTable,
-                    AssetVehicle(car.carNumber, car.detailPageNum, detail.images),
-                )
                 val saveDetail = TransactWriteItem
                     .builder()
                     .update {
@@ -141,10 +149,10 @@ class DynamoDbCarRepository(
                             )
                     }.build()
                 try {
-                    client.transactWriteItems { it.transactItems(saveDetail, photoRequest) }
+                    client.transactWriteItems { it.transactItems(listOf(saveDetail) + assetRequests) }
                 } catch (ex: TransactionCanceledException) {
                     if (ex.cancellationReasons().firstOrNull()?.code() != "ConditionalCheckFailed") throw ex
-                    logger.info("Vehicle {} changed while collecting details. No photos queued for the old listing.", car.carNumber)
+                    logger.info("Vehicle {} changed while collecting details. No assets queued for the old listing.", car.carNumber)
                 }
             }
         }

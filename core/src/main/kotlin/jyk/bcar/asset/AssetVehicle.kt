@@ -7,6 +7,7 @@ data class AssetVehicle(
     val carNumber: String,
     val detailPageNum: String,
     val imageUrls: List<String>,
+    val inspectionReportUrl: String? = null,
 ) {
     val listingId: String get() = "thebestcar:$detailPageNum"
 
@@ -19,6 +20,11 @@ data class AssetVehicle(
     fun imageSource(order: Int): AssetSource? =
         imageUrls.getOrNull(order)?.takeIf(String::isNotBlank)?.let {
             AssetSource(listingId, it, AssetType.VEHICLE_IMAGE, order, carNumber)
+        }
+
+    fun inspectionSource(): AssetSource? =
+        inspectionReportUrl?.takeIf(String::isNotBlank)?.let {
+            AssetSource(listingId, it, AssetType.PERFORMANCE_REPORT, 0, carNumber)
         }
 
     fun imageRequests(baseUri: URI): List<AssetImageRequest> =

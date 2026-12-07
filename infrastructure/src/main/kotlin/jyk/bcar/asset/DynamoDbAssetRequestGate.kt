@@ -10,14 +10,20 @@ import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionChe
 import java.time.Clock
 import kotlin.random.Random
 
-/** One shared permit per second for the production image source. */
+/** One shared permit per second within an asset source. */
 class DynamoDbAssetRequestGate(
     private val client: DynamoDbClient,
     private val tableName: String,
     private val clock: Clock = Clock.systemUTC(),
+    kind: AssetCollectionKind = AssetCollectionKind.PHOTOS,
 ) {
     private val key = mapOf(
-        "listingId" to AttributeValue.fromS("asset-request-gate:thebestcar"),
+        "listingId" to AttributeValue.fromS(
+            when (kind) {
+                AssetCollectionKind.PHOTOS -> "asset-request-gate:thebestcar"
+                AssetCollectionKind.INSPECTION_REPORT -> "asset-request-gate:inspection:carmodoo"
+            },
+        ),
         "referenceId" to AttributeValue.fromS("source"),
     )
 

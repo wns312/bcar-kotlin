@@ -8,6 +8,7 @@ import java.util.HexFormat
 enum class AssetType {
     VEHICLE_IMAGE,
     PERFORMANCE_REPORT,
+    PERFORMANCE_REPORT_SNAPSHOT,
     REGISTRATION_DOCUMENT,
 }
 

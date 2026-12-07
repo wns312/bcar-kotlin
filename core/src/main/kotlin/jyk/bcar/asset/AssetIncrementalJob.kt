@@ -8,32 +8,51 @@ import org.slf4j.LoggerFactory
 import java.time.Clock
 import java.time.Instant
 
-data class AssetPhotoRequest(
+data class AssetCollectionRequest(
     val carNumber: String,
     val listingId: String,
-    val photoListHash: String,
+    val fingerprint: String,
     val generation: String,
 )
 
-data class AssetPhotoLease(
-    val request: AssetPhotoRequest,
+data class AssetCollectionLease(
+    val request: AssetCollectionRequest,
     val owner: String,
 )
 
-interface AssetPhotoQueue {
-    suspend fun ready(limit: Int): List<AssetPhotoRequest>
+interface AssetCollectionQueue {
+    suspend fun ready(limit: Int): List<AssetCollectionRequest>
 
-    suspend fun claim(request: AssetPhotoRequest): AssetPhotoLease?
+    suspend fun claim(request: AssetCollectionRequest): AssetCollectionLease?
 
-    suspend fun acknowledge(lease: AssetPhotoLease)
+    suspend fun acknowledge(lease: AssetCollectionLease)
 
-    suspend fun defer(lease: AssetPhotoLease)
+    suspend fun defer(lease: AssetCollectionLease)
+}
+
+enum class AssetCollectionKind(
+    val logName: String,
+) {
+    PHOTOS("photo"),
+    INSPECTION_REPORT("inspection report"),
+    ;
+
+    fun fingerprint(vehicle: AssetVehicle): String? = when (this) {
+        PHOTOS -> vehicle.photoListHash()
+        INSPECTION_REPORT ->
+            vehicle
+                .inspectionSource()
+                ?.sourceUrl
+                ?.encodeToByteArray()
+                ?.let(::sha256Hex)
+    }
 }
 
 class AssetIncrementalJob(
-    private val queue: AssetPhotoQueue,
+    private val queue: AssetCollectionQueue,
     private val readActiveVehicle: suspend (String) -> AssetVehicle?,
     private val clock: Clock = Clock.systemUTC(),
+    private val kind: AssetCollectionKind = AssetCollectionKind.PHOTOS,
     private val archiveVehicle: suspend (AssetVehicle, Instant) -> AssetBackfillResult,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
@@ -48,7 +67,7 @@ class AssetIncrementalJob(
             val lease = queue.claim(request) ?: continue
             val observedAt = clock.instant()
             val vehicle = readActiveVehicle(request.carNumber)
-            if (vehicle == null || vehicle.listingId != request.listingId || vehicle.photoListHash() != request.photoListHash) {
+            if (vehicle == null || vehicle.listingId != request.listingId || kind.fingerprint(vehicle) != request.fingerprint) {
                 queue.acknowledge(lease)
                 replaced++
                 continue
@@ -58,7 +77,7 @@ class AssetIncrementalJob(
                 archiveVehicle(vehicle, observedAt)
             } catch (_: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
-                AssetBackfillResult(false, "photo collection timed out")
+                AssetBackfillResult(false, "${kind.logName} collection timed out")
             }
             if (result.success) {
                 queue.acknowledge(lease)
@@ -67,7 +86,7 @@ class AssetIncrementalJob(
                 queue.defer(lease)
                 deferred++
             }
-            logger.info("Vehicle {} photo collection. {}", request.carNumber, result.message)
+            logger.info("Vehicle {} {} collection. {}", request.carNumber, kind.logName, result.message)
 
             if (result.sourceStatus == 403 || result.sourceStatus == 429) {
                 pausedStatus = result.sourceStatus
@@ -78,7 +97,8 @@ class AssetIncrementalJob(
         val paused = pausedStatus?.let { ", paused on source HTTP $it" }.orEmpty()
         return object : JobResult {
             override val success = deferred == 0
-            override val message = "incremental photo collection: $archived processed, $replaced superseded, $deferred deferred$paused"
+            override val message = "incremental ${kind.logName} collection: " +
+                "$archived processed, $replaced superseded, $deferred deferred$paused"
         }
     }
 }
