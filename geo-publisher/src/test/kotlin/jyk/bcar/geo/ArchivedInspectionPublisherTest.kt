@@ -1,0 +1,133 @@
+package jyk.bcar.geo
+
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.ByteArrayOutputStream
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.io.path.exists
+import kotlin.io.path.readText
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class ArchivedInspectionPublisherTest {
+    @TempDir
+    lateinit var directory: Path
+
+    private val sourceListingId = "thebestcar:123"
+    private val original =
+        """
+        <!doctype html><h1>중고자동차 성능·상태점검기록부</h1>
+        <table><tr><th>차량</th><td>테스트 문서</td></tr></table>
+        <img src="https://example.test/attachment" onload="external()">
+        <script src="https://example.test/script"></script>
+        """.trimIndent().encodeToByteArray()
+    private val originalReference = InspectionArchiveFile("inspection.html", hash(original), "text/html")
+
+    @Test
+    fun showsAnArchivedReportForItsListingWithoutABookkeepingApproval() {
+        val zip = snapshot(original)
+        val descriptor = InspectionArchiveInput(
+            sourceListingId,
+            originalReference,
+            InspectionArchiveFile("inspection.zip", hash(zip), "application/zip"),
+        )
+        val output = directory.resolve("site")
+        val catalog = CatalogProjector().project(
+            CatalogInput(
+                SiteInput("https://geo.example/"),
+                listOf(listing("car100", descriptor), listing("car200", descriptor, "thebestcar:300")),
+            ),
+        )
+        val files = mapOf("front.jpg" to byteArrayOf(1), "inspection.html" to original, "inspection.zip" to zip)
+        StaticPublisher(jacksonObjectMapper()) { files.getValue(it).inputStream() }.write(catalog, output)
+
+        val page = Jsoup.parse(output.resolve("cars/car100/index.html").readText())
+        assertEquals("../../reports/car100/index.html", page.selectFirst("iframe.inspection-viewer")?.attr("src"))
+        assertTrue(page.selectFirst("[data-inspection-available]") != null)
+        val viewed = Jsoup.parse(output.resolve("reports/car100/index.html").readText())
+        val frame = checkNotNull(viewed.selectFirst("iframe"))
+        assertEquals("allow-scripts", frame.attr("sandbox"))
+        assertContains(frame.attr("srcdoc"), "보관된 점검 결과")
+        assertContains(frame.attr("srcdoc"), "Content-Security-Policy")
+        assertFalse(output.resolve("reports/car100/inspection.zip").exists())
+        assertFalse(output.resolve("reports/car100/inspection.html").exists())
+        assertFalse(output.resolve("reports/car200/index.html").exists())
+    }
+
+    @Test
+    fun rendersOriginalTextWhenOnlyTheOriginalWasCaptured() {
+        val output = directory.resolve("original/index.html")
+        val publisher = ArchivedInspectionPublisher { original.inputStream() }
+        publisher.write(InspectionArchiveInput(sourceListingId, originalReference), output)
+        val page = output.readText()
+        assertContains(page, "테스트 문서")
+        assertContains(page, "일부 사진과 점검 표시는")
+        assertFalse("https://example.test" in page)
+        assertFalse("<script" in page)
+        assertFalse("onload" in page)
+    }
+
+    @Test
+    fun rejectsACorruptOriginalOrASnapshotForAnotherOriginal() {
+        val zip = snapshot(byteArrayOf(1))
+        val descriptor = InspectionArchiveInput(
+            sourceListingId,
+            originalReference,
+            InspectionArchiveFile("inspection.zip", hash(zip), "application/zip"),
+        )
+        val publisher = ArchivedInspectionPublisher { if (it.endsWith(".zip")) zip.inputStream() else original.inputStream() }
+        assertFailsWith<IllegalArgumentException> { publisher.write(descriptor, directory.resolve("mismatch.html")) }
+        val corrupt = ArchivedInspectionPublisher { byteArrayOf(2).inputStream() }
+        assertFailsWith<IllegalArgumentException> {
+            corrupt.write(descriptor.copy(snapshot = null), directory.resolve("corrupt.html"))
+        }
+    }
+
+    private fun listing(id: String, report: InspectionArchiveInput, sourceId: String = sourceListingId) =
+        ListingInput(
+            publicId = id,
+            active = true,
+            approvedForPublicDisplay = true,
+            manufacturer = "현대",
+            model = "아반떼",
+            fuel = "가솔린",
+            body = "세단",
+            priceManwon = 1000,
+            mileageKm = 20000,
+            firstRegistration = "2021-01",
+            verifiedAt = "2026-12-07T01:00:00Z",
+            photos = listOf(PhotoInput("front.jpg", "앞 사진", approvedForPublicDisplay = true)),
+            sourceListingId = sourceId,
+            inspectionArchive = report,
+        )
+
+    private fun snapshot(source: ByteArray): ByteArray {
+        val view = Document.createShell("")
+        view
+            .body()
+            .appendElement("iframe")
+            .attr("sandbox", "allow-scripts")
+            .attr("srcdoc", "<h1>보관된 점검 결과</h1>")
+        val buffer = ByteArrayOutputStream()
+        ZipOutputStream(buffer).use { zip ->
+            for ((name, data) in listOf("original.html" to source, "view.html" to view.outerHtml().encodeToByteArray())) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(data)
+                zip.closeEntry()
+            }
+        }
+        return buffer.toByteArray()
+    }
+
+    private fun hash(bytes: ByteArray) = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+}

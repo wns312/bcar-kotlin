@@ -12,6 +12,8 @@ internal data class CatalogInput(
 internal data class SiteInput(
     val baseUrl: String,
     val consultationUrl: String? = null,
+    val consultationInbox: Boolean = false,
+    val analyticsEnabled: Boolean = false,
 )
 
 internal data class ListingInput(
@@ -33,13 +35,34 @@ internal data class ListingInput(
     val engine: String = "",
     val photos: List<PhotoInput> = emptyList(),
     val inspectionReport: InspectionReportInput? = null,
+    val inspectionArchive: InspectionArchiveInput? = null,
     val hasAccident: String? = null,
     val options: List<String> = emptyList(),
+    val sourceListingId: String? = null,
 )
 
 internal data class InspectionReportInput(
     val pages: List<String> = emptyList(),
-    val approvedForPublicDisplay: Boolean = false,
+    val pageSha256: List<String> = emptyList(),
+    val provenance: InspectionReportProvenance? = null,
+)
+
+internal data class InspectionReportProvenance(
+    val form: String = "",
+    val sourceListingId: String = "",
+    val originalSha256: String = "",
+)
+
+internal data class InspectionArchiveInput(
+    val sourceListingId: String,
+    val original: InspectionArchiveFile,
+    val snapshot: InspectionArchiveFile? = null,
+)
+
+internal data class InspectionArchiveFile(
+    val file: String,
+    val sha256: String,
+    val contentType: String,
 )
 
 internal data class PhotoInput(
@@ -63,6 +86,8 @@ internal data class PublicCatalog(
     val listings: List<PublicListing>,
     val sample: Boolean,
     val consultationUrl: URI?,
+    val consultationInbox: Boolean,
+    val analyticsEnabled: Boolean,
 )
 
 internal data class PublicListing(
@@ -81,7 +106,8 @@ internal data class PublicListing(
     val seats: Int?,
     val engine: String,
     val photos: List<PublicPhoto>,
-    val inspectionReportPages: List<String>,
+    val inspectionReportPages: List<PublicInspectionPage>,
+    val inspectionArchive: InspectionArchiveInput?,
     val accidentStatus: AccidentStatus,
     val options: List<String>,
 ) {
@@ -90,7 +116,14 @@ internal data class PublicListing(
     val path: String get() = "cars/$id/"
 
     fun inspectionPagePath(file: String): String = "reports/$id/$file"
+
+    val inspectionViewerPath get() = inspectionPagePath("index.html")
 }
+
+internal data class PublicInspectionPage(
+    val file: String,
+    val sha256: String,
+)
 
 internal data class PublicPhoto(
     val file: String,
@@ -125,7 +158,11 @@ internal class CatalogProjector(
         val listings = input.listings.mapNotNull(::projectListing).sortedByDescending(PublicListing::verifiedAt)
         require(listings.distinctBy(PublicListing::id).size == listings.size) { "Duplicate public listing ID" }
         val consultationUrl = if (sample) null else site.consultationUrl.nonBlank()?.let(::parseConsultationUrl)
-        return PublicCatalog(url, listings, sample, consultationUrl)
+        val consultationInbox = !sample && site.consultationInbox
+        val analyticsEnabled = !sample && site.analyticsEnabled
+        require(!consultationInbox || consultationUrl == null) { "Use one consultation destination" }
+        require(!(consultationInbox || analyticsEnabled) || url.rawPath == "/") { "Pages Functions require a root site URL" }
+        return PublicCatalog(url, listings, sample, consultationUrl, consultationInbox, analyticsEnabled)
     }
 
     private fun parseConsultationUrl(value: String): URI {
@@ -166,7 +203,8 @@ internal class CatalogProjector(
             input.seats?.takeIf { it > 0 },
             input.engine.trim(),
             photos,
-            projectInspectionReport(input.inspectionReport),
+            projectInspectionReport(input.inspectionReport, input.sourceListingId),
+            projectInspectionArchive(input.inspectionArchive, input.sourceListingId),
             when (input.hasAccident.nonBlank()) {
                 "유사고" -> AccidentStatus.ACCIDENT
                 "무사고" -> AccidentStatus.NO_ACCIDENT
@@ -176,12 +214,39 @@ internal class CatalogProjector(
         )
     }
 
-    private fun projectInspectionReport(input: InspectionReportInput?): List<String> {
-        if (input?.approvedForPublicDisplay != true) return emptyList()
+    private fun projectInspectionReport(input: InspectionReportInput?, sourceListingId: String?): List<PublicInspectionPage> {
+        if (sample || input == null) return emptyList()
+        val source = input.provenance ?: return emptyList()
+        if (source.form != "KR_MOLIT_FORM_82" ||
+            sourceListingId.isNullOrBlank() ||
+            source.sourceListingId != sourceListingId ||
+            !sha256Pattern.matches(source.originalSha256)
+        ) {
+            return emptyList()
+        }
         val pages = input.pages
-        if (pages.any { !filePattern.matches(it) } || pages.distinct().size != pages.size) return emptyList()
-        return pages
+        if (pages.any { !filePattern.matches(it) } ||
+            pages.distinct().size != pages.size ||
+            input.pageSha256.size != pages.size ||
+            input.pageSha256.any { !sha256Pattern.matches(it) }
+        ) {
+            return emptyList()
+        }
+        return pages.zip(input.pageSha256, ::PublicInspectionPage)
     }
+
+    private fun projectInspectionArchive(input: InspectionArchiveInput?, sourceListingId: String?): InspectionArchiveInput? {
+        if (sample || input == null || sourceListingId.isNullOrBlank() || input.sourceListingId != sourceListingId) return null
+        val extension = reportExtensions[input.original.contentType] ?: return null
+        if (!input.original.isValid(extension)) return null
+        val snapshot = input.snapshot?.takeIf {
+            extension == "html" && it.contentType == "application/zip" && it.isValid("zip")
+        }
+        return input.copy(snapshot = snapshot)
+    }
+
+    private fun InspectionArchiveFile.isValid(extension: String): Boolean =
+        reportFilePattern.matches(file) && file.substringAfterLast('.') == extension && sha256Pattern.matches(sha256)
 
     private fun projectPhoto(input: PhotoInput): PublicPhoto? {
         if (!input.approvedForPublicDisplay) return null
@@ -195,5 +260,14 @@ internal class CatalogProjector(
     private companion object {
         val publicIdPattern = Regex("[a-z][a-z0-9]{5,23}")
         val filePattern = Regex("[a-z0-9][a-z0-9_-]{0,79}\\.(?:webp|png|jpe?g)")
+        val sha256Pattern = Regex("[0-9a-f]{64}")
+        val reportFilePattern = Regex("[a-z0-9][a-z0-9_-]{0,79}\\.(?:html|pdf|jpg|png|zip)")
+        val reportExtensions = mapOf(
+            "text/html" to "html",
+            "application/xhtml+xml" to "html",
+            "application/pdf" to "pdf",
+            "image/jpeg" to "jpg",
+            "image/png" to "png",
+        )
     }
 }

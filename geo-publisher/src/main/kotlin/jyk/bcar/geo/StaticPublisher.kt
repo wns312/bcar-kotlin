@@ -5,7 +5,10 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.Comparator
+import java.util.HexFormat
 
 internal class StaticPublisher(
     private val json: ObjectMapper,
@@ -19,6 +22,7 @@ internal class StaticPublisher(
 
         try {
             val renderer = SiteRenderer(catalog, json)
+            val inspectionWriter = ArchivedInspectionPublisher(openAsset)
             for (asset in staticAssets) {
                 copy(stage, asset, resource("static/$asset"))
             }
@@ -30,10 +34,22 @@ internal class StaticPublisher(
             writeText(stage, "index.html", renderer.home())
             writeText(stage, "cars/index.html", renderer.inventory("../"))
             for (listing in catalog.listings) {
-                for (file in listing.inspectionReportPages) {
-                    copy(stage, listing.inspectionPagePath(file), openAsset(file))
+                listing.inspectionArchive?.let { inspectionWriter.write(it, stage.resolve(listing.inspectionViewerPath)) }
+                val inspectionPages = if (listing.inspectionArchive == null) listing.inspectionReportPages else emptyList()
+                for (page in inspectionPages) {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    copy(stage, listing.inspectionPagePath(page.file), DigestInputStream(openAsset(page.file), digest))
+                    require(HexFormat.of().formatHex(digest.digest()) == page.sha256) { "Inspection page integrity check failed" }
                 }
                 writeText(stage, "${listing.path}index.html", renderer.detail(listing))
+            }
+            if (catalog.consultationInbox || catalog.analyticsEnabled) {
+                for (file in pagesAssets) {
+                    copy(stage, file, resource("static/$file"))
+                }
+            }
+            if (catalog.consultationInbox) {
+                writeText(stage, "_geo-listings.json", json.writeValueAsString(catalog.listings.map(PublicListing::id)))
             }
             writeText(stage, "sitemap.xml", renderer.sitemap())
             Files.move(stage, destination)
@@ -60,6 +76,7 @@ internal class StaticPublisher(
 
     private companion object {
         val staticAssets = listOf("styles.css", "app.js", "assets/pretendard.woff2", "assets/pretendard-license.txt")
+        val pagesAssets = listOf("_routes.json", "admin/index.html", "admin.js", "admin.css")
     }
 }
 

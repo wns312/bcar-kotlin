@@ -148,16 +148,27 @@ internal class SiteRenderer(
                 detail == null -> "catalog"
                 else -> "detail-page"
             },
-            "bodyAttributes" to (detail?.let { "data-vehicle=\"${it.id}\"" } ?: ""),
+            "bodyAttributes" to buildString {
+                detail?.let { append("data-vehicle=\"${it.id}\" ") }
+                if (catalog.analyticsEnabled) append("data-geo-events")
+            }.trim(),
             "homeCurrent" to if (path.isEmpty()) " aria-current=\"page\"" else "",
             "consultOptions" to consultOptions(detail),
             "consultDisabled" to consultDisabled,
             "consultFormAttributes" to (
-                catalog.consultationUrl?.let { "method=\"post\" action=\"${escape(it.toASCIIString())}\"" }
-                    ?: "method=\"dialog\""
+                when {
+                    catalog.consultationInbox -> "method=\"dialog\" data-inbox=\"/api/consultations\""
+                    catalog.consultationUrl != null -> "method=\"post\" action=\"${escape(catalog.consultationUrl.toASCIIString())}\""
+                    else -> "method=\"dialog\""
+                }
             ),
-            "consultHint" to if (catalog.consultationUrl == null) "<p class=\"dialog-note\">입력한 내용은 이 화면에서 미리 볼 수 있습니다.</p>" else "",
-            "consultSubmit" to if (catalog.consultationUrl == null) "상담 내용 미리보기" else "문의 남기기",
+            "consultContact" to if (catalog.consultationInbox) consultContact else "",
+            "consultHint" to if (!catalog.consultationInbox && catalog.consultationUrl == null) {
+                "<p class=\"dialog-note\">입력한 내용은 이 화면에서 미리 볼 수 있습니다.</p>"
+            } else {
+                ""
+            },
+            "consultSubmit" to if (catalog.consultationInbox || catalog.consultationUrl != null) "문의 남기기" else "상담 내용 미리보기",
             "footerNotice" to if (catalog.sample) "디자인 시안 · 차량 사진과 가격은 예시입니다." else "공개 검토본",
             "contents" to contents,
         ),
@@ -248,12 +259,41 @@ internal class SiteRenderer(
     }
 
     private fun inspectionReport(listing: PublicListing, base: String): String {
-        if (listing.inspectionReportPages.isEmpty()) return ""
+        if (listing.inspectionArchive != null) {
+            val path = base + listing.inspectionViewerPath
+            val openPath = if (listing.inspectionArchive.original.contentType == "application/pdf") {
+                base + listing.inspectionPagePath("original.pdf")
+            } else {
+                path
+            }
+            return render(
+                "inspection-report",
+                base,
+                mapOf(
+                    "inspectionAvailable" to " data-inspection-available",
+                    "inspectionPages" to
+                        """
+                        <iframe class="inspection-viewer" src="$path" title="성능·상태점검기록부" loading="lazy" sandbox="allow-scripts"></iframe>
+                        <p><a href="$openPath" target="_blank" rel="noopener">기록부 크게 보기<span class="sr-only"> (새 탭)</span></a></p>
+                        """.trimIndent(),
+                ),
+            )
+        }
+        if (listing.inspectionReportPages.isEmpty()) {
+            return render(
+                "inspection-report",
+                base,
+                mapOf(
+                    "inspectionAvailable" to "",
+                    "inspectionPages" to "<p class=\"inspection-unavailable\">이 차량의 공식 성능·상태점검기록부가 아직 연결되지 않았습니다.</p>",
+                ),
+            )
+        }
 
         val pages = listing.inspectionReportPages
-            .mapIndexed { index, file ->
+            .mapIndexed { index, page ->
                 val number = index + 1
-                val path = "$base${listing.inspectionPagePath(file)}"
+                val path = "$base${listing.inspectionPagePath(page.file)}"
                 """
                 <figure>
                   <img src="$path" alt="성능·상태점검기록부 ${number}쪽" loading="lazy" decoding="async">
@@ -261,7 +301,7 @@ internal class SiteRenderer(
                 </figure>
                 """.trimIndent()
             }.joinToString("\n")
-        return render("inspection-report", base, mapOf("inspectionPages" to pages))
+        return render("inspection-report", base, mapOf("inspectionAvailable" to " data-inspection-available", "inspectionPages" to pages))
     }
 
     private fun specs(listing: PublicListing): String {
@@ -298,6 +338,12 @@ internal class SiteRenderer(
 
     private companion object {
         const val SITE_LOCALITY = "수원"
+        val consultContact =
+            """
+            <label for="consult-contact">연락처</label>
+            <input id="consult-contact" name="contact" type="text" maxlength="180" required placeholder="전화번호 또는 이메일">
+            <p class="dialog-note">BCAR는 입력한 연락처로 구매 상담에 답변드립니다.</p>
+            """.trimIndent()
         val placeholder = Regex("\\{\\{([a-zA-Z]+)}}")
 
         fun escape(value: String): String = buildString(value.length) {

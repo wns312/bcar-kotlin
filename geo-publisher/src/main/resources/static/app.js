@@ -7,6 +7,28 @@
   const resultsStatus = select('#results-status');
   const notice = select('.toast');
   let saved = new Set();
+  const currentListing = document.body.dataset.vehicle;
+  const pageType = currentListing ? 'detail' : searchForm ? 'inventory' : 'home';
+
+  function recordEvent(name, listingId = currentListing) {
+    if (!document.body.hasAttribute('data-geo-events') || !globalThis.crypto?.randomUUID) return;
+    const body = JSON.stringify({id: crypto.randomUUID(), version: 1, name, page: pageType, listingId});
+    fetch('/api/events', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body, keepalive: true
+    }).catch(() => {});
+  }
+
+  recordEvent(currentListing ? 'listing_view' : 'page_view');
+  const inspection = select('[data-inspection-available]');
+  if (inspection && 'IntersectionObserver' in window) {
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        recordEvent('inspection_view');
+        observer.disconnect();
+      }
+    });
+    observer.observe(inspection);
+  }
 
   function readSaved() {
     try {
@@ -149,6 +171,7 @@
         budget: select('#budget').value,
         km: select('#distance').value
       }, true);
+      recordEvent('search_submit');
     });
     for (const chip of selectAll('[data-kind]')) {
       chip.addEventListener('click', () => updateQuery({kind: chip.dataset.kind}));
@@ -173,21 +196,36 @@
   const consultForm = select('#consult-form');
   const consultResult = select('#consult-result');
   const consultMessage = select('#consult-message');
+  const consultVehicle = select('#consult-vehicle');
+  const consultContact = select('#consult-contact');
+  const consultFeedback = select('#consult-feedback');
+  const consultSubmit = consultForm.querySelector('button[type="submit"]');
+  const inbox = consultForm.dataset.inbox;
+  let lastAttempt;
+  let submitting = false;
+
+  if (inbox) consultMessage.maxLength = 1500;
+  consultContact?.addEventListener('input', () => consultContact.setCustomValidity(''));
   consultMessage.addEventListener('input', () => consultMessage.setCustomValidity(''));
   selectAll('[data-consult]').forEach((button) => {
     button.addEventListener('click', () => {
-      consultForm.reset();
-      consultMessage.setCustomValidity('');
-      if (document.body.dataset.vehicle) select('#consult-vehicle').value = document.body.dataset.vehicle;
-      select('#consult-heading').textContent = '구매 상담';
-      select('.dialog-description').textContent = '상담할 매물을 고르고 궁금한 점을 적어 주세요.';
-      consultForm.hidden = false;
-      consultResult.hidden = true;
+      if (!lastAttempt && !submitting) {
+        consultForm.reset();
+        consultMessage.setCustomValidity('');
+        consultContact?.setCustomValidity('');
+        setConsultFeedback('');
+        if (currentListing) consultVehicle.value = currentListing;
+        select('#consult-heading').textContent = '구매 상담';
+        select('.dialog-description').textContent = '상담할 매물을 고르고 궁금한 점을 적어 주세요.';
+        consultForm.hidden = false;
+        consultResult.hidden = true;
+      }
       consult.showModal();
+      recordEvent('consultation_open');
     });
   });
 
-  consultForm.addEventListener('submit', (event) => {
+  consultForm.addEventListener('submit', async (event) => {
     const message = consultMessage.value.trim();
     if (!message) {
       event.preventDefault();
@@ -196,13 +234,40 @@
       return;
     }
     consultMessage.value = message;
-    if (consultForm.method === 'post') return;
+    if (consultForm.method === 'post') {
+      recordEvent('consultation_submit', consultVehicle.value);
+      return;
+    }
 
     event.preventDefault();
-    const listing = select('#consult-vehicle').selectedOptions[0];
+    const listing = consultVehicle.selectedOptions[0];
+    if (inbox) {
+      const contact = consultContact.value.trim();
+      const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(contact);
+      const phone = /^[0-9+(). -]{7,40}$/u.test(contact) && contact.replace(/\D/g, '').length >= 7;
+      if (!email && !phone) {
+        consultContact.setCustomValidity('답변받을 수 있는 전화번호 또는 이메일을 입력해 주세요.');
+        consultContact.reportValidity();
+        return;
+      }
+      await receiveConsultation(listing.value, contact, message);
+      return;
+    }
+    recordEvent('consultation_submit', listing.value);
+    showConsultResult('상담 내용 미리보기', '검토용 상담 내용입니다.', [
+      ['상담 차량', listing.dataset.name], ['매물번호', listing.value], ['문의 내용', message]
+    ]);
+  });
+
+  function setConsultFeedback(message) {
+    consultFeedback.textContent = message;
+    consultFeedback.hidden = !message;
+  }
+
+  function showConsultResult(title, description, rows) {
     const summary = select('.consult-summary');
     summary.replaceChildren();
-    for (const [key, value] of [['상담 차량', listing.dataset.name], ['매물번호', listing.value], ['문의 내용', message]]) {
+    for (const [key, value] of rows) {
       const row = document.createElement('p');
       const label = document.createElement('span');
       const result = document.createElement('strong');
@@ -211,12 +276,49 @@
       row.append(label, result);
       summary.append(row);
     }
-    select('#consult-heading').textContent = '상담 내용 미리보기';
-    select('.dialog-description').textContent = '검토용 상담 내용입니다.';
+    select('#consult-heading').textContent = title;
+    select('.dialog-description').textContent = description;
     consultForm.hidden = true;
     consultResult.hidden = false;
-    consultResult.querySelector('button').focus();
-  });
+    if (consult.open) consultResult.querySelector('button').focus();
+  }
+
+  async function receiveConsultation(listingId, contact, message) {
+    if (submitting) return;
+    if (!globalThis.crypto?.randomUUID) {
+      setConsultFeedback('이 주소에서는 상담을 접수할 수 없습니다.');
+      return;
+    }
+    const body = JSON.stringify({listingId, contact, message});
+    if (lastAttempt?.body !== body) lastAttempt = {body, id: crypto.randomUUID()};
+    setConsultFeedback('상담을 접수하고 있습니다.');
+    submitting = consultSubmit.disabled = consultVehicle.disabled = consultMessage.readOnly = consultContact.readOnly = true;
+    recordEvent('consultation_submit', listingId);
+    try {
+      const response = await fetch(inbox, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'Idempotency-Key': lastAttempt.id},
+        body,
+        redirect: 'error',
+        signal: AbortSignal.timeout(12000)
+      });
+      const result = await response.json();
+      if (!response.ok || !/^BCAR-[0-9A-F]{16}$/.test(result.receipt)) {
+        if (result.error === 'unknown_listing') {
+          setConsultFeedback('현재 매물에 문의할 수 없습니다. 매물 목록에서 다시 선택해 주세요.');
+          return;
+        }
+        throw new Error('Consultation receipt unavailable');
+      }
+      lastAttempt = undefined;
+      consultForm.reset();
+      showConsultResult('상담이 접수되었습니다', 'BCAR가 남겨주신 연락처로 답변드립니다.', [['접수번호', result.receipt]]);
+    } catch {
+      setConsultFeedback('접수 결과를 확인하지 못했습니다. 같은 내용으로 다시 눌러 확인해 주세요.');
+    } finally {
+      submitting = consultSubmit.disabled = consultVehicle.disabled = consultMessage.readOnly = consultContact.readOnly = false;
+    }
+  }
 
   const thumbnails = selectAll('[data-photo-index]');
   if (thumbnails.length > 1) {
@@ -260,7 +362,10 @@
     }
   }
 
-  select('#zoom')?.addEventListener('click', () => select('#photo-dialog').showModal());
+  select('#zoom')?.addEventListener('click', () => {
+    select('#photo-dialog').showModal();
+    recordEvent('gallery_open');
+  });
   selectAll('[data-close]').forEach((button) => {
     button.addEventListener('click', () => button.closest('dialog').close());
   });

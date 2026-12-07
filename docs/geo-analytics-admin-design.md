@@ -2,6 +2,8 @@
 
 BCAR는 상담 접수를 늘리기 위해 방문자가 어떤 매물을 보고 어디에서 문의를 시작하는지 측정한다. Cloudflare Pages가 공개 HTML과 사진을 제공하고, 이벤트 수집과 관리자 데이터 조회는 필요한 경로에서만 서버 기능을 사용한다. 이 문서는 구현 전 설계안이다. [Cloudflare Pages Functions 바인딩](https://developers.cloudflare.com/pages/functions/bindings/)
 
+초기 구현의 수집 항목과 운영 연결 절차는 [GEO 구매 상담 접수와 관리자 문의함](geo-consultation-inbox.md)에 정리했다.
+
 ```mermaid
 flowchart LR
     A["공개 정적 페이지의 JS"] --> B["같은 도메인의 이벤트 수집 API"]

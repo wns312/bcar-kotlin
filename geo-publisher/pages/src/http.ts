@@ -1,0 +1,84 @@
+export interface Env {
+  ASSETS?: Fetcher;
+  GEO_DB?: D1Database;
+  GEO_INBOX_ENABLED?: string;
+  GEO_EVENTS_ENABLED?: string;
+  GEO_PUBLIC_ORIGIN?: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
+  ACCESS_ADMIN_EMAILS?: string;
+}
+
+export const listingIdPattern = /^[a-z][a-z0-9]{5,23}$/;
+export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const receiptPattern = /^BCAR-[0-9A-F]{16}$/;
+
+export function json(value: unknown, status = 200): Response {
+  return Response.json(value, {
+    status,
+    headers: {
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex, nofollow",
+    },
+  });
+}
+
+export function error(status: number, code: string): Response {
+  return json({ error: code }, status);
+}
+
+export function isSiteOrigin(request: Request, env: Env): boolean {
+  return env.GEO_PUBLIC_ORIGIN === new URL(request.url).origin;
+}
+
+export class RequestError extends Error {
+  constructor(readonly status: number, readonly code: string) {
+    super(code);
+  }
+}
+
+export async function readJson(request: Request, maxBytes: number): Promise<Record<string, unknown>> {
+  if (request.headers.get("Origin") !== new URL(request.url).origin) {
+    throw new RequestError(403, "invalid_origin");
+  }
+  if (request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
+    throw new RequestError(415, "invalid_content_type");
+  }
+  if (Number(request.headers.get("Content-Length")) > maxBytes) {
+    throw new RequestError(413, "body_too_large");
+  }
+  const reader = request.body?.getReader();
+  if (!reader) throw new RequestError(400, "invalid_json");
+  const bytes = new Uint8Array(maxBytes);
+  let length = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if (length + chunk.value.byteLength > maxBytes) {
+        await reader.cancel();
+        throw new RequestError(413, "body_too_large");
+      }
+      bytes.set(chunk.value, length);
+      length += chunk.value.byteLength;
+    }
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length)));
+    if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch (caught) {
+    if (caught instanceof RequestError) throw caught;
+  } finally {
+    reader.releaseLock();
+  }
+  throw new RequestError(400, "invalid_json");
+}
+
+export async function serve(operation: () => Response | Promise<Response>): Promise<Response> {
+  try {
+    return await operation();
+  } catch (caught) {
+    if (caught instanceof RequestError) return error(caught.status, caught.code);
+    console.error("GEO request failed");
+    return error(503, "temporarily_unavailable");
+  }
+}

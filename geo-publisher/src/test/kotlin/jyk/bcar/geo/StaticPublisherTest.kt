@@ -147,15 +147,24 @@ class StaticPublisherTest {
     }
 
     @Test
-    fun `only publishes complete approved inspection reports in their recorded order`() {
+    fun `publishes verified inspection pages in their recorded order without an approval flag`() {
         val pages = listOf("report-b.webp", "report-a.png")
-        val report = InspectionReportInput(pages, approvedForPublicDisplay = true)
+        val hash = "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+        val origin = InspectionReportProvenance(
+            form = "KR_MOLIT_FORM_82",
+            sourceListingId = "supplier:test",
+            originalSha256 = "a".repeat(64),
+        )
+        val report = InspectionReportInput(pages, listOf(hash, hash), origin)
+        val withReport = approved.copy(sourceListingId = origin.sourceListingId, inspectionReport = report)
         val candidates = listOf(
-            approved.copy(inspectionReport = report),
+            withReport,
             approved.copy(publicId = "car43x", inspectionReport = InspectionReportInput(listOf("private.webp"))),
-            approved.copy(publicId = "car44x", inspectionReport = report.copy(pages = pages + "../original.webp")),
-            approved.copy(publicId = "car45x", inspectionReport = report.copy(pages = pages + pages.first())),
-            approved.copy(publicId = "car46x", active = false, inspectionReport = report.copy(pages = listOf("inactive.webp"))),
+            withReport.copy(publicId = "car44x", inspectionReport = report.copy(pages = pages + "../original.webp")),
+            withReport.copy(publicId = "car45x", inspectionReport = report.copy(pages = pages + pages.first())),
+            withReport.copy(publicId = "car46x", active = false),
+            withReport.copy(publicId = "car47x", sourceListingId = "supplier:another"),
+            withReport.copy(publicId = "car48x", inspectionReport = report.copy(provenance = null)),
         )
         val catalog = CatalogProjector().project(CatalogInput(site, candidates))
         val output = directory.resolve("inspection")
@@ -175,10 +184,18 @@ class StaticPublisherTest {
         for (page in pages) {
             assertTrue(output.resolve("reports/car42x/$page").exists())
         }
-        for (id in listOf("car43x", "car44x", "car45x")) {
-            assertFalse("inspection-report" in output.resolve("cars/$id/index.html").readText())
+        assertFalse(origin.originalSha256 in html || origin.sourceListingId in html)
+        for (id in listOf("car43x", "car44x", "car45x", "car47x", "car48x")) {
+            val incomplete = output.resolve("cars/$id/index.html").readText()
+            assertTrue("공식 성능·상태점검기록부가 아직 연결되지 않았습니다." in incomplete)
+            assertFalse("data-inspection-available" in incomplete)
             assertFalse(output.resolve("reports/$id").exists())
         }
+        val corrupt = directory.resolve("corrupt")
+        assertFailsWith<IllegalArgumentException> {
+            StaticPublisher(jacksonObjectMapper()) { byteArrayOf(0).inputStream() }.write(catalog, corrupt)
+        }
+        assertFalse(corrupt.exists())
     }
 
     @Test
@@ -275,6 +292,23 @@ class StaticPublisherTest {
             val input = CatalogInput(site.copy(consultationUrl = url), listOf(approved))
             assertFailsWith<IllegalArgumentException> { CatalogProjector().project(input) }
         }
+    }
+
+    @Test
+    fun `same-origin inbox adds contact and only active public listing identifiers`() {
+        val live = SiteInput("https://example.test/", consultationInbox = true, analyticsEnabled = true)
+        val listings = listOf(approved, approved.copy(publicId = "hidden1", active = false))
+        val output = directory.resolve("inbox")
+        val catalog = CatalogProjector().project(CatalogInput(live, listings))
+        StaticPublisher(jacksonObjectMapper()) { byteArrayOf(1).inputStream() }.write(catalog, output)
+
+        val detail = output.resolve("cars/car42x/index.html").readText()
+        assertTrue("data-inbox=\"/api/consultations\"" in detail && "name=\"contact\"" in detail)
+        assertTrue("data-geo-events" in detail && output.resolve("admin/index.html").exists())
+        assertEquals("[\"car42x\"]", output.resolve("_geo-listings.json").readText())
+        val sample = CatalogProjector(sample = true).project(CatalogInput(live, listings))
+        val home = SiteRenderer(sample, jacksonObjectMapper()).home()
+        assertFalse("data-inbox" in home || "data-geo-events" in home)
     }
 
     @Test

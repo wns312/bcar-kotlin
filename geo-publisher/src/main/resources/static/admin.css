@@ -1,0 +1,38 @@
+@font-face {
+  font-family: Pretendard;
+  src: url("/assets/pretendard.woff2") format("woff2");
+  font-display: swap;
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: #152638; background: #f5f7fa; font: 16px/1.5 Pretendard, system-ui, sans-serif; }
+main { width: min(100% - 32px, 950px); margin: 48px auto; }
+h1 { font-size: 2rem; }
+h2 { margin: 0 0 1rem; }
+section { padding: clamp(16px, 4vw, 32px); margin: 24px 0; border: 1px solid #d8e1eb; border-radius: 16px; background: white; }
+form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+button, input, select {
+  border: 1px solid #a5b4c7;
+  background: white;
+  border-radius: 7px;
+  color: inherit;
+  padding: 0.5rem 0.65rem;
+  min-height: 40px;
+  font: inherit;
+}
+button { cursor: pointer; font-weight: 600; }
+button:disabled { cursor: wait; }
+button[type="submit"] { border-color: #07559b; background: #07559b; color: white; }
+#inbox { margin: 16px 0; padding: 0; list-style: none; }
+#inbox li { padding: 18px 0; border-top: 1px solid #d8e1eb; overflow-wrap: anywhere; }
+#inbox li p { margin: 0.35rem 0; }
+#inbox li .message { white-space: pre-wrap; margin: 0.65rem 0; }
+#inbox li form { margin-top: 0.75rem; }
+#totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+#totals div { padding: 12px; background: #f5f7fa; border-radius: 8px; }
+#totals dd { margin: 4px 0 0; font-size: 1.4rem; font-weight: 700; }
+.report-table { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+caption { text-align: left; font-weight: 700; margin-bottom: 8px; }
+td, th { border-bottom: 1px solid #d8e1eb; padding: 8px; text-align: right; }
+td:first-child, th:first-child { text-align: left; }
+[hidden] { display: none !important; }
