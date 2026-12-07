@@ -1,15 +1,23 @@
 package jyk.bcar.asset
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
+import org.slf4j.LoggerFactory
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class ArchiveFirstCarImageProviderTest {
     @Test
@@ -59,5 +67,73 @@ class ArchiveFirstCarImageProviderTest {
         assertEquals(0, sourceCalls)
         assertSame(fallbackImages, provider(requireArchive = false).load(car, 2))
         assertEquals(1, sourceCalls)
+    }
+
+    @Test
+    fun `logs why the archive was unavailable without changing photo selection`() = runTest {
+        val detail = mock(CarDetail::class.java)
+        `when`(detail.images).thenReturn(listOf("/front.jpg"))
+        val car = mock(Car::class.java)
+        `when`(car.detail).thenReturn(detail)
+        `when`(car.carNumber).thenReturn("12가1234")
+        `when`(car.detailPageNum).thenReturn("123")
+        `when`(car.isActive).thenReturn(true)
+        val archived = ArchivedAsset(sha256Hex(byteArrayOf(1)), "front", "image/jpeg", 1)
+        val fallback = listOf(CarUploadImage(0, byteArrayOf(2), "jpg"))
+        val current = CurrentVehiclePhotoLookup { _, sources -> listOf(AssetVersion(sources.single(), archived.sha256)) }
+        val exact = AssetReferenceLookup { versions -> mapOf(versions.single() to archived) }
+        val appender = ListAppender<ILoggingEvent>().also { it.start() }
+        val logger = LoggerFactory.getLogger(ArchiveFirstCarImageProvider::class.java) as Logger
+        logger.addAppender(appender)
+
+        try {
+            suspend fun expectFallback(
+                reason: String,
+                photoOrder: Int? = null,
+                lookup: CurrentVehiclePhotoLookup = current,
+                references: AssetReferenceLookup = exact,
+                reader: AssetObjectReader = AssetObjectReader { byteArrayOf(1) },
+            ) {
+                appender.list.clear()
+                val provider = ArchiveFirstCarImageProvider({ _, _ -> fallback }, lookup, StoredCarImageProvider(references, reader))
+                assertSame(fallback, provider.load(car, 1))
+                val log = appender.list.single { it.formattedMessage.startsWith("Using source upload photos") }.formattedMessage
+                assertTrue("required=1, reason=$reason, listing=123, photoOrder=$photoOrder, elapsedMs=" in log, log)
+                assertFalse("12가1234" in log)
+            }
+
+            expectFallback("current_version_unavailable", lookup = CurrentVehiclePhotoLookup { _, _ -> null })
+            expectFallback("version_mismatch", lookup = CurrentVehiclePhotoLookup { _, _ -> emptyList() })
+            expectFallback("reference_missing", 1, references = AssetReferenceLookup { emptyMap() })
+            expectFallback("object_missing", 1, reader = AssetObjectReader { null })
+            expectFallback(
+                "unsupported_content_type",
+                1,
+                references = AssetReferenceLookup { mapOf(it.single() to archived.copy(contentType = "image/webp")) },
+                reader = AssetObjectReader { error("Unsupported files should not be read") },
+            )
+            expectFallback(
+                "timeout",
+                reader = AssetObjectReader {
+                    delay(6_001)
+                    byteArrayOf(1)
+                },
+            )
+            expectFallback("read_error", reader = AssetObjectReader { error("Private object details") })
+            assertTrue(appender.list.any { it.formattedMessage == "Cannot use archived upload photos, error=IllegalStateException" })
+            assertFalse(appender.list.any { "Private object details" in it.formattedMessage })
+
+            appender.list.clear()
+            val cancelled = ArchiveFirstCarImageProvider(
+                { _, _ -> error("Cancellation must not use source photos") },
+                current,
+                StoredCarImageProvider(exact, AssetObjectReader { throw CancellationException("Cancelled") }),
+            )
+            assertFailsWith<CancellationException> { cancelled.load(car, 1) }
+            assertTrue(appender.list.isEmpty())
+        } finally {
+            logger.detachAppender(appender)
+            appender.stop()
+        }
     }
 }

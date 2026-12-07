@@ -129,7 +129,8 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 매물 등록 잡은 `upload.image-shadow.enabled=true`에 `upload.image-shadow.prefer-archive=true`를 함께 설정했을 때 R2 사진을 우선 읽는다. 등록 잡은 차량번호·매물 번호·현재 사진 목록을 대조한 뒤, 폼에 첨부할 앞 16장 모두의 참조와 원본 해시를 확인한다. 이 중 하나라도 확인할 수 없으면 등록 잡은 해당 차량의 사진 전체를 기존 원천 공급자에서 받는다.
 - 기존 수집분에 현재 버전 기록이 없으면, 매물 등록 잡은 각 사진 순서와 원천 URL에 저장된 버전이 하나씩인 경우 그 사진을 사용한다. 사진 버전이 여러 개이거나 기록된 현재 사진 목록과 차량 사진 목록이 다르면 등록 잡이 원천 사진을 받는다.
 - 운영 Terraform의 `asset_upload_prefer_archive_enabled`는 `bcar-prod-sync-upload-job`에 `upload-r2-preferred` 프로필을 적용한다. 이 잡을 사용하는 모든 계정에 같은 사진 선택 규칙이 적용된다. 전용 역할은 운영 차량 상태를 동기화하고 다음 계정의 잡을 제출하며, 사진 참조 테이블과 R2 자격증명 시크릿은 읽기 권한으로 접근한다.
-- 운영 매물 등록 잡은 R2를 사용하면 `Loaded archived upload photos`, 원천 사진을 받으면 `Using source upload photos`를 남긴다. R2 우선 사용을 되돌릴 때는 `asset_upload_prefer_archive_enabled=false`로 설정하고 운영 Terraform을 적용한다.
+- 운영 매물 등록 잡은 R2를 사용하면 `Loaded archived upload photos`, 보관본 조회를 시도한 뒤 원천 사진으로 전환하면 `Using source upload photos`를 남긴다. 전환 로그에서 `reason`은 현재 버전 조회 불가, 버전 불일치, 개별 참조 누락, R2 객체 누락, 지원하지 않는 파일 형식, 시간 초과, 읽기 오류를 구분한다. `listing`은 원천 매물번호, `photoOrder`는 문제가 있는 사진의 1부터 시작하는 순서, `elapsedMs`는 보관 참조와 R2 사진을 조회하는 데 걸린 시간이다.
+- R2 우선 사용을 되돌릴 때는 `asset_upload_prefer_archive_enabled=false`로 설정하고 운영 Terraform을 적용한다.
 
 ### 운영 등록 폼 드라이런
 
