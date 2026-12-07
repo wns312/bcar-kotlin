@@ -1,7 +1,7 @@
 locals {
   asset_incremental = local.prod_asset_sync && var.asset_incremental_enabled
-  asset_photo_queue_partition = {
-    "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["asset-photo-queue:thebestcar"] }
+  asset_collection_queue_partitions = {
+    "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["asset-photo-queue:thebestcar", "asset-report-queue:thebestcar"] }
     Null                        = { "dynamodb:LeadingKeys" = "false" }
   }
 }
@@ -17,7 +17,7 @@ resource "aws_iam_role_policy" "detail_asset_photo_queue" {
       Effect    = "Allow"
       Action    = ["dynamodb:PutItem"]
       Resource  = aws_dynamodb_table.asset_references[0].arn
-      Condition = local.asset_photo_queue_partition
+      Condition = local.asset_collection_queue_partitions
     }]
   })
 }
@@ -33,7 +33,7 @@ resource "aws_iam_role_policy" "collect_asset_photo_queue" {
       Effect    = "Allow"
       Action    = ["dynamodb:Query", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
       Resource  = aws_dynamodb_table.asset_references[0].arn
-      Condition = local.asset_photo_queue_partition
+      Condition = local.asset_collection_queue_partitions
     }]
   })
 }
@@ -65,6 +65,58 @@ resource "aws_batch_job_definition" "asset_incremental" {
   }
 
   tags = local.tags
+}
+
+resource "aws_batch_job_definition" "asset_report_incremental" {
+  count                 = local.asset_incremental ? 1 : 0
+  name                  = "${local.name_prefix}-asset-report-incremental-job"
+  type                  = "container"
+  platform_capabilities = ["FARGATE"]
+  container_properties = jsonencode(merge(local.container_properties, {
+    jobRoleArn = aws_iam_role.asset_sync[0].arn
+    command    = ["--job=asset-sync", "--next=false", "--asset-incremental=true", "--asset-inspection-report=true"]
+    environment = [{
+      name  = "SPRING_PROFILES_ACTIVE"
+      value = "prod,asset-sync-prod"
+    }]
+  }))
+
+  retry_strategy {
+    attempts = 1
+  }
+
+  timeout {
+    attempt_duration_seconds = 900
+  }
+
+  tags = local.tags
+}
+
+resource "aws_scheduler_schedule" "asset_report_incremental" {
+  count               = local.asset_incremental ? 1 : 0
+  name                = "${local.name_prefix}-asset-report-incremental"
+  schedule_expression = "rate(15 minutes)"
+
+  flexible_time_window {
+    mode = "OFF"
+  }
+
+  target {
+    arn      = "arn:aws:scheduler:::aws-sdk:batch:submitJob"
+    role_arn = aws_iam_role.scheduler[0].arn
+    input = jsonencode({
+      JobName       = "asset-report-incremental"
+      JobQueue      = aws_batch_job_queue.main.arn
+      JobDefinition = aws_batch_job_definition.asset_report_incremental[0].name
+    })
+
+    retry_policy {
+      maximum_event_age_in_seconds = 600
+      maximum_retry_attempts       = 2
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.scheduler_submit, aws_iam_role_policy.collect_asset_photo_queue]
 }
 
 resource "aws_scheduler_schedule" "asset_incremental" {

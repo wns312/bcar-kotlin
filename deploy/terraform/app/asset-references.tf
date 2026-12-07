@@ -104,7 +104,7 @@ resource "aws_iam_role_policy" "asset_sync" {
         Action   = ["dynamodb:UpdateItem"]
         Resource = aws_dynamodb_table.asset_references[0].arn
         Condition = {
-          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["asset-request-gate:thebestcar"] }
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["asset-request-gate:thebestcar", "asset-request-gate:inspection:carmodoo"] }
           Null                        = { "dynamodb:LeadingKeys" = "false" }
         }
       }
