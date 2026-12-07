@@ -259,6 +259,26 @@ internal class SiteRenderer(
     }
 
     private fun inspectionReport(listing: PublicListing, base: String): String {
+        if (listing.inspectionArchive != null) {
+            val path = base + listing.inspectionViewerPath
+            val openPath = if (listing.inspectionArchive.original.contentType == "application/pdf") {
+                base + listing.inspectionPagePath("original.pdf")
+            } else {
+                path
+            }
+            return render(
+                "inspection-report",
+                base,
+                mapOf(
+                    "inspectionAvailable" to " data-inspection-available",
+                    "inspectionPages" to
+                        """
+                        <iframe class="inspection-viewer" src="$path" title="성능·상태점검기록부" loading="lazy" sandbox="allow-scripts"></iframe>
+                        <p><a href="$openPath" target="_blank" rel="noopener">기록부 크게 보기<span class="sr-only"> (새 탭)</span></a></p>
+                        """.trimIndent(),
+                ),
+            )
+        }
         if (listing.inspectionReportPages.isEmpty()) {
             return render(
                 "inspection-report",

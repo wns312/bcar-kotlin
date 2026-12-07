@@ -2,9 +2,7 @@ package jyk.bcar.geo
 
 import java.net.URI
 import java.time.Instant
-import java.time.LocalDate
 import java.time.YearMonth
-import java.time.ZoneId
 
 internal data class CatalogInput(
     val site: SiteInput,
@@ -37,6 +35,7 @@ internal data class ListingInput(
     val engine: String = "",
     val photos: List<PhotoInput> = emptyList(),
     val inspectionReport: InspectionReportInput? = null,
+    val inspectionArchive: InspectionArchiveInput? = null,
     val hasAccident: String? = null,
     val options: List<String> = emptyList(),
     val sourceListingId: String? = null,
@@ -44,7 +43,6 @@ internal data class ListingInput(
 
 internal data class InspectionReportInput(
     val pages: List<String> = emptyList(),
-    val approvedForPublicDisplay: Boolean = false,
     val pageSha256: List<String> = emptyList(),
     val provenance: InspectionReportProvenance? = null,
 )
@@ -52,12 +50,19 @@ internal data class InspectionReportInput(
 internal data class InspectionReportProvenance(
     val form: String = "",
     val sourceListingId: String = "",
-    val provider: String = "",
-    val authorityReference: String = "",
-    val issuedOn: String = "",
-    val confirmedAt: String = "",
     val originalSha256: String = "",
-    val originalVersion: String = "",
+)
+
+internal data class InspectionArchiveInput(
+    val sourceListingId: String,
+    val original: InspectionArchiveFile,
+    val snapshot: InspectionArchiveFile? = null,
+)
+
+internal data class InspectionArchiveFile(
+    val file: String,
+    val sha256: String,
+    val contentType: String,
 )
 
 internal data class PhotoInput(
@@ -102,6 +107,7 @@ internal data class PublicListing(
     val engine: String,
     val photos: List<PublicPhoto>,
     val inspectionReportPages: List<PublicInspectionPage>,
+    val inspectionArchive: InspectionArchiveInput?,
     val accidentStatus: AccidentStatus,
     val options: List<String>,
 ) {
@@ -110,6 +116,8 @@ internal data class PublicListing(
     val path: String get() = "cars/$id/"
 
     fun inspectionPagePath(file: String): String = "reports/$id/$file"
+
+    val inspectionViewerPath get() = inspectionPagePath("index.html")
 }
 
 internal data class PublicInspectionPage(
@@ -196,6 +204,7 @@ internal class CatalogProjector(
             input.engine.trim(),
             photos,
             projectInspectionReport(input.inspectionReport, input.sourceListingId),
+            projectInspectionArchive(input.inspectionArchive, input.sourceListingId),
             when (input.hasAccident.nonBlank()) {
                 "유사고" -> AccidentStatus.ACCIDENT
                 "무사고" -> AccidentStatus.NO_ACCIDENT
@@ -206,18 +215,12 @@ internal class CatalogProjector(
     }
 
     private fun projectInspectionReport(input: InspectionReportInput?, sourceListingId: String?): List<PublicInspectionPage> {
-        if (sample || input?.approvedForPublicDisplay != true) return emptyList()
+        if (sample || input == null) return emptyList()
         val source = input.provenance ?: return emptyList()
-        val issued = runCatching { LocalDate.parse(source.issuedOn) }.getOrNull() ?: return emptyList()
-        val confirmed = runCatching { Instant.parse(source.confirmedAt) }.getOrNull() ?: return emptyList()
         if (source.form != "KR_MOLIT_FORM_82" ||
             sourceListingId.isNullOrBlank() ||
             source.sourceListingId != sourceListingId ||
-            source.provider !in reportProviders ||
-            source.authorityReference.isBlank() ||
-            source.originalVersion.isBlank() ||
-            !sha256Pattern.matches(source.originalSha256) ||
-            issued.isAfter(confirmed.atZone(koreaTime).toLocalDate())
+            !sha256Pattern.matches(source.originalSha256)
         ) {
             return emptyList()
         }
@@ -232,6 +235,19 @@ internal class CatalogProjector(
         return pages.zip(input.pageSha256, ::PublicInspectionPage)
     }
 
+    private fun projectInspectionArchive(input: InspectionArchiveInput?, sourceListingId: String?): InspectionArchiveInput? {
+        if (sample || input == null || sourceListingId.isNullOrBlank() || input.sourceListingId != sourceListingId) return null
+        val extension = reportExtensions[input.original.contentType] ?: return null
+        if (!input.original.isValid(extension)) return null
+        val snapshot = input.snapshot?.takeIf {
+            extension == "html" && it.contentType == "application/zip" && it.isValid("zip")
+        }
+        return input.copy(snapshot = snapshot)
+    }
+
+    private fun InspectionArchiveFile.isValid(extension: String): Boolean =
+        reportFilePattern.matches(file) && file.substringAfterLast('.') == extension && sha256Pattern.matches(sha256)
+
     private fun projectPhoto(input: PhotoInput): PublicPhoto? {
         if (!input.approvedForPublicDisplay) return null
         val alt = input.alt.nonBlank() ?: return null
@@ -245,7 +261,13 @@ internal class CatalogProjector(
         val publicIdPattern = Regex("[a-z][a-z0-9]{5,23}")
         val filePattern = Regex("[a-z0-9][a-z0-9_-]{0,79}\\.(?:webp|png|jpe?g)")
         val sha256Pattern = Regex("[0-9a-f]{64}")
-        val reportProviders = setOf("issuer", "dealer", "authorized_supplier")
-        val koreaTime: ZoneId = ZoneId.of("Asia/Seoul")
+        val reportFilePattern = Regex("[a-z0-9][a-z0-9_-]{0,79}\\.(?:html|pdf|jpg|png|zip)")
+        val reportExtensions = mapOf(
+            "text/html" to "html",
+            "application/xhtml+xml" to "html",
+            "application/pdf" to "pdf",
+            "image/jpeg" to "jpg",
+            "image/png" to "png",
+        )
     }
 }

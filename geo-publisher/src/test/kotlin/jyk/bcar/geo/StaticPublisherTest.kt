@@ -147,20 +147,15 @@ class StaticPublisherTest {
     }
 
     @Test
-    fun `only publishes complete approved inspection reports in their recorded order`() {
+    fun `publishes verified inspection pages in their recorded order without an approval flag`() {
         val pages = listOf("report-b.webp", "report-a.png")
         val hash = "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
         val origin = InspectionReportProvenance(
             form = "KR_MOLIT_FORM_82",
             sourceListingId = "supplier:test",
-            provider = "issuer",
-            authorityReference = "private-authority-reference",
-            issuedOn = "2026-12-03",
-            confirmedAt = "2026-12-03T03:00:00Z",
             originalSha256 = "a".repeat(64),
-            originalVersion = "private-version",
         )
-        val report = InspectionReportInput(pages, approvedForPublicDisplay = true, listOf(hash, hash), origin)
+        val report = InspectionReportInput(pages, listOf(hash, hash), origin)
         val withReport = approved.copy(sourceListingId = origin.sourceListingId, inspectionReport = report)
         val candidates = listOf(
             withReport,
@@ -189,7 +184,7 @@ class StaticPublisherTest {
         for (page in pages) {
             assertTrue(output.resolve("reports/car42x/$page").exists())
         }
-        assertFalse(origin.authorityReference in html || origin.originalVersion in html || origin.sourceListingId in html)
+        assertFalse(origin.originalSha256 in html || origin.sourceListingId in html)
         for (id in listOf("car43x", "car44x", "car45x", "car47x", "car48x")) {
             val incomplete = output.resolve("cars/$id/index.html").readText()
             assertTrue("공식 성능·상태점검기록부가 아직 연결되지 않았습니다." in incomplete)

@@ -22,6 +22,7 @@ internal class StaticPublisher(
 
         try {
             val renderer = SiteRenderer(catalog, json)
+            val inspectionWriter = ArchivedInspectionPublisher(openAsset)
             for (asset in staticAssets) {
                 copy(stage, asset, resource("static/$asset"))
             }
@@ -33,7 +34,9 @@ internal class StaticPublisher(
             writeText(stage, "index.html", renderer.home())
             writeText(stage, "cars/index.html", renderer.inventory("../"))
             for (listing in catalog.listings) {
-                for (page in listing.inspectionReportPages) {
+                listing.inspectionArchive?.let { inspectionWriter.write(it, stage.resolve(listing.inspectionViewerPath)) }
+                val inspectionPages = if (listing.inspectionArchive == null) listing.inspectionReportPages else emptyList()
+                for (page in inspectionPages) {
                     val digest = MessageDigest.getInstance("SHA-256")
                     copy(stage, listing.inspectionPagePath(page.file), DigestInputStream(openAsset(page.file), digest))
                     require(HexFormat.of().formatHex(digest.digest()) == page.sha256) { "Inspection page integrity check failed" }

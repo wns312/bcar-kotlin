@@ -150,7 +150,7 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 
 - 차량 상세 수집 잡은 활성 차량의 상세를 저장할 때 카모두 공식 인쇄 페이지에 해당하는 `carCheckSrc`를 확인하고, 기록부 수집 요청을 같은 트랜잭션에 넣는다. 기록부 요청은 기존 참조 테이블의 `asset-report-queue:thebestcar` 파티션에 둔다. 기록부 수집 잡은 15분마다 최대 10대의 현재 차량번호·매물번호·기록부 링크를 확인한다. 카모두 기록부 요청 제한은 사진 요청 제한과 별개다.
 - 카모두가 반환한 인쇄 HTML은 별지 제82호와 차량 등록번호가 일치해야 한다. 수집 잡은 HTML 응답 바이트를 비공개 R2에 먼저 저장한다. 열람 ZIP에는 같은 바이트를 `original.html`로, 원천의 이미지·스타일·스크립트를 `source-assets/`에 넣는다. ZIP 안의 `SHA256SUMS`는 원문과 첨부 파일의 해시를 기록하며, 격리된 `view.html`은 네트워크 없이 같은 페이지를 열람하는 데 사용한다. 검증된 PDF나 JPEG·PNG 응답은 파일 그대로 보관한다.
-- 기록부 수집 잡은 기존 비공개 R2 버킷의 `inspection/sha256/`에 저장한다. DynamoDB 참조에는 원본 `PERFORMANCE_REPORT` 또는 열람본 `PERFORMANCE_REPORT_SNAPSHOT`, 원천 매물 번호, 차량번호, 원천 링크, 실제 받은 링크, 수집 시각, 해시와 R2 키를 남긴다. 같은 바이트의 재수집은 중복 저장하지 않고 내용이 바뀌면 새 버전을 추가한다. GEO에서 사용할 공개본은 별도 공개 승인과 확인 절차를 거친다.
+- 기록부 수집 잡은 기존 비공개 R2 버킷의 `inspection/sha256/`에 저장한다. DynamoDB 참조에는 원본 `PERFORMANCE_REPORT` 또는 열람본 `PERFORMANCE_REPORT_SNAPSHOT`, 원천 매물 번호, 차량번호, 원천 링크, 실제 받은 링크, 수집 시각, 해시와 R2 키를 남긴다. 같은 바이트의 재수집은 중복 저장하지 않고 내용이 바뀌면 새 버전을 추가한다. GEO는 현재 활성 차량의 매물번호와 원천 기록부 주소에 맞는 원본을 가져와 표시한다.
 - 이미 상세가 저장된 활성 차량은 운영의 자산 수집 잡에 `--job=asset-sync --next=false --asset-inspection-report=true --car-number=<차량번호>`로 지정한다. 같은 방식의 백필은 차량번호 대신 `--asset-backfill=<실행ID> --asset-backfill-limit=10`을 사용하며, 같은 ID로 재실행하면 다음 페이지에서 이어서 수집한다. `--asset-dry-run=true`는 저장된 대상 링크만 확인한다.
 
 - 기존 활성 차량의 대량 수집은 기존 `bcar-prod-asset-backfill`에서 `assetKind`를 `inspection-report`로 지정한다. 첫 실행은 `{"runId":"report-active-first","assetKind":"inspection-report","firstShard":0,"lastShard":1,"maxConcurrency":2}`로 검증한다. 전체 범위는 0~999이며 동일 실행 ID로 이어서 실행할 수 있다. 기록부 진행 위치는 사진 백필 및 신규 기록부 큐와 분리한다.
@@ -162,6 +162,6 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - `./gradlew :geo-publisher:run --args='--sample /tmp/bcar-geo-preview'`로 예시 매물 네 대를 생성한다. `python3 -m http.server 3000 --directory /tmp/bcar-geo-preview`로 홈 `/`, 목록 `/cars/`과 상세 `/cars/v7m2q9/`를 확인할 수 있다.
 - 승인 데이터 미리보기에는 `./gradlew :geo-publisher:run --args='/path/catalog.json /path/approved-assets /path/new-output'`를 사용한다. 입력 형식은 [예시 카탈로그](../geo-publisher/src/main/resources/sample/catalog.json)를 참고한다. 운영에서 사용할 사진은 이미지별 파일로 준비하고 `tile` 없이 전달한다. `publicId`는 차량번호·차대번호·원천 매물 번호와 별도로 발급한다. `site.baseUrl`은 canonical URL과 sitemap 기준이 되는 HTTPS 주소다.
 - 상세 화면은 차량 기본정보, 옵션, 성능·상태점검기록부 순서로 정보를 표시한다. 수집된 `hasAccident` 값은 `유사고`와 `무사고`일 때만 사고 여부를 확정해 보여준다. 공개용 카탈로그의 `options`에는 확인된 옵션 이름을 배열로 넣는다. 상세 사진을 누르면 화면 크기에 맞춘 사진 열람 화면이 열리며, 방문자는 양옆의 화살표로 사진을 넘길 수 있다.
-- 차량 상세 수집 잡은 원천 기록부 참조를 차량 상세 `carCheckSrc`에 저장한다. GEO 생성기는 발급 원본의 출처와 매물 연결을 검토한 공개본의 각 페이지 해시를 검증한 뒤 `reports/{publicId}/`에 출력한다. 공개본이 연결되지 않은 차량은 상세에 미연결 상태를 표시한다. [차량별 기록부 출처와 보관](geo-inspection-provenance.md)
+- 차량 상세 수집 잡은 원천 기록부 참조를 차량 상세 `carCheckSrc`에 저장한다. GEO 생성기는 보관된 원본과 매물 연결을 대조하고 일치한 기록부를 `reports/{publicId}/`에 출력한다. 보관 기록이 연결되지 않은 차량은 상세에 미연결 상태를 표시한다. [차량별 기록부 출처와 보관](geo-inspection-provenance.md)
 - 생성기는 성공한 결과를 새 디렉터리에 기록한다. 출력은 현재 검색 색인 차단 메타를 포함하는 검토본이다. 운영 데이터 연동, 가격과 광고 필수 정보 확인, 실제 상담과 공개 배포는 이후 단계에서 연결한다.
 - Pages에서 사이트 공통 문의함을 쓸 때 `site.consultationInbox`를 활성화한다. 폼은 공개 매물번호, 연락처와 문의 내용을 저장해 접수번호를 반환하며 관리자는 Access로 보호된 문의함에서 처리한다. 기존 HTTPS 폼 수신 방식은 `site.consultationUrl`을 사용한다. 상담 설정이 없는 카탈로그와 `--sample`은 정적 상담 미리보기로 동작한다. [상담 접수와 관리자 문의함](geo-consultation-inbox.md)

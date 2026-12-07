@@ -4,18 +4,24 @@
 
 ## 원천과 확인 범위
 
-- 현재 수집기는 상세 HTML의 점검 영역에 있는 iframe의 `src`를 그대로 저장하며, 점검 영역을 찾지 못하면 상세의 첫 iframe 참조를 저장한다. 활성 운영 차량 30대의 저장값을 읽기 전용으로 점검했다. 30개 모두 `ck.carmodoo.com`의 HTTPS URL이며 쿼리 매개변수가 있고 알려진 파일 확장자가 없었다. 차량번호, 전체 주소, 쿼리 값, 응답 본문은 내보내지 않았다. 응답 형식, 만료·재발급 방식, 원본 내려받기 권한은 확인되지 않았다. 카모두는 등록된 점검자의 기록을 표시한다고 설명한다. [카모두 회사 소개](https://carmodoo.com/company/company.html)
+- 현재 수집기는 상세 HTML의 점검 영역에 있는 iframe의 `src`를 그대로 저장하며, 점검 영역을 찾지 못하면 상세의 첫 iframe 참조를 저장한다. 활성 운영 차량 30대의 저장값을 읽기 전용으로 점검했다. 30개 모두 `ck.carmodoo.com`의 HTTPS URL이며 쿼리 매개변수가 있고 알려진 파일 확장자가 없었다. 차량번호, 전체 주소, 쿼리 값, 응답 본문은 내보내지 않았다. 운영 기록부 수집 잡은 카모두가 이 주소에서 제공하는 인쇄 HTML 원문을 확인해 보관한다. 카모두는 등록된 점검자의 기록을 표시한다고 설명한다. [카모두 회사 소개](https://carmodoo.com/company/company.html)
 - 자동차365의 매매용차량 신속조회에서 성능점검기록부를 확인할 수 있다. 통합이력 조회 범위와 소유자 동의는 자동차365의 대상별 안내를 따른다. 국토교통부 자동차 종합정보 API는 제3자 소유자 동의를 전제로 점검 정보 항목을 제공한다. 공개 안내에서 발급 원본 파일을 영구 조회하는 API나 파일 재게시 권한은 확인되지 않았다. [자동차365 매매용차량 신속조회](https://www.car365.go.kr/ccpt/schdcar/trde/trdeThingView.do?_menuId=M630404000) · [자동차365 통합이력 안내](https://www.car365.go.kr/ccpt/schdcar/unityhstry/utztnGuidanceView.do?_menuId=M630202000&moblYn=Y) · [국토교통부 자동차 종합정보 API](https://www.data.go.kr/data/15071233/openapi.do)
 - 발급기관별 조회를 교차 확인에 사용할 수 있다. 한국자동차진단보증협회는 차량 등록번호와 점검기록부 번호를 요구하며 조회 기간을 1년으로 안내한다. 한국자동차공정정보협회도 차량 등록번호와 점검기록부 번호로 자체 발급 기록을 확인한다. [한국자동차진단보증협회 조회](https://www.kaiwa.org/service) · [한국자동차공정정보협회 조회](https://www.afia.or.kr/openyard/carinfo)
 
-## 발급 원본 보관과 공개
+## R2 보관과 GEO 표시
 
-1. 발급처, 기록물을 보유한 매매업체 또는 권한을 확인한 공급자에게 차량과 원천 매물로 연결된 발급본의 원본 PDF나 이미지 파일을 받는다. 계약과 제공 경로에서 조회, 원본 보관, 공개본 게시 범위를 각각 확인한다. 공급자 뷰어를 쓰는 경우 정상 접근 권한으로 제공되는 원본 내보내기 기능과 발급처를 확인한다.
-2. 사진 보관과 동일한 내용 해시 방식으로 승인된 원본 바이트를 비공개 R2에 보관한다. 문서를 별도 `inspection/sha256/{앞 두 자리}/{SHA-256}` 키로 보관하고 R2 쓰기는 조건부 생성을 사용한다. 원천 매물과 차량 연결, 발급처, 기록부 번호, 발급일, 원본 유형·크기·해시·버전, 확인 시점, 보관과 공개 승인 근거는 별도 비공개 매니페스트에 남긴다. 재발급 시 새 바이트를 새 버전으로 보관하고, 선택한 현재 공개본을 명시한다. 원본과 매니페스트는 정기 해시 점검과 복구 절차로 관리한다. [Cloudflare R2 무결성](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#checksums)
-3. GEO 화면은 개인정보와 광고 표시 사항을 확인한 공개용 페이지 이미지를 발급 원본 순서대로 표시한다. 열람용 이미지를 변환할 때 원본을 기준으로 페이지별 변환하며, 변환 버전·페이지 번호·SHA-256을 기록한다. 원천 주소나 기록부 번호, 확인 근거, 원본 객체 키는 공개 사이트에 포함하지 않는다. 실제 발급본을 확인하지 못하면 상세가 기록부 미연결 상태를 표시한다.
+1. 기록부 수집 잡은 카모두 인쇄 페이지의 별지 제82호와 차량번호를 확인하고, 원본 응답 바이트를 비공개 R2의 `inspection/sha256/`에 저장한다. DynamoDB는 차량번호, 원천 매물번호, 원천 주소, 수집 시각, 형식과 SHA-256을 기록한다. HTML 기록부의 열람 ZIP도 같은 방식으로 저장한다.
+2. GEO 입력 준비 단계는 활성 차량의 현재 매물번호와 기록부 주소에 일치하는 최신 원본 보관 기록을 찾아 R2의 바이트와 SHA-256을 확인한다. 열람 ZIP은 내부 원문 해시가 같은 원본에 대응할 때 사용한다. GEO는 일치하는 기록부를 별도의 건별 승인 입력 없이 해당 차량 상세에 표시한다.
+3. 열람 ZIP이 있으면 GEO가 제공하는 격리된 뷰어에서 저장 당시 문서를 볼 수 있다. 원본 HTML이 있고 열람 ZIP 생성에 실패한 경우 뷰어는 원문의 읽을 수 있는 항목을 표시하고 일부 그림이나 점검 표시가 빠질 수 있음을 알린다. 수집된 사진 형식의 보고서는 이미지로 표시하고 PDF는 열람 링크로 제공한다.
+4. 사이트 생성 결과에는 원천 URL, AWS·R2 자격증명과 보관 키를 출력하지 않는다. 온라인에 공개하는 차량 선정과 사이트 배포는 기존 GEO 설정을 따른다.
 
-## 생성기에 전달하는 비공개 카탈로그
+## 입력 연결
 
-- 차량 입력에 `sourceListingId`를 지정하고, 기록부의 `inspectionReport.provenance.sourceListingId`에 같은 원천 매물 식별자를 넣는다.
-- `provenance.form`은 `KR_MOLIT_FORM_82`를 사용한다. `provider`는 `issuer`, `dealer`, `authorized_supplier` 중 발급 파일을 제공한 경로로 지정한다. 내부 확인 기록을 가리키는 `authorityReference`, `issuedOn` 날짜, `confirmedAt` 시각, `originalSha256`, `originalVersion`을 넣는다.
-- `approvedForPublicDisplay`를 `true`로 설정하고 공개본 `pages`와 대응하는 소문자 SHA-256 배열 `pageSha256`을 같은 순서로 기재한다. 생성기는 출처 요건이 충족되지 않으면 기록부를 미연결로 표시한다. 제출한 공개본 파일이 선언된 체크섬과 다르면 결과 디렉터리 교체 전에 빌드를 중단한다. 원본 R2 수집과 권한 확인은 이후 공급 경로를 확정한 뒤 연결한다.
+비공개 차량 카탈로그를 만드는 쪽에서 각 활성 매물에 `sourceListingId`와 `sourceVehicleNumber`를 채운다. `sourceListingId`는 `thebestcar:<원천 매물번호>` 형식이다. 다음 명령은 DynamoDB와 R2를 읽어 카탈로그에 기록부 보관 참조를 붙인다. 차량번호는 준비된 카탈로그에서 제거한다.
+
+```sh
+python3 tools/geo_attach_inspection_archives.py /private/catalog.json /private/assets /private/catalog-with-reports.json
+./gradlew :geo-publisher:run --args='/private/catalog-with-reports.json /private/assets /private/new-site'
+```
+
+준비 단계는 실행 환경의 AWS 자격증명과 기존 `bcar-prod-asset-r2` 시크릿을 사용한다. 사이트 생성기는 독립적으로 로컬 파일 해시를 다시 검증한다. 이미 페이지 이미지로 변환한 기록부 카탈로그도 매물 식별자와 페이지 체크섬이 맞으면 표시한다.
