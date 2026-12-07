@@ -105,7 +105,7 @@ internal class HttpAssetDownloader(
                 status != 200 -> Mono.error(AssetSourceHttpException(status, headers.get(HttpHeaderNames.RETRY_AFTER)))
                 else -> {
                     val length = headers.get(HttpHeaderNames.CONTENT_LENGTH)?.toLong()
-                    require(length == null || length in 1..maxBytes.toLong()) { "Invalid asset content length" }
+                    require(length == null || length in 0..maxBytes.toLong()) { "Invalid asset content length" }
                     content
                         .asByteArray()
                         .reduceWith({ ByteArrayOutputStream() }) { output, chunk ->

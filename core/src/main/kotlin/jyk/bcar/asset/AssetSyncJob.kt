@@ -27,6 +27,8 @@ class AssetSourceHttpException(
     val retryAfter: String?,
 ) : IllegalStateException("Asset source returned HTTP $status")
 
+class AssetSourceEmptyBodyException : IllegalStateException("Asset source returned an empty image")
+
 data class AssetSyncResult(
     val archived: Int,
     val requested: Int,
