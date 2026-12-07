@@ -21,6 +21,10 @@
         {
           "Condition": "{% $not($type($states.input.maxConcurrency) = 'number' and $floor($states.input.maxConcurrency) = $states.input.maxConcurrency and $states.input.maxConcurrency >= 1 and $states.input.maxConcurrency <= 4) %}",
           "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $exists($states.input.assetKind) and $not($states.input.assetKind in ['photos', 'inspection-report']) %}",
+          "Next": "InvalidInput"
         }
       ],
       "Default": "CollectShards"
@@ -28,13 +32,14 @@
     "InvalidInput": {
       "Type": "Fail",
       "Error": "InvalidAssetBackfillInput",
-      "Cause": "Provide a runId, an inclusive firstShard and lastShard (0-999), and maxConcurrency (1-4)."
+      "Cause": "Provide runId, inclusive firstShard and lastShard (0-999), maxConcurrency (1-4), and optionally assetKind (photos or inspection-report)."
     },
     "CollectShards": {
       "Type": "Map",
       "Items": "{% [$states.input.firstShard..$states.input.lastShard] %}",
       "ItemSelector": {
         "runId": "{% $states.input.runId %}",
+        "kind": "{% $exists($states.input.assetKind) ? $states.input.assetKind : 'photos' %}",
         "shard": "{% $states.context.Map.Item.Value %}"
       },
       "MaxConcurrency": "{% $states.input.maxConcurrency %}",
@@ -56,14 +61,7 @@
                 "AssetBackfillWorkflow": "${workflow_name}"
               },
               "ContainerOverrides": {
-                "Command": [
-                  "--job=asset-sync",
-                  "--next=false",
-                  "{% '--asset-backfill=' & $states.input.runId %}",
-                  "{% '--asset-backfill-shard=' & $string($states.input.shard) %}",
-                  "--bcar.asset.vehicle-source.base-uri=https://thebestcar.kr/car/carView.html",
-                  "--bcar.asset.vehicle-source.allowed-image-hosts[0]=image.carmodoo.com"
-                ]
+                "Command": "{% $append(['--job=asset-sync', '--next=false', '--asset-backfill=' & $states.input.runId, '--asset-backfill-shard=' & $string($states.input.shard)], $states.input.kind = 'inspection-report' ? ['--asset-inspection-report=true'] : ['--bcar.asset.vehicle-source.base-uri=https://thebestcar.kr/car/carView.html', '--bcar.asset.vehicle-source.allowed-image-hosts[0]=image.carmodoo.com']) %}"
               }
             },
             "Output": {},

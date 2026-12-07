@@ -153,6 +153,8 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 기록부 수집 잡은 기존 비공개 R2 버킷의 `inspection/sha256/`에 저장한다. DynamoDB 참조에는 원본 `PERFORMANCE_REPORT` 또는 열람본 `PERFORMANCE_REPORT_SNAPSHOT`, 원천 매물 번호, 차량번호, 원천 링크, 실제 받은 링크, 수집 시각, 해시와 R2 키를 남긴다. 같은 바이트의 재수집은 중복 저장하지 않고 내용이 바뀌면 새 버전을 추가한다. GEO에서 사용할 공개본은 별도 공개 승인과 확인 절차를 거친다.
 - 이미 상세가 저장된 활성 차량은 운영의 자산 수집 잡에 `--job=asset-sync --next=false --asset-inspection-report=true --car-number=<차량번호>`로 지정한다. 같은 방식의 백필은 차량번호 대신 `--asset-backfill=<실행ID> --asset-backfill-limit=10`을 사용하며, 같은 ID로 재실행하면 다음 페이지에서 이어서 수집한다. `--asset-dry-run=true`는 저장된 대상 링크만 확인한다.
 
+- 기존 활성 차량의 대량 수집은 기존 `bcar-prod-asset-backfill`에서 `assetKind`를 `inspection-report`로 지정한다. 첫 실행은 `{"runId":"report-active-first","assetKind":"inspection-report","firstShard":0,"lastShard":1,"maxConcurrency":2}`로 검증한다. 전체 범위는 0~999이며 동일 실행 ID로 이어서 실행할 수 있다. 기록부 진행 위치는 사진 백필 및 신규 기록부 큐와 분리한다.
+
 ### GEO 정적 사이트 생성기
 
 - `geo-publisher` 모듈은 승인 데이터에서 매물 목록과 상세 HTML, 구조화 데이터, sitemap을 생성한다. 생성기는 `active`와 `approvedForPublicDisplay`가 모두 참이고, 연식·가격·주행거리·확인 시각이 유효한 매물을 고른다. 생성기는 사진마다 공개 승인을 확인하며 승인된 사진이 하나 이상 있는 매물만 출력한다. 상세 페이지는 승인된 사진을 입력 순서대로 표시한다. 운영 수집 데이터와 업로드 잡은 기존 경로에서 실행된다.
