@@ -108,6 +108,26 @@ resource "aws_iam_role_policy" "asset_sync" {
           Null                        = { "dynamodb:LeadingKeys" = "false" }
         }
       }
+      ] : [], local.prod_asset_sync ? [
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:BatchGetItem"]
+        Resource = aws_dynamodb_table.asset_references[0].arn
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["thebestcar:*", "asset-current:thebestcar:*", "asset-backfill:queued:*"] }
+          Null                      = { "dynamodb:LeadingKeys" = "false" }
+        }
+      }
+      ] : [], local.prod_asset_sync ? [
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
+        Resource = aws_dynamodb_table.asset_references[0].arn
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["asset-vehicle-queue:*"] }
+          Null                      = { "dynamodb:LeadingKeys" = "false" }
+        }
+      }
     ] : [])
   })
 }

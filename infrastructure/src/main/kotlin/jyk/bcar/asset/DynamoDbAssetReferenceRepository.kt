@@ -112,8 +112,45 @@ class DynamoDbAssetReferenceRepository(
     }
 
     override suspend fun findCurrent(vehicle: AssetVehicle, sources: List<AssetSource>): List<AssetVersion>? = withContext(Dispatchers.IO) {
+        val available = currentVersions(vehicle, sources).associateBy(AssetVersion::source)
+        sources.map { source -> available[source] ?: return@withContext null }
+    }
+
+    suspend fun findReusablePhotos(vehicle: AssetVehicle, sources: List<AssetSource>): Map<AssetSource, ArchivedAsset> {
+        val versions = withContext(Dispatchers.IO) { currentVersions(vehicle, sources) }
+        return versions.chunked(100).flatMap { findExact(it).entries }.associate { it.key.source to it.value }
+    }
+
+    suspend fun findInspectionHistory(source: AssetSource): List<AssetReference> = withContext(Dispatchers.IO) {
+        require(source.type == AssetType.PERFORMANCE_REPORT && source.carNumber != null)
+        client
+            .queryPaginator {
+                it
+                    .tableName(tableName)
+                    .keyConditionExpression("listingId = :listing")
+                    .filterExpression("carNumber = :car AND sourceUrl = :url AND #kind IN (:original, :snapshot)")
+                    .expressionAttributeNames(mapOf("#kind" to "type"))
+                    .expressionAttributeValues(
+                        mapOf(
+                            ":listing" to AttributeValue.fromS(source.listingId),
+                            ":car" to AttributeValue.fromS(source.carNumber),
+                            ":url" to AttributeValue.fromS(source.sourceUrl),
+                            ":original" to AttributeValue.fromS(AssetType.PERFORMANCE_REPORT.name),
+                            ":snapshot" to AttributeValue.fromS(AssetType.PERFORMANCE_REPORT_SNAPSHOT.name),
+                        ),
+                    ).consistentRead(true)
+            }.items()
+            .map { item ->
+                val kind = AssetType.valueOf(item.getValue("type").s())
+                val matchedSource = source.copy(type = kind)
+                val asset = readAsset(item, AssetVersion(matchedSource, item.getValue("sha256").s()))
+                AssetReference(matchedSource, asset, Instant.parse(item.getValue("collectedAt").s()), item["fetchedUrl"]?.s())
+            }
+    }
+
+    private fun currentVersions(vehicle: AssetVehicle, sources: List<AssetSource>): List<AssetVersion> {
         require(sources.all { vehicle.imageSource(it.order) == it })
-        if (sources.isEmpty()) return@withContext emptyList()
+        if (sources.isEmpty()) return emptyList()
         val current = client
             .getItem {
                 it
@@ -122,22 +159,22 @@ class DynamoDbAssetReferenceRepository(
                     .consistentRead(true)
                     .overrideConfiguration { c -> c.apiCallTimeout(Duration.ofSeconds(2)).apiCallAttemptTimeout(Duration.ofSeconds(1)) }
             }.item()
-        if (current.isEmpty()) return@withContext findUniqueHistory(vehicle, sources)
+        if (current.isEmpty()) return findUniqueHistory(vehicle, sources)
         if (current["carNumber"]?.s() != vehicle.carNumber ||
             current["photoListHash"]?.s() != vehicle.photoListHash()
         ) {
-            return@withContext null
+            return emptyList()
         }
         val hashes = current.getValue("versionsByOrder").m()
-        sources.map { source ->
-            val hash = hashes[source.order.toString()]?.s() ?: return@withContext null
-            AssetVersion(source, hash)
+        return sources.mapNotNull { source ->
+            hashes[source.order.toString()]?.s()?.let { AssetVersion(source, it) }
         }
     }
 
-    private fun findUniqueHistory(vehicle: AssetVehicle, sources: List<AssetSource>): List<AssetVersion>? {
+    private fun findUniqueHistory(vehicle: AssetVehicle, sources: List<AssetSource>): List<AssetVersion> {
         val byOrder = sources.associateBy(AssetSource::order)
         val hashes = mutableMapOf<Int, String>()
+        val ambiguous = mutableSetOf<Int>()
         val items = client
             .queryPaginator {
                 it
@@ -161,11 +198,10 @@ class DynamoDbAssetReferenceRepository(
             if (item["sourceUrl"]?.s() != source.sourceUrl) continue
             val hash = item.getValue("sha256").s()
             val previous = hashes.putIfAbsent(order, hash)
-            if (previous != null && previous != hash) return null
+            if (previous != null && previous != hash) ambiguous += order
         }
-        return sources.map { source ->
-            val hash = hashes[source.order] ?: return null
-            AssetVersion(source, hash)
+        return sources.mapNotNull { source ->
+            hashes[source.order]?.takeUnless { source.order in ambiguous }?.let { AssetVersion(source, it) }
         }
     }
 

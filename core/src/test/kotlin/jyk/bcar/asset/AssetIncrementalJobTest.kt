@@ -69,6 +69,24 @@ class AssetIncrementalJobTest {
         assertEquals(listOf(earlier.carNumber), queue.finished)
     }
 
+    @Test
+    fun queueBackfillDrainsMoreThanOnePageAndLeavesFailedVehiclesForRetry() = runTest {
+        val vehicles = (1..4).map { AssetVehicle("plate-$it", "$it", listOf("/image.jpg")) }
+        val queue = RecordingQueue(vehicles.map(::requestFor))
+        val now = Instant.parse("2026-12-05T11:00:00Z")
+        val job = AssetIncrementalJob(
+            queue,
+            vehicles.associateBy(AssetVehicle::carNumber)::get,
+            Clock.fixed(now, ZoneOffset.UTC),
+        ) { car, _ ->
+            AssetBackfillResult(car.carNumber != "plate-2", "test")
+        }
+
+        assertFalse(job.execute(limit = 2, stopAfter = now.plusSeconds(90)).success)
+        assertEquals(listOf("plate-1", "plate-3", "plate-4"), queue.finished)
+        assertEquals(listOf("plate-2"), queue.deferred)
+    }
+
     private fun requestFor(vehicle: AssetVehicle) = AssetCollectionRequest(
         vehicle.carNumber,
         vehicle.listingId,
@@ -82,7 +100,8 @@ class AssetIncrementalJobTest {
         val finished = mutableListOf<String>()
         val deferred = mutableListOf<String>()
 
-        override suspend fun ready(limit: Int) = requests.take(limit)
+        override suspend fun ready(limit: Int) =
+            requests.filterNot { it.carNumber in finished || it.carNumber in deferred }.take(limit)
 
         override suspend fun claim(request: AssetCollectionRequest) = AssetCollectionLease(request, "owner")
 

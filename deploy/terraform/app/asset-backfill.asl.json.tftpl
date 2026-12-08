@@ -1,8 +1,34 @@
 {
   "Comment": "Collect independent groups of active vehicles in parallel.",
   "QueryLanguage": "JSONata",
-  "StartAt": "ValidateInput",
+  "StartAt": "SelectMode",
   "States": {
+    "SelectMode": {
+      "Type": "Choice",
+      "Choices": [
+        { "Condition": "{% $states.input.mode = 'vehicle-queue' %}", "Next": "ValidateQueueInput" },
+        { "Condition": "{% $exists($states.input.mode) %}", "Next": "InvalidInput" }
+      ],
+      "Default": "ValidateInput"
+    },
+    "ValidateQueueInput": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $not($type($states.input.runId) = 'string' and $contains($states.input.runId, /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/)) %}",
+          "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $not($type($states.input.maxConcurrency) = 'number' and $floor($states.input.maxConcurrency) = $states.input.maxConcurrency and $states.input.maxConcurrency >= 1 and $states.input.maxConcurrency <= 4) %}",
+          "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $exists($states.input.assetKind) and $not($states.input.assetKind in ['photos', 'inspection-report']) %}",
+          "Next": "InvalidInput"
+        }
+      ],
+      "Default": "SeedVehicleQueue"
+    },
     "ValidateInput": {
       "Type": "Choice",
       "Choices": [
@@ -32,7 +58,7 @@
     "InvalidInput": {
       "Type": "Fail",
       "Error": "InvalidAssetBackfillInput",
-      "Cause": "Provide runId, inclusive firstShard and lastShard (0-999), maxConcurrency (1-4), and optionally assetKind (photos or inspection-report)."
+      "Cause": "Provide runId, maxConcurrency (1-4) and optional assetKind. Choose mode vehicle-queue or supply firstShard and lastShard (0-999)."
     },
     "CollectShards": {
       "Type": "Map",
@@ -71,6 +97,97 @@
       },
       "Output": "{% {'runId': $states.input.runId, 'shardsCompleted': $count($states.result)} %}",
       "End": true
+    },
+    "SeedVehicleQueue": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::batch:submitJob.sync",
+      "Arguments": {
+        "JobName": "{% '${workflow_name}-seed-' & $states.input.runId %}",
+        "JobQueue": "${batch_queue}",
+        "JobDefinition": "${batch_definition}",
+        "Tags": { "AssetBackfillWorkflow": "${workflow_name}" },
+        "ContainerOverrides": {
+          "Command": "{% ['--job=asset-sync','--next=false','--asset-queue-seed=' & $states.input.runId] %}"
+        }
+      },
+      "Output": "{% $merge([$states.input, {'kinds': $exists($states.input.assetKind) ? [$states.input.assetKind] : ['photos','inspection-report']}]) %}",
+      "Next": "DrainVehicleQueue"
+    },
+    "DrainVehicleQueue": {
+      "Type": "Map",
+      "Items": "{% $reduce([1..$states.input.maxConcurrency], function($workers, $number){$append($workers, $map($states.input.kinds, function($kind){{'number':$number,'kind':$kind}}))}, []) %}",
+      "MaxConcurrency": "{% $states.input.maxConcurrency %}",
+      "ItemSelector": {
+        "runId": "{% $states.input.runId %}",
+        "number": "{% $states.context.Map.Item.Value.number %}",
+        "kind": "{% $states.context.Map.Item.Value.kind %}"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": { "Mode": "INLINE" },
+        "StartAt": "WorkVehicleQueue",
+        "States": {
+          "WorkVehicleQueue": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::batch:submitJob.sync",
+            "Arguments": {
+              "JobName": "{% '${workflow_name}-' & $states.input.runId & '-' & $states.input.kind & '-' & $states.input.number %}",
+              "JobQueue": "${batch_queue}",
+              "JobDefinition": "${batch_definition}",
+              "Tags": { "AssetBackfillWorkflow": "${workflow_name}" },
+              "ContainerOverrides": {
+                "Command": "{% $append(['--job=asset-sync','--next=false','--asset-queue-worker=' & $states.input.runId], $states.input.kind = 'inspection-report' ? ['--asset-inspection-report=true'] : ['--bcar.asset.vehicle-source.base-uri=https://thebestcar.kr/car/carView.html','--bcar.asset.vehicle-source.allowed-image-hosts[0]=image.carmodoo.com']) %}"
+              }
+            },
+            "Output": {},
+            "End": true
+          }
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "CheckVehicleQueues"
+    },
+    "CheckVehicleQueues": {
+      "Type": "Map",
+      "Items": "{% $states.input.kinds %}",
+      "ItemSelector": {
+        "key": "{% 'asset-vehicle-queue:' & ($states.context.Map.Item.Value = 'inspection-report' ? 'inspection_report' : 'photos') & ':' & $states.input.runId %}"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": { "Mode": "INLINE" },
+        "StartAt": "CheckVehicleQueue",
+        "States": {
+          "CheckVehicleQueue": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::aws-sdk:dynamodb:query",
+            "Arguments": {
+              "TableName": "${references_table}",
+              "KeyConditionExpression": "listingId = :queue",
+              "ExpressionAttributeValues": { ":queue": { "S": "{% $states.input.key %}" } },
+              "ConsistentRead": true,
+              "Select": "COUNT",
+              "Limit": 1
+            },
+            "Output": "{% $states.result.Count > 0 %}",
+            "End": true
+          }
+        }
+      },
+      "Output": "{% $merge([$states.input, {'hasPending': $count($states.result[$ = true]) > 0}]) %}",
+      "Next": "ContinueVehicleQueue"
+    },
+    "ContinueVehicleQueue": {
+      "Type": "Choice",
+      "Choices": [{ "Condition": "{% $states.input.hasPending %}", "Next": "WaitForAvailableVehicles" }],
+      "Default": "VehicleQueuesComplete"
+    },
+    "WaitForAvailableVehicles": {
+      "Type": "Wait",
+      "Seconds": 60,
+      "Next": "DrainVehicleQueue"
+    },
+    "VehicleQueuesComplete": {
+      "Type": "Succeed",
+      "Output": "{% {'runId': $states.input.runId, 'assetKinds': $states.input.kinds} %}"
     }
   }
 }

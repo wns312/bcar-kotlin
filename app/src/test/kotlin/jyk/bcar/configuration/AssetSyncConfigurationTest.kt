@@ -37,6 +37,18 @@ class AssetSyncConfigurationTest {
     }
 
     @Test
+    fun registersQueueSeederAndInspectionWorkerAsSeparateOperations() {
+        for (args in listOf(
+            arrayOf("--asset-queue-seed=active-pass"),
+            arrayOf("--asset-queue-worker=active-pass", "--asset-inspection-report=true"),
+        )) {
+            assetJobRunner(*args)
+                .withInitializer { it.environment.setActiveProfiles("prod", "asset-sync-prod") }
+                .run { assertThat(it).hasSingleBean(AutomationJob::class.java) }
+        }
+    }
+
+    @Test
     fun refusesToBackfillInactiveVehicles() {
         assetJobRunner("--asset-backfill=photo-inactive", "--asset-backfill-include-inactive=true")
             .withInitializer { it.environment.setActiveProfiles("prod", "asset-sync-prod") }

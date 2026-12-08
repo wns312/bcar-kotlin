@@ -24,6 +24,11 @@ class DynamoDbAssetBackfillCheckpoint(
         "referenceId" to AttributeValue.fromS("progress"),
     )
 
+    suspend fun isComplete(scope: String): Boolean = withContext(Dispatchers.IO) {
+        val item = client.getItem { it.tableName(tableName).key(key).consistentRead(true) }.item()
+        item["runScope"]?.s() == scope && item["scanComplete"]?.bool() == true
+    }
+
     suspend fun <T> use(
         scope: String,
         action: suspend (after: String?, complete: Boolean, advance: suspend (String?, Boolean) -> Unit) -> T,

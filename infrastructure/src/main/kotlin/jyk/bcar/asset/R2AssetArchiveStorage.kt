@@ -48,19 +48,45 @@ class R2AssetArchiveStorage(
         }
     }
 
-    override suspend fun read(asset: ArchivedAsset): ByteArray? = withContext(Dispatchers.IO) {
-        require(asset.sizeBytes in 1..10L * 1024 * 1024)
-        require(
+    suspend fun hasPhoto(asset: ArchivedAsset): Boolean = withContext(Dispatchers.IO) {
+        if (!valid(asset, inspection = false)) return@withContext false
+        try {
+            val response = client.headObject {
+                it
+                    .bucket(bucket)
+                    .key(asset.objectKey)
+                    .overrideConfiguration { config -> config.apiCallTimeout(Duration.ofSeconds(4)) }
+            }
+            response.contentLength() == asset.sizeBytes &&
+                response.contentType() == asset.contentType &&
+                response.metadata()["sha256"] == asset.sha256
+        } catch (ex: S3Exception) {
+            if (ex.statusCode() == 404) false else throw ex
+        }
+    }
+
+    override suspend fun read(asset: ArchivedAsset): ByteArray? = readVerified(asset, inspection = false)
+
+    suspend fun readInspection(asset: ArchivedAsset): ByteArray? = readVerified(asset, inspection = true)
+
+    private fun valid(asset: ArchivedAsset, inspection: Boolean): Boolean {
+        val prefix = if (inspection) "inspection/sha256" else "assets/sha256"
+        val contentTypes = if (inspection) INSPECTION_TYPES else IMAGE_TYPES
+        return asset.sizeBytes in 1..(if (inspection) 32L else 10L) * 1024 * 1024 &&
             asset.sha256.matches(Regex("[a-f0-9]{64}")) &&
-                asset.objectKey == "assets/sha256/${asset.sha256.take(2)}/${asset.sha256}" &&
-                asset.contentType in setOf("image/jpeg", "image/png"),
-        ) { "Invalid archived image reference" }
+            asset.objectKey == "$prefix/${asset.sha256.take(2)}/${asset.sha256}" &&
+            asset.contentType in contentTypes
+    }
+
+    private suspend fun readVerified(asset: ArchivedAsset, inspection: Boolean): ByteArray? = withContext(Dispatchers.IO) {
+        require(valid(asset, inspection)) { "Invalid archive reference" }
         val request = GetObjectRequest
             .builder()
             .bucket(bucket)
             .key(asset.objectKey)
-            .overrideConfiguration { it.apiCallTimeout(Duration.ofSeconds(2)).apiCallAttemptTimeout(Duration.ofSeconds(1)) }
-            .build()
+            .overrideConfiguration {
+                if (!inspection) it.apiCallTimeout(Duration.ofSeconds(2)).apiCallAttemptTimeout(Duration.ofSeconds(1))
+            }.build()
         try {
             client.getObject(
                 request,
@@ -86,6 +112,9 @@ class R2AssetArchiveStorage(
     }
 
     companion object {
+        private val IMAGE_TYPES = setOf("image/jpeg", "image/png")
+        private val INSPECTION_TYPES = IMAGE_TYPES + setOf("text/html", "application/xhtml+xml", "application/pdf", "application/zip")
+
         fun r2Client(endpoint: URI, credentials: AwsCredentialsProvider): S3Client {
             require(endpoint.scheme == "https" && endpoint.host != null && endpoint.rawUserInfo == null) {
                 "R2 endpoint must use HTTPS"

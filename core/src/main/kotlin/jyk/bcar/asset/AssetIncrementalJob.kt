@@ -57,42 +57,47 @@ class AssetIncrementalJob(
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
 
-    suspend fun execute(limit: Int): JobResult {
+    suspend fun execute(limit: Int, stopAfter: Instant? = null): JobResult {
         var archived = 0
         var replaced = 0
         var deferred = 0
         var pausedStatus: Int? = null
 
-        for (request in queue.ready(limit)) {
-            val lease = queue.claim(request) ?: continue
-            val observedAt = clock.instant()
-            val vehicle = readActiveVehicle(request.carNumber)
-            if (vehicle == null || vehicle.listingId != request.listingId || kind.fingerprint(vehicle) != request.fingerprint) {
-                queue.acknowledge(lease)
-                replaced++
-                continue
-            }
+        do {
+            var claimed = false
+            for (request in queue.ready(limit)) {
+                if (stopAfter != null && !clock.instant().isBefore(stopAfter)) break
+                val lease = queue.claim(request) ?: continue
+                claimed = true
+                val observedAt = clock.instant()
+                val vehicle = readActiveVehicle(request.carNumber)
+                if (vehicle == null || vehicle.listingId != request.listingId || kind.fingerprint(vehicle) != request.fingerprint) {
+                    queue.acknowledge(lease)
+                    replaced++
+                    continue
+                }
 
-            val result = try {
-                archiveVehicle(vehicle, observedAt)
-            } catch (_: TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                AssetBackfillResult(false, "${kind.logName} collection timed out")
-            }
-            if (result.success) {
-                queue.acknowledge(lease)
-                archived++
-            } else {
-                queue.defer(lease)
-                deferred++
-            }
-            logger.info("Vehicle {} {} collection. {}", request.carNumber, kind.logName, result.message)
+                val result = try {
+                    archiveVehicle(vehicle, observedAt)
+                } catch (_: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    AssetBackfillResult(false, "${kind.logName} collection timed out")
+                }
+                if (result.success) {
+                    queue.acknowledge(lease)
+                    archived++
+                } else {
+                    queue.defer(lease)
+                    deferred++
+                }
+                logger.info("Vehicle {} {} collection. {}", request.carNumber, kind.logName, result.message)
 
-            if (result.sourceStatus == 403 || result.sourceStatus == 429) {
-                pausedStatus = result.sourceStatus
-                break
+                if (result.sourceStatus == 403 || result.sourceStatus == 429) {
+                    pausedStatus = result.sourceStatus
+                    break
+                }
             }
-        }
+        } while (stopAfter != null && claimed && pausedStatus == null && clock.instant().isBefore(stopAfter))
 
         val paused = pausedStatus?.let { ", paused on source HTTP $it" }.orEmpty()
         return object : JobResult {
