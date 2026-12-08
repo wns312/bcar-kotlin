@@ -25,9 +25,21 @@
         {
           "Condition": "{% $exists($states.input.assetKind) and $not($states.input.assetKind in ['photos', 'inspection-report']) %}",
           "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $exists($states.input.source) and $not($states.input.source in ['suwoncar','gyeonggicar','no1-kcar','jym','mideum','pocari','insaeng','gojunyong','eutteum','hangisa']) %}",
+          "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $exists($states.input.source) and $not($type($states.input.page) = 'number' and $floor($states.input.page) = $states.input.page and $states.input.page >= 1 and $states.input.page <= 1000 and ($states.input.source != 'suwoncar' or $states.input.page = 1) and $type($states.input.limit) = 'number' and $floor($states.input.limit) = $states.input.limit and $states.input.limit >= 1 and $states.input.limit <= 20) %}",
+          "Next": "InvalidInput"
+        },
+        {
+          "Condition": "{% $not($exists($states.input.source)) and ($exists($states.input.page) or $exists($states.input.limit)) %}",
+          "Next": "InvalidInput"
         }
       ],
-      "Default": "SeedVehicleQueue"
+      "Default": "PrepareVehicleQueue"
     },
     "ValidateInput": {
       "Type": "Choice",
@@ -58,7 +70,7 @@
     "InvalidInput": {
       "Type": "Fail",
       "Error": "InvalidAssetBackfillInput",
-      "Cause": "Provide runId, maxConcurrency (1-4) and optional assetKind. Choose mode vehicle-queue or supply firstShard and lastShard (0-999)."
+      "Cause": "Provide runId, maxConcurrency (1-4) and optional assetKind. Choose mode vehicle-queue or supply firstShard and lastShard (0-999). For a Carmodoo source queue supply source, page and limit (1-20)."
     },
     "CollectShards": {
       "Type": "Map",
@@ -98,6 +110,11 @@
       "Output": "{% {'runId': $states.input.runId, 'shardsCompleted': $count($states.result)} %}",
       "End": true
     },
+    "PrepareVehicleQueue": {
+      "Type": "Pass",
+      "Output": "{% $merge([$states.input, {'sourceArgs': $exists($states.input.source) ? ['--asset-queue-source=' & $states.input.source, '--asset-source-page=' & $string($states.input.page), '--asset-source-limit=' & $string($states.input.limit)] : []}]) %}",
+      "Next": "SeedVehicleQueue"
+    },
     "SeedVehicleQueue": {
       "Type": "Task",
       "Resource": "arn:aws:states:::batch:submitJob.sync",
@@ -107,7 +124,7 @@
         "JobDefinition": "${batch_definition}",
         "Tags": { "AssetBackfillWorkflow": "${workflow_name}" },
         "ContainerOverrides": {
-          "Command": "{% ['--job=asset-sync','--next=false','--asset-queue-seed=' & $states.input.runId] %}"
+          "Command": "{% $append(['--job=asset-sync','--next=false','--asset-queue-seed=' & $states.input.runId], $states.input.sourceArgs) %}"
         }
       },
       "Output": "{% $merge([$states.input, {'kinds': $exists($states.input.assetKind) ? [$states.input.assetKind] : ['photos','inspection-report']}]) %}",
@@ -120,7 +137,8 @@
       "ItemSelector": {
         "runId": "{% $states.input.runId %}",
         "number": "{% $states.context.Map.Item.Value.number %}",
-        "kind": "{% $states.context.Map.Item.Value.kind %}"
+        "kind": "{% $states.context.Map.Item.Value.kind %}",
+        "sourceArgs": "{% $states.input.sourceArgs %}"
       },
       "ItemProcessor": {
         "ProcessorConfig": { "Mode": "INLINE" },
@@ -135,7 +153,7 @@
               "JobDefinition": "${batch_definition}",
               "Tags": { "AssetBackfillWorkflow": "${workflow_name}" },
               "ContainerOverrides": {
-                "Command": "{% $append(['--job=asset-sync','--next=false','--asset-queue-worker=' & $states.input.runId], $states.input.kind = 'inspection-report' ? ['--asset-inspection-report=true'] : ['--bcar.asset.vehicle-source.base-uri=https://thebestcar.kr/car/carView.html','--bcar.asset.vehicle-source.allowed-image-hosts[0]=image.carmodoo.com']) %}"
+                "Command": "{% $append($append(['--job=asset-sync','--next=false','--asset-queue-worker=' & $states.input.runId], $states.input.kind = 'inspection-report' ? ['--asset-inspection-report=true'] : ['--bcar.asset.vehicle-source.base-uri=https://thebestcar.kr/car/carView.html','--bcar.asset.vehicle-source.allowed-image-hosts[0]=image.carmodoo.com']), $states.input.sourceArgs) %}"
               }
             },
             "Output": {},

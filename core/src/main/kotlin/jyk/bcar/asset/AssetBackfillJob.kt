@@ -29,6 +29,7 @@ class AssetBackfillJob(
     private val clock: Clock = Clock.systemUTC(),
     private val refreshVehicle: suspend (AssetVehicle) -> AssetVehicle? = { it },
     private val reusablePhotos: suspend (AssetVehicle, List<AssetSource>) -> Map<AssetSource, ArchivedAsset> = { _, _ -> emptyMap() },
+    private val saveReusedObservation: Boolean = false,
 ) {
     suspend fun execute(
         page: AssetBackfillPage,
@@ -98,7 +99,7 @@ class AssetBackfillJob(
                         return counts.result("paused on ${ex.javaClass.simpleName}", success = false)
                     }
                 }
-                if (known.isEmpty() || archived.size > known.size) {
+                if (saveReusedObservation || known.isEmpty() || archived.size > known.size) {
                     currentPhotos?.saveCurrent(vehicle.observedPhotos(observedAt, archived))
                 }
             }

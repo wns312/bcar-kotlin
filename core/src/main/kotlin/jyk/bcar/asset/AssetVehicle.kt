@@ -8,14 +8,17 @@ data class AssetVehicle(
     val detailPageNum: String,
     val imageUrls: List<String>,
     val inspectionReportUrl: String? = null,
+    val sourceKey: String = "thebestcar",
 ) {
-    val listingId: String get() = "thebestcar:$detailPageNum"
+    val listingId: String get() = "$sourceKey:$detailPageNum"
 
     fun photoListHash(): String = sha256Hex(
         buildString {
             for (url in imageUrls) append(url.length).append(':').append(url)
         }.encodeToByteArray(),
     )
+
+    fun assetLinkFingerprint(): String = sha256Hex("${photoListHash()}\n${inspectionReportUrl.orEmpty()}".encodeToByteArray())
 
     fun imageSource(order: Int): AssetSource? =
         imageUrls.getOrNull(order)?.takeIf(String::isNotBlank)?.let {

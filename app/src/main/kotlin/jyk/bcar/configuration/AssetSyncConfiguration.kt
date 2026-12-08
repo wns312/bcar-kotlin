@@ -1,6 +1,7 @@
 package jyk.bcar.configuration
 
 import jyk.bcar.asset.ArchiveAsset
+import jyk.bcar.asset.ArchivedAsset
 import jyk.bcar.asset.AssetBackfillJob
 import jyk.bcar.asset.AssetBackfillPage
 import jyk.bcar.asset.AssetBackfillResult
@@ -15,6 +16,9 @@ import jyk.bcar.asset.AssetSourceHttpException
 import jyk.bcar.asset.AssetSyncJob
 import jyk.bcar.asset.AssetType
 import jyk.bcar.asset.AssetVehicle
+import jyk.bcar.asset.CarmodooAssetSite
+import jyk.bcar.asset.CarmodooAssetSource
+import jyk.bcar.asset.CollectedInspectionReport
 import jyk.bcar.asset.DynamoDbAssetBackfillCheckpoint
 import jyk.bcar.asset.DynamoDbAssetCollectionQueue
 import jyk.bcar.asset.DynamoDbAssetReferenceRepository
@@ -25,6 +29,9 @@ import jyk.bcar.asset.InspectionReportArchive
 import jyk.bcar.asset.InspectionReportReuse
 import jyk.bcar.asset.InspectionSnapshotException
 import jyk.bcar.asset.R2AssetArchiveStorage
+import jyk.bcar.asset.carmodooPhotoUrl
+import jyk.bcar.asset.carmodooPrimaryDetailUri
+import jyk.bcar.asset.matchesCarmodooActiveVehicle
 import jyk.bcar.asset.sha256Hex
 import jyk.bcar.automation.job.AutomationJob
 import jyk.bcar.automation.job.boolOption
@@ -72,6 +79,7 @@ class AssetSyncConfiguration {
         val backfillId = args.assetIdentifier("asset-backfill")
         val queueSeedId = args.assetIdentifier("asset-queue-seed")
         val queueWorkerId = args.assetIdentifier("asset-queue-worker")
+        val sourcePage = args.sourceQueuePage()
         val backfillLimit = args.assetIdentifier("asset-backfill-limit")?.let {
             requireNotNull(it.toIntOrNull()) { "--asset-backfill-limit must be a number" }
         }
@@ -90,6 +98,9 @@ class AssetSyncConfiguration {
         require(!incremental || production) { "Incremental asset collection requires the production asset sync profile" }
         require(production || (queueSeedId == null && queueWorkerId == null)) {
             "Vehicle queue backfill requires the production asset sync profile"
+        }
+        require(sourcePage == null || queueSeedId != null || queueWorkerId != null) {
+            "A Carmodoo source requires a vehicle queue seed or worker"
         }
         require(!reports || queueSeedId == null) { "A queue seed discovers both photos and inspection reports" }
         require(backfillId != null || backfillLimit == null && !args.containsOption("asset-backfill-include-inactive")) {
@@ -141,12 +152,15 @@ class AssetSyncConfiguration {
                 val requestGate = if (production) DynamoDbAssetRequestGate(dynamo, settings.referenceTable, kind = kind) else null
                 val carsTable = dynamoDbProperties.carsTable
                 if (queueWorkerId != null) {
-                    require(queueSeedCheckpoint(dynamo, settings, queueWorkerId).isComplete(queueSeedScope(settings, carsTable))) {
+                    require(
+                        queueSeedCheckpoint(dynamo, settings, queueWorkerId).isComplete(queueSeedScope(settings, carsTable, sourcePage)),
+                    ) {
                         "Seed the active vehicle queue before starting its workers"
                     }
                 }
                 when {
                     probe -> runProbe(settings, dynamo)
+                    queueSeedId != null && sourcePage != null -> seedCarmodooQueue(settings, dynamo, carsTable, queueSeedId, sourcePage)
                     queueSeedId != null -> seedActiveQueue(settings, dynamo, carsTable, queueSeedId)
                     reports -> collectInspectionReports(
                         settings,
@@ -161,9 +175,10 @@ class AssetSyncConfiguration {
                         backfillLimit ?: 10,
                         shard,
                         queueWorkerId,
+                        sourcePage?.site,
                     )
                     incremental || queueWorkerId != null ->
-                        collectQueuedPhotos(settings, dynamo, carsTable, checkNotNull(requestGate), queueWorkerId)
+                        collectQueuedPhotos(settings, dynamo, carsTable, checkNotNull(requestGate), queueWorkerId, sourcePage?.site)
                     backfillId != null -> backfill(
                         settings,
                         dynamo,
@@ -192,8 +207,16 @@ class AssetSyncConfiguration {
     private fun queueSeedCheckpoint(dynamo: DynamoDbClient, settings: AssetSyncSettings, runId: String) =
         DynamoDbAssetBackfillCheckpoint(dynamo, settings.referenceTable, "queued:$runId", leaseDuration = Duration.ofMinutes(95))
 
-    private fun queueSeedScope(settings: AssetSyncSettings, carsTable: String): String =
-        sha256Hex(listOf(carsTable, settings.r2.endpoint, settings.r2.bucket).joinToString("\n").encodeToByteArray())
+    private fun queueSeedScope(settings: AssetSyncSettings, carsTable: String, source: SourceQueuePage? = null): String =
+        sha256Hex(
+            (
+                listOf(carsTable, settings.r2.endpoint, settings.r2.bucket) + listOfNotNull(
+                    source?.let {
+                        "${it.site.slug}:${it.page}:${it.limit}"
+                    },
+                )
+            ).joinToString("\n").encodeToByteArray(),
+        )
 
     private suspend fun seedActiveQueue(
         settings: AssetSyncSettings,
@@ -230,16 +253,63 @@ class AssetSyncConfiguration {
         AssetLookupResult("active queue seeded: $photoCount new photo tasks, $reportCount new inspection tasks")
     }
 
+    private suspend fun seedCarmodooQueue(
+        settings: AssetSyncSettings,
+        dynamo: DynamoDbClient,
+        carsTable: String,
+        runId: String,
+        source: SourceQueuePage,
+    ): JobResult = queueSeedCheckpoint(dynamo, settings, runId).use(queueSeedScope(settings, carsTable, source)) { _, complete, advance ->
+        if (complete) return@use AssetLookupResult("Carmodoo source queue already seeded")
+        val gate = DynamoDbAssetRequestGate(dynamo, settings.referenceTable, detailSource = source.site)
+        val observations = CarmodooAssetSource(source.site, gate).readPage(source.page, source.limit)
+        val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
+        val photos = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable, backfillRunId = runId)
+        val reports = DynamoDbAssetCollectionQueue(
+            dynamo,
+            settings.referenceTable,
+            AssetCollectionKind.INSPECTION_REPORT,
+            backfillRunId = runId,
+        )
+        var matched = 0
+        var photoCount = 0
+        var reportCount = 0
+        for (observed in observations) {
+            val active = reader.findActiveByCarNumber(observed.carNumber) ?: continue
+            if (!matchesCarmodooActiveVehicle(active, observed, source.site)) continue
+            matched++
+            if (observed.imageUrls.isNotEmpty() && photos.seed(active, observed)) photoCount++
+            if (observed.inspectionSource() != null && reports.seed(active, observed)) reportCount++
+        }
+        advance(null, true)
+        AssetLookupResult(
+            "Carmodoo queue seeded for ${source.site.slug}: $matched of ${observations.size} matched, " +
+                "$photoCount new photo tasks, $reportCount new inspection tasks",
+        )
+    }
+
     private suspend fun collectQueuedPhotos(
         settings: AssetSyncSettings,
         dynamo: DynamoDbClient,
         carsTable: String,
         requestGate: DynamoDbAssetRequestGate,
         queueWorkerId: String?,
+        site: CarmodooAssetSite?,
     ): JobResult {
-        val source = requireNotNull(settings.vehicleSource) { "Configure the approved bcar.asset.vehicle-source" }
+        val source = site?.let { AssetVehicleSourceSettings(it.origin, it.imageHosts) }
+            ?: requireNotNull(settings.vehicleSource) { "Configure the approved bcar.asset.vehicle-source" }
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
         val queue = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable, backfillRunId = queueWorkerId)
+        val siteGates = site
+            ?.let {
+                it.siteHosts.associateWith {
+                    DynamoDbAssetRequestGate(
+                        dynamo,
+                        settings.referenceTable,
+                        detailSource = site,
+                    )
+                }
+            }.orEmpty()
         return r2Client(settings.r2).use { s3 ->
             val approved = mutableSetOf<AssetSource>()
             val fetcher = HttpAssetImageFetcher(
@@ -247,11 +317,13 @@ class AssetSyncConfiguration {
                 { image, _ -> image in approved },
                 upgradeHttp = true,
                 requestGate = requestGate,
+                hostRequestGates = siteGates,
             )
             val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
             val storage = R2AssetArchiveStorage(s3, settings.r2.bucket)
             val archive = ArchiveAsset({ it in approved }, storage, references)
-            AssetIncrementalJob(queue, reader::findActiveByCarNumber) { vehicle, observedAt ->
+            AssetIncrementalJob(queue, reader::findActiveByCarNumber) { vehicle, active, observedAt ->
+                require(site == null || vehicle.sourceKey == site.sourceKey)
                 val requests = vehicle.imageRequests(source.baseUri).filter(fetcher::accepts)
                 approved.clear()
                 requests.mapTo(approved, AssetImageRequest::source)
@@ -265,9 +337,15 @@ class AssetSyncConfiguration {
                         if (queueWorkerId == null) {
                             emptyMap()
                         } else {
-                            references.findReusablePhotos(car, sources).filterValues { asset -> storage.hasPhoto(asset) }
+                            val linked = if (site == null) {
+                                emptyMap()
+                            } else {
+                                reuseCarmodooPhotos(sources, active, site, observedAt, references, storage)
+                            }
+                            linked + references.findReusablePhotos(car, sources - linked.keys).filterValues { storage.hasPhoto(it) }
                         }
                     },
+                    saveReusedObservation = site != null,
                 )
                 val page = AssetBackfillPage(listOf(AssetBackfillRow(vehicle.carNumber, vehicle)), hasMore = false)
                 if (queueWorkerId == null) {
@@ -277,6 +355,40 @@ class AssetSyncConfiguration {
                 }
             }.execute(limit = 20, stopAfter = queueWorkerId?.let { Instant.now().plus(Duration.ofMinutes(80)) })
         }
+    }
+
+    private suspend fun reuseCarmodooPhotos(
+        sources: List<AssetSource>,
+        active: AssetVehicle,
+        site: CarmodooAssetSite,
+        observedAt: Instant,
+        references: DynamoDbAssetReferenceRepository,
+        storage: R2AssetArchiveStorage,
+    ): Map<AssetSource, ArchivedAsset> {
+        val requested = sources.associateBy { carmodooPhotoUrl(site.origin, it.sourceUrl, site.imageHosts) }
+        val activeSources = active.imageUrls.indices
+            .mapNotNull(active::imageSource)
+            .mapNotNull { source ->
+                val url = carmodooPhotoUrl(carmodooPrimaryDetailUri, source.sourceUrl, site.imageHosts)
+                source.takeIf { url != null && url in requested }?.let { it to url }
+            }.toMap()
+        if (activeSources.isEmpty()) return emptyMap()
+        val candidates = references
+            .findReusablePhotos(
+                active,
+                activeSources.keys.toList(),
+            ).entries
+            .groupBy { activeSources.getValue(it.key) }
+        return candidates
+            .mapNotNull { (url, versions) ->
+                val asset = versions
+                    .map { it.value }
+                    .distinctBy(ArchivedAsset::sha256)
+                    .singleOrNull()
+                    ?.takeIf { storage.hasPhoto(it) } ?: return@mapNotNull null
+                val source = requested.getValue(url)
+                source to references.saveIfAbsent(AssetReference(source, asset, observedAt)).asset
+            }.toMap()
     }
 
     private suspend fun collectInspectionReports(
@@ -292,6 +404,7 @@ class AssetSyncConfiguration {
         limit: Int,
         shard: Int?,
         queueWorkerId: String?,
+        site: CarmodooAssetSite?,
     ): JobResult {
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
         val selected = if (incremental || backfillId != null) {
@@ -350,10 +463,32 @@ class AssetSyncConfiguration {
             val kind = AssetCollectionKind.INSPECTION_REPORT
             val queue = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable, kind, backfillRunId = queueWorkerId)
             val reuse = queueWorkerId?.let { InspectionReportReuse(references::findInspectionHistory, storage::readInspection) }
-            AssetIncrementalJob(queue, reader::findActiveByCarNumber, kind = kind) { vehicle, _ ->
-                archiveReport(collector, vehicle, skipMissing = true, reuse = reuse)
+            AssetIncrementalJob(queue, reader::findActiveByCarNumber, kind = kind) { vehicle, active, observedAt ->
+                require(site == null || vehicle.sourceKey == site.sourceKey)
+                archiveReport(collector, vehicle, skipMissing = true) { source ->
+                    reuse?.findComplete(source)
+                        ?: if (site == null) null else reuseCarmodooReport(source, active, observedAt, references, checkNotNull(reuse))
+                }
             }.execute(limit = 10, stopAfter = queueWorkerId?.let { Instant.now().plus(Duration.ofMinutes(80)) })
         }
+    }
+
+    private suspend fun reuseCarmodooReport(
+        source: AssetSource,
+        active: AssetVehicle,
+        observedAt: Instant,
+        references: DynamoDbAssetReferenceRepository,
+        reuse: InspectionReportReuse,
+    ): CollectedInspectionReport? {
+        val primary = active.inspectionSource()?.takeIf { it.sourceUrl == source.sourceUrl } ?: return null
+        val report = reuse.findComplete(primary) ?: return null
+        val original = references.saveIfAbsent(report.original.copy(source = source, collectedAt = observedAt))
+        val snapshot = report.snapshot?.let {
+            references.saveIfAbsent(
+                it.copy(source = source.copy(type = AssetType.PERFORMANCE_REPORT_SNAPSHOT), collectedAt = observedAt),
+            )
+        }
+        return CollectedInspectionReport(original, snapshot)
     }
 
     private suspend fun backfillReports(
@@ -393,12 +528,12 @@ class AssetSyncConfiguration {
         collector: InspectionReportArchive,
         vehicle: AssetVehicle,
         skipMissing: Boolean,
-        reuse: InspectionReportReuse? = null,
+        findReusable: suspend (AssetSource) -> CollectedInspectionReport? = { null },
     ): AssetBackfillResult {
         val source = vehicle.inspectionSource()?.takeIf(InspectionReportArchive::accepts)
             ?: return AssetBackfillResult(skipMissing, "no supported inspection report link")
         return try {
-            val existing = withTimeout(90_000) { reuse?.findComplete(source) }
+            val existing = withTimeout(90_000) { findReusable(source) }
             if (existing != null) return AssetBackfillResult(true, "reused inspection report from R2")
             val report = withTimeout(90_000) { collector.collect(source) }
             val original = report.original.asset
@@ -602,6 +737,25 @@ class AssetSyncConfiguration {
             "Specify one value for --$name"
         }
     }
+
+    private fun ApplicationArguments.sourceQueuePage(): SourceQueuePage? {
+        val source = assetIdentifier("asset-queue-source")
+        val page = assetIdentifier("asset-source-page")
+        val limit = assetIdentifier("asset-source-limit")
+        if (source == null && page == null && limit == null) return null
+        val site = requireNotNull(CarmodooAssetSite.entries.find { it.slug == source }) { "Choose a supported Carmodoo source" }
+        return SourceQueuePage(
+            site,
+            requireNotNull(page?.toIntOrNull()?.takeIf { it in 1..1000 && (!site.homeFeed || it == 1) }) { "Invalid Carmodoo source page" },
+            requireNotNull(limit?.toIntOrNull()?.takeIf { it in 1..20 }) { "Carmodoo source limit must be 1 to 20" },
+        )
+    }
+
+    private data class SourceQueuePage(
+        val site: CarmodooAssetSite,
+        val page: Int,
+        val limit: Int,
+    )
 
     private companion object {
         val logger = LoggerFactory.getLogger(AssetSyncConfiguration::class.java)

@@ -22,7 +22,7 @@ class AssetIncrementalJobTest {
         val downloaded = mutableListOf<AssetVehicle>()
         val current = listOf(vehicle, changed).associateBy(AssetVehicle::carNumber)
         val observed = Instant.parse("2026-12-05T11:00:00Z")
-        val job = AssetIncrementalJob(queue, current::get, Clock.fixed(observed, ZoneOffset.UTC)) { car, observedAt ->
+        val job = AssetIncrementalJob(queue, current::get, Clock.fixed(observed, ZoneOffset.UTC)) { car, _, observedAt ->
             assertEquals(observed, observedAt)
             downloaded += car
             AssetBackfillResult(true, "archived")
@@ -38,7 +38,7 @@ class AssetIncrementalJobTest {
     fun retriesAnIndividualFailureAndStopsOnASourceRateLimit() = runTest {
         val vehicles = (1..4).map { AssetVehicle("plate-$it", "$it", listOf("/image.jpg")) }
         val queue = RecordingQueue(vehicles.map(::requestFor))
-        val job = AssetIncrementalJob(queue, vehicles.associateBy(AssetVehicle::carNumber)::get) { car, _ ->
+        val job = AssetIncrementalJob(queue, vehicles.associateBy(AssetVehicle::carNumber)::get) { car, _, _ ->
             when (car.carNumber) {
                 "plate-1" -> withTimeout(1) {
                     delay(10)
@@ -62,7 +62,7 @@ class AssetIncrementalJobTest {
         val current = earlier.copy(inspectionReportUrl = "https://check.example/current")
         val request = requestFor(earlier).copy(fingerprint = checkNotNull(kind.fingerprint(earlier)))
         val queue = RecordingQueue(listOf(request))
-        val job = AssetIncrementalJob(queue, { current }, kind = kind) { _, _ ->
+        val job = AssetIncrementalJob(queue, { current }, kind = kind) { _, _, _ ->
             error("Do not archive a superseded report request")
         }
         assertTrue(job.execute(limit = 10).success)
@@ -78,13 +78,37 @@ class AssetIncrementalJobTest {
             queue,
             vehicles.associateBy(AssetVehicle::carNumber)::get,
             Clock.fixed(now, ZoneOffset.UTC),
-        ) { car, _ ->
+        ) { car, _, _ ->
             AssetBackfillResult(car.carNumber != "plate-2", "test")
         }
 
         assertFalse(job.execute(limit = 2, stopAfter = now.plusSeconds(90)).success)
         assertEquals(listOf("plate-1", "plate-3", "plate-4"), queue.finished)
         assertEquals(listOf("plate-2"), queue.deferred)
+    }
+
+    @Test
+    fun mirrorRequestsUseTheirOwnListingAndRequireUnchangedActiveLinks() = runTest {
+        val current = AssetVehicle("12가1234", "100", listOf("/primary.jpg"), "https://check.example/current")
+        val mirror = AssetVehicle("12가1234", "200", listOf("/mirror.jpg"), sourceKey = "carmodoo:gyeonggicar")
+        val changed = current.copy(carNumber = "34나5678")
+        val staleMirror = mirror.copy(carNumber = changed.carNumber)
+        val queue = RecordingQueue(
+            listOf(
+                requestFor(current).copy(fingerprint = current.assetLinkFingerprint(), sourceVehicle = mirror),
+                requestFor(changed).copy(fingerprint = changed.assetLinkFingerprint(), sourceVehicle = staleMirror),
+            ),
+        )
+        val active = listOf(current, changed.copy(inspectionReportUrl = "https://check.example/new")).associateBy(AssetVehicle::carNumber)
+        val collected = mutableListOf<String>()
+        val job = AssetIncrementalJob(queue, active::get) { source, primary, _ ->
+            assertEquals(current, primary)
+            collected += source.listingId
+            AssetBackfillResult(true, "archived")
+        }
+        assertTrue(job.execute(limit = 2).success)
+        assertEquals(listOf("carmodoo:gyeonggicar:200"), collected)
+        assertEquals(listOf(current.carNumber, changed.carNumber), queue.finished)
     }
 
     private fun requestFor(vehicle: AssetVehicle) = AssetCollectionRequest(

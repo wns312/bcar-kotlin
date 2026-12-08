@@ -104,8 +104,8 @@ resource "aws_iam_role_policy" "asset_sync" {
         Action   = ["dynamodb:UpdateItem"]
         Resource = aws_dynamodb_table.asset_references[0].arn
         Condition = {
-          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["asset-request-gate:thebestcar", "asset-request-gate:inspection:carmodoo"] }
-          Null                        = { "dynamodb:LeadingKeys" = "false" }
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["asset-request-gate:thebestcar", "asset-request-gate:inspection:carmodoo", "asset-request-gate:carmodoo:*"] }
+          Null                      = { "dynamodb:LeadingKeys" = "false" }
         }
       }
       ] : [], local.prod_asset_sync ? [
@@ -114,7 +114,7 @@ resource "aws_iam_role_policy" "asset_sync" {
         Action   = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:BatchGetItem"]
         Resource = aws_dynamodb_table.asset_references[0].arn
         Condition = {
-          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["thebestcar:*", "asset-current:thebestcar:*", "asset-backfill:queued:*"] }
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["thebestcar:*", "asset-current:thebestcar:*", "asset-backfill:queued:*", "carmodoo:*", "asset-current:carmodoo:*"] }
           Null                      = { "dynamodb:LeadingKeys" = "false" }
         }
       }

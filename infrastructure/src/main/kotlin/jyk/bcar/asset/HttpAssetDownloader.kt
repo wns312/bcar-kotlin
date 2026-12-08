@@ -27,6 +27,7 @@ internal class HttpAssetDownloader(
     private val upgradeHttp: Boolean = false,
     private val requestDelay: Duration = Duration.ZERO,
     private val requestGate: DynamoDbAssetRequestGate? = null,
+    private val hostRequestGates: Map<String, DynamoDbAssetRequestGate> = emptyMap(),
     private val get: (URI) -> HttpClient.ResponseReceiver<*> = sourceClient().let { client -> { uri -> client.get().uri(uri) } },
 ) {
     private val allowedHosts = allowedHosts.map(String::lowercase).toSet()
@@ -39,7 +40,7 @@ internal class HttpAssetDownloader(
     }
 
     suspend fun fetch(baseUri: URI, reference: String, permitted: (URI) -> Boolean): DownloadedAsset =
-        if (requestGate == null) {
+        if (requestGate == null && hostRequestGates.isEmpty()) {
             withTimeout(timeout.toMillis()) { download(baseUri, reference, permitted) }
         } else {
             download(baseUri, reference, permitted)
@@ -53,11 +54,12 @@ internal class HttpAssetDownloader(
         while (true) {
             check(permitted(uri)) { "Asset collection is not authorized" }
             delay(requestDelay.toMillis())
-            requestGate?.acquire()
+            val gate = hostRequestGates[uri.host] ?: requestGate
+            gate?.acquire()
             val response = try {
-                if (requestGate == null) request(uri) else withTimeout(timeout.toMillis()) { request(uri) }
+                if (gate == null) request(uri) else withTimeout(timeout.toMillis()) { request(uri) }
             } catch (ex: AssetSourceHttpException) {
-                requestGate?.pauseOn(ex)
+                gate?.pauseOn(ex)
                 throw ex
             }
             when (response) {

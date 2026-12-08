@@ -16,12 +16,17 @@ class DynamoDbAssetRequestGate(
     private val tableName: String,
     private val clock: Clock = Clock.systemUTC(),
     kind: AssetCollectionKind = AssetCollectionKind.PHOTOS,
+    detailSource: CarmodooAssetSite? = null,
 ) {
     private val key = mapOf(
         "listingId" to AttributeValue.fromS(
-            when (kind) {
-                AssetCollectionKind.PHOTOS -> "asset-request-gate:thebestcar"
-                AssetCollectionKind.INSPECTION_REPORT -> "asset-request-gate:inspection:carmodoo"
+            if (detailSource != null) {
+                "asset-request-gate:${detailSource.sourceKey}"
+            } else {
+                when (kind) {
+                    AssetCollectionKind.PHOTOS -> "asset-request-gate:thebestcar"
+                    AssetCollectionKind.INSPECTION_REPORT -> "asset-request-gate:inspection:carmodoo"
+                }
             },
         ),
         "referenceId" to AttributeValue.fromS("source"),
