@@ -34,8 +34,8 @@ class DynamoDbAssetVehicleReaderTest {
         )
         stubIndex("stale-index-result", "12가1234")
 
-        val byNumber = checkNotNull(reader.findByCarNumber("12가1234"))
-        val byListing = checkNotNull(reader.findByListingId("123"))
+        val byNumber = checkNotNull(reader.findActiveByCarNumber("12가1234"))
+        val byListing = checkNotNull(reader.findActiveByListingId("123"))
         assertEquals(byNumber, byListing)
         val inputs = byListing.imageRequests(URI("https://source.example/cars/detail"))
         assertEquals(listOf(0, 2), inputs.map { it.source.order })
@@ -48,48 +48,50 @@ class DynamoDbAssetVehicleReaderTest {
         stubCars(mapOf("plate-a" to car("123", emptyList()), "plate-b" to car("123", emptyList())))
         stubIndex("plate-a", "plate-b")
 
-        assertFailsWith<IllegalStateException> { reader.findByListingId("123") }
-        assertEquals("plate-a", reader.findByCarNumber("plate-a")?.carNumber)
+        assertFailsWith<IllegalStateException> { reader.findActiveByListingId("123") }
+        assertEquals("plate-a", reader.findActiveByCarNumber("plate-a")?.carNumber)
     }
 
     @Test
-    fun queuedPhotoCollectionOnlyReadsVehiclesThatAreStillActive() = runTest {
+    fun bothSelectorsRejectInactiveVehiclesAndIgnoreAnInactiveListingMatch() = runTest {
         stubCars(
             mapOf(
-                "active" to (car("123", listOf("/a.jpg")) + ("isActive" to AttributeValue.fromBool(true))),
-                "inactive" to (car("456", listOf("/b.jpg")) + ("isActive" to AttributeValue.fromBool(false))),
+                "active" to car("123", listOf("/a.jpg")),
+                "inactive" to car("123", listOf("/b.jpg"), active = false),
+                "unknown" to (car("123", listOf("/c.jpg")) - "isActive"),
             ),
-            activeOnly = true,
         )
+        stubIndex("inactive", "active")
 
         assertEquals(AssetVehicle("active", "123", listOf("/a.jpg")), reader.findActiveByCarNumber("active"))
+        assertEquals(AssetVehicle("active", "123", listOf("/a.jpg")), reader.findActiveByListingId("123"))
         assertEquals(null, reader.findActiveByCarNumber("inactive"))
+        assertEquals(null, reader.findActiveByCarNumber("unknown"))
     }
 
     @Test
-    fun backfillKeepsCursorsForSkippedRowsAndOnlyIncludesInactiveWhenRequested() = runTest {
+    fun backfillKeepsCursorsForSkippedRowsAndOnlyIncludesActiveVehicles() = runTest {
         doAnswer {
             val request = it.getArgument<ScanRequest>(0)
             assertEquals("cars", request.tableName())
             assertEquals(key("previous"), request.exclusiveStartKey())
-            assertEquals(2, request.limit())
+            assertEquals(4, request.limit())
             assertTrue(request.consistentRead())
             ScanResponse
                 .builder()
                 .items(
-                    car("123", listOf("/a.jpg")) + key("a") + ("isActive" to AttributeValue.fromBool(false)),
-                    key("_lock") + ("isActive" to AttributeValue.fromBool(true)),
-                ).lastEvaluatedKey(key("_lock"))
+                    car("123", listOf("/a.jpg"), active = false) + key("a"),
+                    (car("456", listOf("/b.jpg")) - "isActive") + key("b"),
+                    car("678", emptyList()) + key("_lock"),
+                    car("789", listOf("/c.jpg")) + key("c"),
+                ).lastEvaluatedKey(key("c"))
                 .build()
         }.`when`(client).scan(any(ScanRequest::class.java))
 
-        val activeOnly = reader.backfillPage("previous", 2, includeInactive = false)
-        val all = reader.backfillPage("previous", 2, includeInactive = true)
-        assertEquals(listOf("a", "_lock"), activeOnly.rows.map(AssetBackfillRow::carNumber))
-        assertTrue(activeOnly.rows.all { it.vehicle == null })
-        assertEquals(AssetVehicle("a", "123", listOf("/a.jpg")), all.rows.first().vehicle)
-        assertEquals(null, all.rows.last().vehicle)
-        assertTrue(all.hasMore)
+        val page = reader.backfillPage("previous", 4)
+        assertEquals(listOf("a", "b", "_lock", "c"), page.rows.map(AssetBackfillRow::carNumber))
+        assertEquals(listOf(AssetVehicle("c", "789", listOf("/c.jpg"))), page.rows.mapNotNull(AssetBackfillRow::vehicle))
+        assertTrue(page.hasMore)
     }
 
     @Test
@@ -102,16 +104,15 @@ class DynamoDbAssetVehicleReaderTest {
             ScanResponse.builder().build()
         }.`when`(client).scan(any(ScanRequest::class.java))
 
-        assertEquals(AssetBackfillPage(emptyList(), hasMore = false), reader.backfillPage("previous", 25, false, shard = 17))
+        assertEquals(AssetBackfillPage(emptyList(), hasMore = false), reader.backfillPage("previous", 25, shard = 17))
     }
 
-    private fun stubCars(cars: Map<String, Map<String, AttributeValue>>, activeOnly: Boolean = false) {
+    private fun stubCars(cars: Map<String, Map<String, AttributeValue>>) {
         doAnswer {
             val request = it.getArgument<GetItemRequest>(0)
             assertEquals("cars", request.tableName())
             assertTrue(request.consistentRead())
-            val projection = "carNumber, detailPageNum, detail.images, detail.carCheckSrc"
-            assertEquals(if (activeOnly) "$projection, isActive" else projection, request.projectionExpression())
+            assertEquals("carNumber, detailPageNum, detail.images, detail.carCheckSrc, isActive", request.projectionExpression())
             val carNumber = request.key().getValue("carNumber").s()
             GetItemResponse.builder().item(cars[carNumber].orEmpty()).build()
         }.`when`(client).getItem(any(GetItemRequest::class.java))
@@ -137,8 +138,9 @@ class DynamoDbAssetVehicleReaderTest {
 
     private fun key(carNumber: String) = mapOf("carNumber" to AttributeValue.fromS(carNumber))
 
-    private fun car(listingId: String, urls: List<String>) = mapOf(
+    private fun car(listingId: String, urls: List<String>, active: Boolean = true) = mapOf(
         "detailPageNum" to AttributeValue.fromS(listingId),
         "detail" to AttributeValue.fromM(mapOf("images" to AttributeValue.fromL(urls.map(AttributeValue::fromS)))),
+        "isActive" to AttributeValue.fromBool(active),
     )
 }

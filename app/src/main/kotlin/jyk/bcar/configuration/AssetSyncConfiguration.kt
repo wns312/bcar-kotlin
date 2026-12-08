@@ -75,7 +75,9 @@ class AssetSyncConfiguration {
         val shard = args.assetIdentifier("asset-backfill-shard")?.let {
             requireNotNull(it.toIntOrNull()) { "--asset-backfill-shard must be a number" }
         }
-        val includeInactive = args.boolOption("asset-backfill-include-inactive", default = false)
+        require(!args.boolOption("asset-backfill-include-inactive", default = false)) {
+            "Asset collection requires active vehicles"
+        }
         val production = environment.matchesProfiles("asset-sync-prod")
         if (production) {
             require(!probe && listingId == null && settings.images.isEmpty()) {
@@ -95,8 +97,7 @@ class AssetSyncConfiguration {
                 production &&
                 backfillId != null &&
                 shard in 0 until DynamoDbAssetVehicleReader.BACKFILL_SHARDS &&
-                backfillLimit == null &&
-                !includeInactive,
+                backfillLimit == null,
         ) { "Shard mode requires a production active-vehicle backfill and a shard index of 0 to 999" }
         val inputs = listOf(probe, carNumber != null, listingId != null, backfillId != null, incremental, settings.images.isNotEmpty())
         require(inputs.count { it } == 1) {
@@ -109,7 +110,7 @@ class AssetSyncConfiguration {
         require(!reports || carNumber != null || listingId != null || incremental || backfillId != null) {
             "--asset-inspection-report requires a vehicle selector, --asset-backfill, or --asset-incremental"
         }
-        require(!reports || (!includeInactive && (backfillLimit ?: 10) <= 10)) {
+        require(!reports || (backfillLimit ?: 10) <= 10) {
             "Inspection report backfills process at most 10 active vehicles per page"
         }
         require(settings.images.size <= 100) { "Asset sync accepts at most 100 approved images" }
@@ -141,7 +142,6 @@ class AssetSyncConfiguration {
                         dynamoDbProperties.carsTable,
                         backfillId,
                         if (shard != null) 25 else backfillLimit ?: 10,
-                        includeInactive,
                         dryRun,
                         shard,
                         requestGate,
@@ -208,12 +208,12 @@ class AssetSyncConfiguration {
             null
         } else {
             requireNotNull(
-                if (carNumber != null) reader.findActiveByCarNumber(carNumber) else reader.findByListingId(checkNotNull(listingId)),
-            ) { "No vehicle matched the inspection report selection" }
+                if (carNumber != null) reader.findActiveByCarNumber(carNumber) else reader.findActiveByListingId(checkNotNull(listingId)),
+            ) { "No active vehicle matched the inspection report selection" }
         }
         if (dryRun) {
             if (backfillId != null) {
-                val page = reader.backfillPage(null, limit, includeInactive = false, shard = shard)
+                val page = reader.backfillPage(null, limit, shard)
                 val eligible = page.rows.count { it.vehicle?.inspectionSource()?.let(InspectionReportArchive::accepts) == true }
                 return AssetLookupResult("inspection report backfill preview: ${page.rows.size} rows, $eligible supported links")
             }
@@ -275,10 +275,10 @@ class AssetSyncConfiguration {
         var cursor = after
         var scanned = 0
         do {
-            val page = reader.backfillPage(cursor, limit, includeInactive = false, shard = shard)
+            val page = reader.backfillPage(cursor, limit, shard)
             check(!page.hasMore || page.rows.isNotEmpty()) { "Inspection report backfill could not advance" }
             for (row in page.rows) {
-                val vehicle = row.vehicle
+                val vehicle = row.vehicle?.let { reader.findActiveByCarNumber(it.carNumber) }
                 if (vehicle != null) {
                     val result = archiveReport(collector, vehicle, skipMissing = true)
                     logger.info("Listing {} inspection report collection. {}", vehicle.detailPageNum, result.message)
@@ -338,7 +338,6 @@ class AssetSyncConfiguration {
         carsTable: String,
         runId: String,
         limit: Int,
-        includeInactive: Boolean,
         dryRun: Boolean,
         shard: Int?,
         requestGate: DynamoDbAssetRequestGate?,
@@ -358,7 +357,7 @@ class AssetSyncConfiguration {
         fun requestsFor(vehicle: AssetVehicle) = vehicle.imageRequests(source.baseUri).filter(fetcher::accepts)
 
         if (dryRun) {
-            val page = reader.backfillPage(null, limit, includeInactive, shard)
+            val page = reader.backfillPage(null, limit, shard)
             val photosPerVehicle = page.rows.mapNotNull { it.vehicle }.map { requestsFor(it).size }
             return AssetLookupResult(
                 "backfill preview: ${page.rows.size} rows, ${photosPerVehicle.count { it > 0 }} vehicles with " +
@@ -370,7 +369,7 @@ class AssetSyncConfiguration {
             carsTable,
             settings.r2.endpoint.toASCIIString(),
             settings.r2.bucket,
-            includeInactive.toString(),
+            "false", // Keep the same scope as existing active-vehicle checkpoints.
             source.baseUri.toASCIIString(),
             source.allowedImageHosts
                 .map(String::lowercase)
@@ -396,16 +395,19 @@ class AssetSyncConfiguration {
                     references,
                 )
                 var cursor = after
-                AssetBackfillJob(fetcher, archive, ::requestsFor, references).executePages(
-                    readPage = {
-                        reader.backfillPage(cursor, limit, includeInactive, shard).also { page ->
+                AssetBackfillJob(
+                    fetcher,
+                    archive,
+                    requestsFor = { vehicle ->
+                        requestsFor(vehicle).also { requests ->
                             approved.clear()
-                            page.rows
-                                .mapNotNull { it.vehicle }
-                                .flatMap(::requestsFor)
-                                .mapTo(approved, AssetImageRequest::source)
+                            requests.mapTo(approved, AssetImageRequest::source)
                         }
                     },
+                    currentPhotos = references,
+                    refreshVehicle = { reader.findActiveByCarNumber(it.carNumber) },
+                ).executePages(
+                    readPage = { reader.backfillPage(cursor, limit, shard) },
                     advance = { carNumber, done ->
                         advance(carNumber, done)
                         cursor = carNumber
@@ -427,8 +429,8 @@ class AssetSyncConfiguration {
     ): JobResult {
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
         val vehicle = requireNotNull(
-            if (carNumber != null) reader.findByCarNumber(carNumber) else reader.findByListingId(checkNotNull(listingId)),
-        ) { "No vehicle matched the asset selection" }
+            if (carNumber != null) reader.findActiveByCarNumber(carNumber) else reader.findActiveByListingId(checkNotNull(listingId)),
+        ) { "No active vehicle matched the asset selection" }
         if (dryRun) {
             val count = vehicle.imageUrls.count(String::isNotBlank)
             return AssetLookupResult("selected one vehicle with $count stored image URLs (dry run)")

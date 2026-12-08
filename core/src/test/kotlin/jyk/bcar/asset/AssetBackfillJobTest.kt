@@ -103,6 +103,35 @@ class AssetBackfillJobTest {
     }
 
     @Test
+    fun refreshesActiveVehiclesBeforeFetchingAndAdvancesPastDeactivatedRows() = runTest {
+        val checkpoints = mutableListOf<Pair<String?, Boolean>>()
+        val requests = mutableListOf<String>()
+        val job = AssetBackfillJob(
+            { source, _ ->
+                requests.add(source.sourceUrl)
+                FetchedAssetImage(byteArrayOf(1, 2, 3), "image/jpeg")
+            },
+            archive,
+            { it.imageRequests(baseUri) },
+            refreshVehicle = { vehicle ->
+                when (vehicle.carNumber) {
+                    "a" -> null
+                    "b" -> vehicle.copy(detailPageNum = "901", imageUrls = listOf("/updated.jpg"))
+                    else -> vehicle
+                }
+            },
+        )
+
+        val result = job.execute(AssetBackfillPage(rows, hasMore = false)) { key, done -> checkpoints.add(key to done) }
+
+        assertTrue(result.success)
+        assertEquals(listOf("a" to false, "b" to false, "c" to false, null to true), checkpoints)
+        assertEquals(listOf("/updated.jpg", "/c.jpg"), requests)
+        assertEquals(setOf("/updated.jpg", "/c.jpg"), stored.keys.map(AssetSource::sourceUrl).toSet())
+        assertEquals("thebestcar:901", stored.keys.single { it.carNumber == "b" }.listingId)
+    }
+
+    @Test
     fun finishesAnIndependentShardUsingTheCursorFromEachPage() = runTest {
         val checkpoints = mutableListOf<Pair<String?, Boolean>>()
         val job = AssetBackfillJob(

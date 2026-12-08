@@ -36,6 +36,16 @@ class AssetSyncConfigurationTest {
             .run { assertThat(it).hasSingleBean(AutomationJob::class.java) }
     }
 
+    @Test
+    fun refusesToBackfillInactiveVehicles() {
+        assetJobRunner("--asset-backfill=photo-inactive", "--asset-backfill-include-inactive=true")
+            .withInitializer { it.environment.setActiveProfiles("prod", "asset-sync-prod") }
+            .run {
+                assertThat(it).hasFailed()
+                assertThat(it.startupFailure).hasRootCauseMessage("Asset collection requires active vehicles")
+            }
+    }
+
     private fun assetJobRunner(vararg args: String) = ApplicationContextRunner()
         .withUserConfiguration(AssetSyncConfiguration::class.java)
         .withBean(ApplicationArguments::class.java, { DefaultApplicationArguments(*args) })
