@@ -27,6 +27,7 @@ class AssetBackfillJob(
     private val requestsFor: (AssetVehicle) -> List<AssetImageRequest>,
     private val currentPhotos: CurrentVehiclePhotoWriter? = null,
     private val clock: Clock = Clock.systemUTC(),
+    private val refreshVehicle: suspend (AssetVehicle) -> AssetVehicle? = { it },
 ) {
     suspend fun execute(
         page: AssetBackfillPage,
@@ -58,7 +59,7 @@ class AssetBackfillJob(
         advance: suspend (String?, Boolean) -> Unit,
     ): AssetBackfillResult? {
         for (row in page.rows) {
-            val vehicle = row.vehicle
+            val vehicle = row.vehicle?.let { refreshVehicle(it) }
             if (vehicle != null) {
                 val observedAt = clock.instant()
                 val archived = mutableListOf<AssetReference>()

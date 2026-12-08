@@ -94,7 +94,7 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 
 ### 기존 차량 사진을 묶음으로 수집
 
-- 개발 Batch의 `--job=asset-sync --next=false --asset-backfill=initial-dev`는 DynamoDB 차량 레코드를 기본 10건씩 읽고, 그중 활성 차량의 승인된 사진 URL을 순서대로 처리한다. `--asset-backfill-limit=1`부터 `25`까지 한 실행에서 읽는 레코드 수를 조절할 수 있다. 권한이 확인된 비활성 차량까지 대상으로 삼을 때는 별도 실행 ID와 `--asset-backfill-include-inactive=true`를 사용한다.
+- 개발 Batch의 `--job=asset-sync --next=false --asset-backfill=initial-dev`는 DynamoDB 차량 레코드를 기본 10건씩 읽고, 그중 활성 차량의 승인된 사진 URL을 순서대로 처리한다. `--asset-backfill-limit=1`부터 `25`까지 한 실행에서 읽는 레코드 수를 조절할 수 있다.
 - 단건 수집과 동일한 `bcar.asset.vehicle-source.base-uri`, `bcar.asset.vehicle-source.allowed-image-hosts`를 전달한다. `--asset-dry-run=true`를 붙이면 첫 묶음의 차량·사진 수를 읽기 전용으로 확인한다.
 - 실제 실행은 차량별 완료 위치를 참조 테이블의 `asset-backfill:{실행 ID}`에 저장한다. 같은 실행 ID와 원천 설정으로 이어서 제출한다. 같은 실행 ID에 대한 동시 동작을 막는다. Batch가 강제 종료되어 실행 잠금이 남으면 처음 잠금을 획득한 시각에서 최대 35분 뒤에 같은 ID로 재개할 수 있다.
 - 각 원천 HTTP 요청 전에 1초를 대기한다. 404·410은 원본이 없는 사진으로 집계하고 다음 사진을 처리한다. 403·429 및 기타 오류는 해당 차량에서 중단한다. 이전에 완료한 차량은 넘어가며, 재개한 차량에서 다시 받은 사진은 동일 바이트일 경우 기존 R2 물체와 참조를 재사용한다. 실행 결과는 사진 수와 처리 바이트를 출력한다. 처리 바이트에는 재사용한 파일도 포함된다.
@@ -102,7 +102,7 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 
 ### 운영용 수동 수집
 
-- 운영 Terraform은 `bcar-prod-asset-references`, `bcar-prod-asset-sync-job`, 전용 실행 역할, R2 자격증명용 `bcar-prod-asset-r2` 시크릿을 만든다. 운영 차량 테이블은 기존 기본키 조회와 스캔을 사용한다. 운영 잡은 `--car-number`나 `--asset-backfill`로 실행한다.
+- 운영 Terraform은 `bcar-prod-asset-references`, `bcar-prod-asset-sync-job`, 전용 실행 역할, R2 자격증명용 `bcar-prod-asset-r2` 시크릿을 만든다. 운영 차량 테이블은 기존 기본키 조회와 스캔을 사용한다. 운영 잡은 `--car-number`나 `--asset-backfill`로 실행한다. 사진과 기록부 수집은 차량을 처리하기 직전에 DynamoDB의 현재 활성 상태와 상세 URL을 다시 조회한다.
 - Cloudflare R2의 **Account API token**을 만들고 **Object Read & Write**를 `bcar-image-storage` 한 버킷으로 제한한다. 발급한 Access Key ID와 Secret Access Key, R2 HTTPS 엔드포인트, 버킷 이름을 운영 전용 시크릿의 `bcar.asset.r2.access-key-id`, `bcar.asset.r2.secret-access-key`, `bcar.asset.r2.endpoint`, `bcar.asset.r2.bucket`에 넣는다. [Cloudflare R2 인증 안내](https://developers.cloudflare.com/r2/api/tokens/)
 - 첫 운영 실행은 승인된 호스트와 기존 상세 페이지 기준 주소를 지정하고, `--job=asset-sync --next=false --asset-backfill=prod-pilot --asset-backfill-limit=2 --asset-dry-run=true`로 대상으로 잡힌 차량과 사진 수를 확인한다. 같은 실행 ID로 실수집 한 건씩 두 번 실행해 처리 시간·바이트, 참조 기록과 진행 위치를 확인한 뒤 전체 수집 범위를 검토한다.
 

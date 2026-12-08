@@ -10,15 +10,11 @@ class DynamoDbAssetVehicleReader(
     private val client: DynamoDbClient,
     private val tableName: String,
 ) {
-    suspend fun findByCarNumber(carNumber: String): AssetVehicle? = withContext(Dispatchers.IO) {
-        readCar(carNumber)
-    }
-
     suspend fun findActiveByCarNumber(carNumber: String): AssetVehicle? = withContext(Dispatchers.IO) {
-        readCar(carNumber, activeOnly = true)
+        readActiveCar(carNumber)
     }
 
-    suspend fun findByListingId(listingId: String): AssetVehicle? = withContext(Dispatchers.IO) {
+    suspend fun findActiveByListingId(listingId: String): AssetVehicle? = withContext(Dispatchers.IO) {
         val matches = client
             .queryPaginator {
                 it
@@ -31,14 +27,14 @@ class DynamoDbAssetVehicleReader(
             .asSequence()
             .mapNotNull { it["carNumber"]?.s() }
             // A listing can be re-registered while the index still points at its previous row.
-            .mapNotNull { readCar(it)?.takeIf { car -> car.detailPageNum == listingId } }
+            .mapNotNull { readActiveCar(it)?.takeIf { car -> car.detailPageNum == listingId } }
             .take(2)
             .toList()
         check(matches.size <= 1) { "Listing ID matched multiple vehicle rows. Select by car number." }
         matches.firstOrNull()
     }
 
-    suspend fun backfillPage(after: String?, limit: Int, includeInactive: Boolean, shard: Int? = null): AssetBackfillPage =
+    suspend fun backfillPage(after: String?, limit: Int, shard: Int? = null): AssetBackfillPage =
         withContext(Dispatchers.IO) {
             val page = client.scan {
                 it
@@ -51,28 +47,26 @@ class DynamoDbAssetVehicleReader(
             }
             val rows = page.items().map { item ->
                 val carNumber = item.getValue("carNumber").s()
-                val eligible = item["isActive"]?.bool() == true || includeInactive && item["isActive"]?.bool() == false
-                AssetBackfillRow(carNumber, if (eligible) item.toVehicle(carNumber) else null)
+                AssetBackfillRow(carNumber, item.toActiveVehicle(carNumber))
             }
             AssetBackfillPage(rows, page.lastEvaluatedKey().isNotEmpty())
         }
 
-    private fun readCar(carNumber: String, activeOnly: Boolean = false): AssetVehicle? {
+    private fun readActiveCar(carNumber: String): AssetVehicle? {
         if (carNumber.isBlank() || carNumber.startsWith("_")) return null
-        val projection = "carNumber, detailPageNum, detail.images, detail.carCheckSrc"
         val item = client
             .getItem {
                 it
                     .tableName(tableName)
                     .key(mapOf("carNumber" to AttributeValue.fromS(carNumber)))
                     .consistentRead(true)
-                    .projectionExpression(if (activeOnly) "$projection, isActive" else projection)
+                    .projectionExpression("carNumber, detailPageNum, detail.images, detail.carCheckSrc, isActive")
             }.item()
-        if (activeOnly && item["isActive"]?.bool() != true) return null
-        return item.toVehicle(carNumber)
+        return item.toActiveVehicle(carNumber)
     }
 
-    private fun Map<String, AttributeValue>.toVehicle(carNumber: String): AssetVehicle? {
+    private fun Map<String, AttributeValue>.toActiveVehicle(carNumber: String): AssetVehicle? {
+        if (get("isActive")?.bool() != true) return null
         if (carNumber.isBlank() || carNumber.startsWith("_")) return null
         val listingId = get("detailPageNum")?.s()?.takeIf(String::isNotBlank) ?: return null
         val detail = get("detail")?.m().orEmpty()
