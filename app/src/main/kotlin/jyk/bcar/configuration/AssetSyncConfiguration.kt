@@ -22,6 +22,7 @@ import jyk.bcar.asset.DynamoDbAssetRequestGate
 import jyk.bcar.asset.DynamoDbAssetVehicleReader
 import jyk.bcar.asset.HttpAssetImageFetcher
 import jyk.bcar.asset.InspectionReportArchive
+import jyk.bcar.asset.InspectionReportReuse
 import jyk.bcar.asset.InspectionSnapshotException
 import jyk.bcar.asset.R2AssetArchiveStorage
 import jyk.bcar.asset.sha256Hex
@@ -69,6 +70,8 @@ class AssetSyncConfiguration {
         val carNumber = args.assetIdentifier("car-number")
         val listingId = args.assetIdentifier("listing-id")
         val backfillId = args.assetIdentifier("asset-backfill")
+        val queueSeedId = args.assetIdentifier("asset-queue-seed")
+        val queueWorkerId = args.assetIdentifier("asset-queue-worker")
         val backfillLimit = args.assetIdentifier("asset-backfill-limit")?.let {
             requireNotNull(it.toIntOrNull()) { "--asset-backfill-limit must be a number" }
         }
@@ -81,15 +84,22 @@ class AssetSyncConfiguration {
         val production = environment.matchesProfiles("asset-sync-prod")
         if (production) {
             require(!probe && listingId == null && settings.images.isEmpty()) {
-                "Production asset sync accepts --car-number, --asset-backfill, or --asset-incremental"
+                "Production asset sync accepts vehicle lookup, backfill, incremental collection or a vehicle queue"
             }
         }
         require(!incremental || production) { "Incremental asset collection requires the production asset sync profile" }
+        require(production || (queueSeedId == null && queueWorkerId == null)) {
+            "Vehicle queue backfill requires the production asset sync profile"
+        }
+        require(!reports || queueSeedId == null) { "A queue seed discovers both photos and inspection reports" }
         require(backfillId != null || backfillLimit == null && !args.containsOption("asset-backfill-include-inactive")) {
             "Backfill options require --asset-backfill"
         }
         require(backfillId == null || Regex("[A-Za-z0-9][A-Za-z0-9-]{0,39}").matches(backfillId)) {
             "--asset-backfill requires a run ID of 1 to 40 letters, digits or hyphens"
+        }
+        require(listOfNotNull(queueSeedId, queueWorkerId).all { Regex("[A-Za-z0-9][A-Za-z0-9-]{0,39}").matches(it) }) {
+            "Vehicle queue backfill requires a run ID of 1 to 40 letters, digits or hyphens"
         }
         require(backfillLimit == null || backfillLimit in 1..25) { "--asset-backfill-limit must be 1 to 25" }
         require(
@@ -99,16 +109,25 @@ class AssetSyncConfiguration {
                 shard in 0 until DynamoDbAssetVehicleReader.BACKFILL_SHARDS &&
                 backfillLimit == null,
         ) { "Shard mode requires a production active-vehicle backfill and a shard index of 0 to 999" }
-        val inputs = listOf(probe, carNumber != null, listingId != null, backfillId != null, incremental, settings.images.isNotEmpty())
+        val inputs = listOf(
+            probe,
+            carNumber != null,
+            listingId != null,
+            backfillId != null,
+            incremental,
+            queueSeedId != null,
+            queueWorkerId != null,
+            settings.images.isNotEmpty(),
+        )
         require(inputs.count { it } == 1) {
             "Select exactly one input: --car-number, --listing-id, --asset-backfill, --asset-incremental=true, " +
-                "--asset-probe=true, or bcar.asset.images"
+                "--asset-queue-seed, --asset-queue-worker, --asset-probe=true, or bcar.asset.images"
         }
         require(!dryRun || carNumber != null || listingId != null || backfillId != null) {
             "--asset-dry-run requires a vehicle selector or backfill ID"
         }
-        require(!reports || carNumber != null || listingId != null || incremental || backfillId != null) {
-            "--asset-inspection-report requires a vehicle selector, --asset-backfill, or --asset-incremental"
+        require(!reports || carNumber != null || listingId != null || incremental || backfillId != null || queueWorkerId != null) {
+            "--asset-inspection-report requires a vehicle selector, backfill, incremental collection or a queue worker"
         }
         require(!reports || (backfillLimit ?: 10) <= 10) {
             "Inspection report backfills process at most 10 active vehicles per page"
@@ -120,22 +139,31 @@ class AssetSyncConfiguration {
 
             override suspend fun execute(): JobResult = DynamoDbCarRepository.defaultClient().use { dynamo ->
                 val requestGate = if (production) DynamoDbAssetRequestGate(dynamo, settings.referenceTable, kind = kind) else null
+                val carsTable = dynamoDbProperties.carsTable
+                if (queueWorkerId != null) {
+                    require(queueSeedCheckpoint(dynamo, settings, queueWorkerId).isComplete(queueSeedScope(settings, carsTable))) {
+                        "Seed the active vehicle queue before starting its workers"
+                    }
+                }
                 when {
                     probe -> runProbe(settings, dynamo)
+                    queueSeedId != null -> seedActiveQueue(settings, dynamo, carsTable, queueSeedId)
                     reports -> collectInspectionReports(
                         settings,
                         dynamo,
                         dynamoDbProperties.carsTable,
                         carNumber,
                         listingId,
-                        incremental,
+                        incremental || queueWorkerId != null,
                         dryRun,
                         requestGate,
                         backfillId,
                         backfillLimit ?: 10,
                         shard,
+                        queueWorkerId,
                     )
-                    incremental -> collectQueuedPhotos(settings, dynamo, dynamoDbProperties.carsTable, checkNotNull(requestGate))
+                    incremental || queueWorkerId != null ->
+                        collectQueuedPhotos(settings, dynamo, carsTable, checkNotNull(requestGate), queueWorkerId)
                     backfillId != null -> backfill(
                         settings,
                         dynamo,
@@ -161,15 +189,57 @@ class AssetSyncConfiguration {
         }
     }
 
+    private fun queueSeedCheckpoint(dynamo: DynamoDbClient, settings: AssetSyncSettings, runId: String) =
+        DynamoDbAssetBackfillCheckpoint(dynamo, settings.referenceTable, "queued:$runId", leaseDuration = Duration.ofMinutes(95))
+
+    private fun queueSeedScope(settings: AssetSyncSettings, carsTable: String): String =
+        sha256Hex(listOf(carsTable, settings.r2.endpoint, settings.r2.bucket).joinToString("\n").encodeToByteArray())
+
+    private suspend fun seedActiveQueue(
+        settings: AssetSyncSettings,
+        dynamo: DynamoDbClient,
+        carsTable: String,
+        runId: String,
+    ): JobResult = queueSeedCheckpoint(dynamo, settings, runId).use(queueSeedScope(settings, carsTable)) { after, complete, advance ->
+        if (complete) return@use AssetLookupResult("active vehicle queue already seeded")
+        val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
+        val photos = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable, backfillRunId = runId)
+        val reports = DynamoDbAssetCollectionQueue(
+            dynamo,
+            settings.referenceTable,
+            AssetCollectionKind.INSPECTION_REPORT,
+            backfillRunId = runId,
+        )
+        var cursor = after
+        var photoCount = 0
+        var reportCount = 0
+        do {
+            val page = reader.backfillPage(cursor, 100)
+            for (row in page.rows) {
+                val vehicle = row.vehicle ?: continue
+                if (vehicle.imageUrls.any(String::isNotBlank) && photos.seed(vehicle)) photoCount++
+                if (vehicle.inspectionSource()?.let(InspectionReportArchive::accepts) == true && reports.seed(vehicle)) reportCount++
+            }
+            if (!page.hasMore) {
+                advance(null, true)
+                break
+            }
+            cursor = page.rows.lastOrNull()?.carNumber ?: error("Active queue seed cursor did not advance")
+            advance(cursor, false)
+        } while (true)
+        AssetLookupResult("active queue seeded: $photoCount new photo tasks, $reportCount new inspection tasks")
+    }
+
     private suspend fun collectQueuedPhotos(
         settings: AssetSyncSettings,
         dynamo: DynamoDbClient,
         carsTable: String,
         requestGate: DynamoDbAssetRequestGate,
+        queueWorkerId: String?,
     ): JobResult {
         val source = requireNotNull(settings.vehicleSource) { "Configure the approved bcar.asset.vehicle-source" }
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
-        val queue = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable)
+        val queue = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable, backfillRunId = queueWorkerId)
         return r2Client(settings.r2).use { s3 ->
             val approved = mutableSetOf<AssetSource>()
             val fetcher = HttpAssetImageFetcher(
@@ -179,14 +249,33 @@ class AssetSyncConfiguration {
                 requestGate = requestGate,
             )
             val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
-            val archive = ArchiveAsset({ it in approved }, R2AssetArchiveStorage(s3, settings.r2.bucket), references)
+            val storage = R2AssetArchiveStorage(s3, settings.r2.bucket)
+            val archive = ArchiveAsset({ it in approved }, storage, references)
             AssetIncrementalJob(queue, reader::findActiveByCarNumber) { vehicle, observedAt ->
                 val requests = vehicle.imageRequests(source.baseUri).filter(fetcher::accepts)
                 approved.clear()
                 requests.mapTo(approved, AssetImageRequest::source)
-                val collector = AssetBackfillJob(fetcher, archive, { requests }, references, Clock.fixed(observedAt, ZoneOffset.UTC))
-                collector.execute(AssetBackfillPage(listOf(AssetBackfillRow(vehicle.carNumber, vehicle)), hasMore = false)) { _, _ -> }
-            }.execute(limit = 20)
+                val collector = AssetBackfillJob(
+                    fetcher,
+                    archive,
+                    { requests },
+                    references,
+                    Clock.fixed(observedAt, ZoneOffset.UTC),
+                    reusablePhotos = { car, sources ->
+                        if (queueWorkerId == null) {
+                            emptyMap()
+                        } else {
+                            references.findReusablePhotos(car, sources).filterValues { asset -> storage.hasPhoto(asset) }
+                        }
+                    },
+                )
+                val page = AssetBackfillPage(listOf(AssetBackfillRow(vehicle.carNumber, vehicle)), hasMore = false)
+                if (queueWorkerId == null) {
+                    collector.execute(page) { _, _ -> }
+                } else {
+                    withTimeout(360_000) { collector.execute(page) { _, _ -> } }
+                }
+            }.execute(limit = 20, stopAfter = queueWorkerId?.let { Instant.now().plus(Duration.ofMinutes(80)) })
         }
     }
 
@@ -202,6 +291,7 @@ class AssetSyncConfiguration {
         backfillId: String?,
         limit: Int,
         shard: Int?,
+        queueWorkerId: String?,
     ): JobResult {
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
         val selected = if (incremental || backfillId != null) {
@@ -222,11 +312,13 @@ class AssetSyncConfiguration {
         }
 
         return r2Client(settings.r2).use { s3 ->
+            val storage = R2AssetArchiveStorage(s3, settings.r2.bucket)
+            val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
             val collector = InspectionReportArchive(
                 ArchiveAsset(
                     InspectionReportArchive::canRetain,
-                    R2AssetArchiveStorage(s3, settings.r2.bucket),
-                    DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable),
+                    storage,
+                    references,
                     keyPrefix = "inspection/sha256",
                 ),
                 requestGate,
@@ -256,10 +348,11 @@ class AssetSyncConfiguration {
                 return@use backfillReports(collector, reader, checkpoint, scope, limit, shard)
             }
             val kind = AssetCollectionKind.INSPECTION_REPORT
-            val queue = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable, kind)
+            val queue = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable, kind, backfillRunId = queueWorkerId)
+            val reuse = queueWorkerId?.let { InspectionReportReuse(references::findInspectionHistory, storage::readInspection) }
             AssetIncrementalJob(queue, reader::findActiveByCarNumber, kind = kind) { vehicle, _ ->
-                archiveReport(collector, vehicle, skipMissing = true)
-            }.execute(limit = 10)
+                archiveReport(collector, vehicle, skipMissing = true, reuse = reuse)
+            }.execute(limit = 10, stopAfter = queueWorkerId?.let { Instant.now().plus(Duration.ofMinutes(80)) })
         }
     }
 
@@ -300,10 +393,13 @@ class AssetSyncConfiguration {
         collector: InspectionReportArchive,
         vehicle: AssetVehicle,
         skipMissing: Boolean,
+        reuse: InspectionReportReuse? = null,
     ): AssetBackfillResult {
         val source = vehicle.inspectionSource()?.takeIf(InspectionReportArchive::accepts)
             ?: return AssetBackfillResult(skipMissing, "no supported inspection report link")
         return try {
+            val existing = withTimeout(90_000) { reuse?.findComplete(source) }
+            if (existing != null) return AssetBackfillResult(true, "reused inspection report from R2")
             val report = withTimeout(90_000) { collector.collect(source) }
             val original = report.original.asset
             val snapshot = report.snapshot

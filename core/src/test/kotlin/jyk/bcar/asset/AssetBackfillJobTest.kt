@@ -28,6 +28,37 @@ class AssetBackfillJobTest {
     )
 
     @Test
+    fun reusesVerifiedPhotosAndFetchesOnlyUnarchivedSlots() = runTest {
+        val requested = mutableListOf<String>()
+        val observations = mutableListOf<CurrentVehiclePhotos>()
+        val saved = ArchivedAsset("saved-hash", "saved-key", "image/jpeg", 3)
+        val job = AssetBackfillJob(
+            { source, _ ->
+                requested += source.sourceUrl
+                FetchedAssetImage(byteArrayOf(1, 2, 3), "image/jpeg")
+            },
+            archive,
+            { it.imageRequests(baseUri) },
+            { observations += it },
+            reusablePhotos = { _, sources -> mapOf(sources.first() to saved) },
+        )
+
+        val result = job.execute(AssetBackfillPage(rows.take(2), hasMore = false)) { _, _ -> }
+
+        assertTrue(result.success)
+        assertContains(result.message, "2 reused photos")
+        assertEquals(listOf("/b-2.jpg"), requested)
+        assertEquals("b", observations.single().carNumber)
+        assertEquals("saved-hash", observations.single().versionsByOrder[0])
+        assertEquals(
+            stored.values
+                .single()
+                .asset.sha256,
+            observations.single().versionsByOrder[1],
+        )
+    }
+
+    @Test
     fun resumesAtTheIncompleteVehicleAndDoesNotSaveItsCompletedImageTwice() = runTest {
         val attempts = mutableListOf<String>()
         val checkpoints = mutableListOf<Pair<String?, Boolean>>()

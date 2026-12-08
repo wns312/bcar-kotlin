@@ -15,7 +15,25 @@ class DynamoDbAssetCollectionQueue(
     private val tableName: String,
     private val kind: AssetCollectionKind = AssetCollectionKind.PHOTOS,
     private val clock: Clock = Clock.systemUTC(),
+    private val backfillRunId: String? = null,
 ) : AssetCollectionQueue {
+    private val queue = backfillRunId?.let { "asset-vehicle-queue:${kind.name.lowercase()}:$it" } ?: partition(kind)
+
+    suspend fun seed(vehicle: AssetVehicle): Boolean = withContext(Dispatchers.IO) {
+        requireNotNull(backfillRunId)
+        try {
+            client.putItem {
+                it
+                    .tableName(tableName)
+                    .item(requestItem(vehicle, kind, queue))
+                    .conditionExpression("attribute_not_exists(referenceId)")
+            }
+            true
+        } catch (_: ConditionalCheckFailedException) {
+            false
+        }
+    }
+
     override suspend fun ready(limit: Int): List<AssetCollectionRequest> = withContext(Dispatchers.IO) {
         client
             .queryPaginator {
@@ -25,7 +43,7 @@ class DynamoDbAssetCollectionQueue(
                     .filterExpression(
                         "(attribute_not_exists(retryAfter) OR retryAfter <= :now) AND " +
                             "(attribute_not_exists(leaseUntil) OR leaseUntil <= :now)",
-                    ).expressionAttributeValues(mapOf(":queue" to AttributeValue.fromS(partition(kind)), ":now" to number(clock.millis())))
+                    ).expressionAttributeValues(mapOf(":queue" to AttributeValue.fromS(queue), ":now" to number(clock.millis())))
                     .consistentRead(true)
             }.items()
             .asSequence()
@@ -47,7 +65,7 @@ class DynamoDbAssetCollectionQueue(
             client.updateItem {
                 it
                     .tableName(tableName)
-                    .key(key(request.carNumber, kind))
+                    .key(key(request.carNumber, queue))
                     .conditionExpression(
                         "generation = :generation AND (attribute_not_exists(leaseUntil) OR leaseUntil <= :now) AND " +
                             "(attribute_not_exists(retryAfter) OR retryAfter <= :now)",
@@ -55,7 +73,10 @@ class DynamoDbAssetCollectionQueue(
                     .expressionAttributeValues(
                         ownerValues(
                             lease,
-                        ) + mapOf(":now" to number(now.toEpochMilli()), ":until" to number(now.plus(LEASE).toEpochMilli())),
+                        ) + mapOf(
+                            ":now" to number(now.toEpochMilli()),
+                            ":until" to number(now.plus(if (backfillRunId == null) LEASE else BACKFILL_LEASE).toEpochMilli()),
+                        ),
                     )
             }
             lease
@@ -68,7 +89,7 @@ class DynamoDbAssetCollectionQueue(
         client.deleteItem {
             it
                 .tableName(tableName)
-                .key(key(lease.request.carNumber, kind))
+                .key(key(lease.request.carNumber, queue))
                 .conditionExpression(OWNER_CONDITION)
                 .expressionAttributeValues(ownerValues(lease))
         }
@@ -78,7 +99,7 @@ class DynamoDbAssetCollectionQueue(
         client.updateItem {
             it
                 .tableName(tableName)
-                .key(key(lease.request.carNumber, kind))
+                .key(key(lease.request.carNumber, queue))
                 .conditionExpression(OWNER_CONDITION)
                 .updateExpression("SET retryAfter = :retryAfter REMOVE leaseOwner, leaseUntil")
                 .expressionAttributeValues(ownerValues(lease) + (":retryAfter" to number(clock.instant().plus(RETRY_DELAY).toEpochMilli())))
@@ -98,6 +119,7 @@ class DynamoDbAssetCollectionQueue(
 
         // The lease exceeds the 15-minute incremental Batch timeout.
         private val LEASE = Duration.ofMinutes(16)
+        private val BACKFILL_LEASE = Duration.ofMinutes(95)
         private val RETRY_DELAY = Duration.ofMinutes(30)
 
         fun enqueue(tableName: String, vehicle: AssetVehicle, kind: AssetCollectionKind): TransactWriteItem = TransactWriteItem
@@ -105,13 +127,7 @@ class DynamoDbAssetCollectionQueue(
             .put {
                 it
                     .tableName(tableName)
-                    .item(
-                        key(vehicle.carNumber, kind) + mapOf(
-                            "sourceListingId" to AttributeValue.fromS(vehicle.listingId),
-                            fingerprintAttribute(kind) to AttributeValue.fromS(checkNotNull(kind.fingerprint(vehicle))),
-                            "generation" to AttributeValue.fromS(UUID.randomUUID().toString()),
-                        ),
-                    )
+                    .item(requestItem(vehicle, kind, partition(kind)))
             }.build()
 
         private fun partition(kind: AssetCollectionKind) = when (kind) {
@@ -124,8 +140,15 @@ class DynamoDbAssetCollectionQueue(
             AssetCollectionKind.INSPECTION_REPORT -> "reportUrlHash"
         }
 
-        private fun key(carNumber: String, kind: AssetCollectionKind) = mapOf(
-            "listingId" to AttributeValue.fromS(partition(kind)),
+        private fun requestItem(vehicle: AssetVehicle, kind: AssetCollectionKind, queue: String) =
+            key(vehicle.carNumber, queue) + mapOf(
+                "sourceListingId" to AttributeValue.fromS(vehicle.listingId),
+                fingerprintAttribute(kind) to AttributeValue.fromS(checkNotNull(kind.fingerprint(vehicle))),
+                "generation" to AttributeValue.fromS(UUID.randomUUID().toString()),
+            )
+
+        private fun key(carNumber: String, queue: String) = mapOf(
+            "listingId" to AttributeValue.fromS(queue),
             "referenceId" to AttributeValue.fromS(carNumber),
         )
 

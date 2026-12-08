@@ -56,6 +56,15 @@ resource "aws_iam_role_policy" "asset_backfill" {
       },
       {
         Effect   = "Allow"
+        Action   = ["dynamodb:Query"]
+        Resource = aws_dynamodb_table.asset_references[0].arn
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["asset-vehicle-queue:*"] }
+          Null                      = { "dynamodb:LeadingKeys" = "false" }
+        }
+      },
+      {
+        Effect   = "Allow"
         Action   = ["batch:TerminateJob"]
         Resource = "arn:aws:batch:${var.region}:${data.aws_caller_identity.asset_backfill[0].account_id}:job/*"
         Condition = {
@@ -94,6 +103,7 @@ resource "aws_sfn_state_machine" "asset_backfill" {
     workflow_name    = local.asset_backfill_name
     batch_queue      = aws_batch_job_queue.main.arn
     batch_definition = aws_batch_job_definition.asset_shard[0].arn
+    references_table = aws_dynamodb_table.asset_references[0].name
   })
 
   depends_on = [aws_iam_role_policy.asset_backfill]

@@ -28,6 +28,7 @@ class AssetBackfillJob(
     private val currentPhotos: CurrentVehiclePhotoWriter? = null,
     private val clock: Clock = Clock.systemUTC(),
     private val refreshVehicle: suspend (AssetVehicle) -> AssetVehicle? = { it },
+    private val reusablePhotos: suspend (AssetVehicle, List<AssetSource>) -> Map<AssetSource, ArchivedAsset> = { _, _ -> emptyMap() },
 ) {
     suspend fun execute(
         page: AssetBackfillPage,
@@ -65,7 +66,20 @@ class AssetBackfillJob(
                 val archived = mutableListOf<AssetReference>()
                 val requests = requestsFor(vehicle)
                 counts.excluded += vehicle.imageUrls.count(String::isNotBlank) - requests.size
+                val known = try {
+                    reusablePhotos(vehicle, requests.map(AssetImageRequest::source))
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    return counts.result("paused on ${ex.javaClass.simpleName}", success = false)
+                }
                 for (request in requests) {
+                    val saved = known[request.source]
+                    if (saved != null) {
+                        archived += AssetReference(request.source, saved, observedAt)
+                        counts.reused++
+                        continue
+                    }
                     try {
                         val image = fetcher.fetch(request.source, request.baseUri)
                         archived.add(archive.execute(request.source, image.bytes, image.contentType, image.fetchedUrl))
@@ -84,7 +98,9 @@ class AssetBackfillJob(
                         return counts.result("paused on ${ex.javaClass.simpleName}", success = false)
                     }
                 }
-                currentPhotos?.saveCurrent(vehicle.observedPhotos(observedAt, archived))
+                if (known.isEmpty() || archived.size > known.size) {
+                    currentPhotos?.saveCurrent(vehicle.observedPhotos(observedAt, archived))
+                }
             }
             advance(row.carNumber, false)
             counts.vehicles++
@@ -100,13 +116,15 @@ private class AssetBackfillCounts {
     var excluded = 0
     var missing = 0
     var empty = 0
+    var reused = 0
 
     fun result(state: String, success: Boolean = true, sourceStatus: Int? = null): AssetBackfillResult {
         val emptyResponses = if (empty > 0) "$empty empty at source, " else ""
+        val reusedPhotos = if (reused > 0) "$reused reused photos, " else ""
         return AssetBackfillResult(
             success = success,
             message = "backfill: scanned $vehicles rows, archived $archived images ($archivedBytes bytes), " +
-                "$missing missing at source, $excluded URLs outside the allowlist, $emptyResponses$state",
+                "$missing missing at source, $excluded URLs outside the allowlist, $emptyResponses$reusedPhotos$state",
             sourceStatus = sourceStatus,
         )
     }
