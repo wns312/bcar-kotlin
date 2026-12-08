@@ -17,6 +17,7 @@ class HttpAssetImageFetcher internal constructor(
     upgradeHttp: Boolean = false,
     requestDelay: Duration = Duration.ZERO,
     requestGate: DynamoDbAssetRequestGate? = null,
+    hostRequestGates: Map<String, DynamoDbAssetRequestGate> = emptyMap(),
     private val get: (URI) -> HttpClient.ResponseReceiver<*>,
 ) : AssetImageFetcher {
     constructor(
@@ -27,6 +28,7 @@ class HttpAssetImageFetcher internal constructor(
         upgradeHttp: Boolean = false,
         requestDelay: Duration = Duration.ZERO,
         requestGate: DynamoDbAssetRequestGate? = null,
+        hostRequestGates: Map<String, DynamoDbAssetRequestGate> = emptyMap(),
     ) : this(
         allowedHosts,
         canFetch,
@@ -35,10 +37,20 @@ class HttpAssetImageFetcher internal constructor(
         upgradeHttp,
         requestDelay,
         requestGate,
+        hostRequestGates,
         HttpAssetDownloader.imageRequestClient(),
     )
 
-    private val downloader = HttpAssetDownloader(allowedHosts, maxBytes, timeout, upgradeHttp, requestDelay, requestGate, get)
+    private val downloader = HttpAssetDownloader(
+        allowedHosts,
+        maxBytes,
+        timeout,
+        upgradeHttp,
+        requestDelay,
+        requestGate,
+        hostRequestGates,
+        get,
+    )
 
     override suspend fun fetch(source: AssetSource, baseUri: URI): FetchedAssetImage {
         require(source.type == AssetType.VEHICLE_IMAGE) { "Only vehicle images are supported" }

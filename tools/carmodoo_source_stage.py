@@ -115,7 +115,10 @@ def photo_list(detail, url, site):
     images = detail.select('a[name^="#imageB"] img[src]') or detail.select('img[name^="small_img_"][src]')
     photos = []
     for image in images:
-        photo = urljoin(url, image["src"])
+        src = image["src"].strip()
+        if not src:
+            continue
+        photo = urljoin(url, src)
         parts = urlsplit(photo)
         if (
             parts.scheme in {"http", "https"} and parts.username is None and parts.password is None

@@ -1,5 +1,6 @@
 package jyk.bcar.asset
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import java.net.URI
@@ -43,12 +44,20 @@ class InspectionReportArchiveTest {
             "/js/report.js" to ("application/javascript" to script),
         )
         val requested = mutableListOf<URI>()
+        var active = 0
+        var maxActive = 0
         val collector = InspectionReportArchive(
             { base, url, permitted ->
                 val uri = base.resolve(url)
                 assertTrue(permitted(uri))
                 requested += uri
                 val (type, bytes) = responses.getValue(uri.path)
+                if (uri.path != "/carCheck/carmodooPrint.do") {
+                    active++
+                    maxActive = maxOf(active, maxActive)
+                    delay(20)
+                    active--
+                }
                 DownloadedAsset(uri, bytes, type)
             },
             ArchiveAsset(
@@ -66,6 +75,7 @@ class InspectionReportArchiveTest {
                 },
                 keyPrefix = "inspection/sha256",
             ),
+            downloadConcurrency = 3,
         )
         val first = collector.collect(source)
         val second = collector.collect(source)
@@ -99,6 +109,7 @@ class InspectionReportArchiveTest {
         assertTrue(view.contains("data:application/javascript;charset=UTF-8;base64,"))
         assertTrue(view.contains("setInspectionData()"))
         assertEquals(2, requested.count { it.path == "/data/__check/report.png" })
+        assertEquals(3, maxActive)
     }
 
     @Test

@@ -19,13 +19,14 @@ class DynamoDbAssetCollectionQueue(
 ) : AssetCollectionQueue {
     private val queue = backfillRunId?.let { "asset-vehicle-queue:${kind.name.lowercase()}:$it" } ?: partition(kind)
 
-    suspend fun seed(vehicle: AssetVehicle): Boolean = withContext(Dispatchers.IO) {
+    suspend fun seed(vehicle: AssetVehicle, sourceVehicle: AssetVehicle? = null): Boolean = withContext(Dispatchers.IO) {
         requireNotNull(backfillRunId)
+        require(sourceVehicle == null || sourceVehicle.carNumber == vehicle.carNumber)
         try {
             client.putItem {
                 it
                     .tableName(tableName)
-                    .item(requestItem(vehicle, kind, queue))
+                    .item(requestItem(vehicle, kind, queue, sourceVehicle) + sourceItem(sourceVehicle))
                     .conditionExpression("attribute_not_exists(referenceId)")
             }
             true
@@ -48,12 +49,22 @@ class DynamoDbAssetCollectionQueue(
             }.items()
             .asSequence()
             .take(limit)
-            .map {
+            .map { item ->
+                val carNumber = item.getValue("referenceId").s()
                 AssetCollectionRequest(
-                    carNumber = it.getValue("referenceId").s(),
-                    listingId = it.getValue("sourceListingId").s(),
-                    fingerprint = it.getValue(fingerprintAttribute(kind)).s(),
-                    generation = it.getValue("generation").s(),
+                    carNumber = carNumber,
+                    listingId = item.getValue("sourceListingId").s(),
+                    fingerprint = item.getValue(fingerprintAttribute(kind)).s(),
+                    generation = item.getValue("generation").s(),
+                    sourceVehicle = item["mirrorSource"]?.s()?.let { sourceKey ->
+                        AssetVehicle(
+                            carNumber,
+                            item.getValue("mirrorListing").s(),
+                            item["mirrorImages"]?.l().orEmpty().map(AttributeValue::s),
+                            item["mirrorReport"]?.s(),
+                            sourceKey,
+                        )
+                    },
                 )
             }.toList()
     }
@@ -114,6 +125,16 @@ class DynamoDbAssetCollectionQueue(
         }
     }
 
+    private fun sourceItem(source: AssetVehicle?): Map<String, AttributeValue> = buildMap {
+        if (source == null) return@buildMap
+        put("mirrorSource", AttributeValue.fromS(source.sourceKey))
+        put("mirrorListing", AttributeValue.fromS(source.detailPageNum))
+        when (kind) {
+            AssetCollectionKind.PHOTOS -> put("mirrorImages", AttributeValue.fromL(source.imageUrls.map(AttributeValue::fromS)))
+            AssetCollectionKind.INSPECTION_REPORT -> put("mirrorReport", AttributeValue.fromS(checkNotNull(source.inspectionReportUrl)))
+        }
+    }
+
     companion object {
         private const val OWNER_CONDITION = "generation = :generation AND leaseOwner = :owner"
 
@@ -140,10 +161,12 @@ class DynamoDbAssetCollectionQueue(
             AssetCollectionKind.INSPECTION_REPORT -> "reportUrlHash"
         }
 
-        private fun requestItem(vehicle: AssetVehicle, kind: AssetCollectionKind, queue: String) =
+        private fun requestItem(vehicle: AssetVehicle, kind: AssetCollectionKind, queue: String, source: AssetVehicle? = null) =
             key(vehicle.carNumber, queue) + mapOf(
                 "sourceListingId" to AttributeValue.fromS(vehicle.listingId),
-                fingerprintAttribute(kind) to AttributeValue.fromS(checkNotNull(kind.fingerprint(vehicle))),
+                fingerprintAttribute(kind) to AttributeValue.fromS(
+                    if (source == null) checkNotNull(kind.fingerprint(vehicle)) else vehicle.assetLinkFingerprint(),
+                ),
                 "generation" to AttributeValue.fromS(UUID.randomUUID().toString()),
             )
 

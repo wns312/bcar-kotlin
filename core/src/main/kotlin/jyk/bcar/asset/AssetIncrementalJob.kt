@@ -13,6 +13,7 @@ data class AssetCollectionRequest(
     val listingId: String,
     val fingerprint: String,
     val generation: String,
+    val sourceVehicle: AssetVehicle? = null,
 )
 
 data class AssetCollectionLease(
@@ -53,7 +54,7 @@ class AssetIncrementalJob(
     private val readActiveVehicle: suspend (String) -> AssetVehicle?,
     private val clock: Clock = Clock.systemUTC(),
     private val kind: AssetCollectionKind = AssetCollectionKind.PHOTOS,
-    private val archiveVehicle: suspend (AssetVehicle, Instant) -> AssetBackfillResult,
+    private val archiveVehicle: suspend (source: AssetVehicle, active: AssetVehicle, observedAt: Instant) -> AssetBackfillResult,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
 
@@ -71,14 +72,17 @@ class AssetIncrementalJob(
                 claimed = true
                 val observedAt = clock.instant()
                 val vehicle = readActiveVehicle(request.carNumber)
-                if (vehicle == null || vehicle.listingId != request.listingId || kind.fingerprint(vehicle) != request.fingerprint) {
+                val fingerprint = vehicle?.let {
+                    if (request.sourceVehicle == null) kind.fingerprint(it) else it.assetLinkFingerprint()
+                }
+                if (vehicle == null || vehicle.listingId != request.listingId || fingerprint != request.fingerprint) {
                     queue.acknowledge(lease)
                     replaced++
                     continue
                 }
 
                 val result = try {
-                    archiveVehicle(vehicle, observedAt)
+                    archiveVehicle(request.sourceVehicle ?: vehicle, vehicle, observedAt)
                 } catch (_: TimeoutCancellationException) {
                     currentCoroutineContext().ensureActive()
                     AssetBackfillResult(false, "${kind.logName} collection timed out")
@@ -101,7 +105,8 @@ class AssetIncrementalJob(
 
         val paused = pausedStatus?.let { ", paused on source HTTP $it" }.orEmpty()
         return object : JobResult {
-            override val success = deferred == 0
+            // Backfill workers leave deferred rows for the state machine to pick up after retryAfter.
+            override val success = deferred == 0 || (stopAfter != null && pausedStatus == null)
             override val message = "incremental ${kind.logName} collection: " +
                 "$archived processed, $replaced superseded, $deferred deferred$paused"
         }
