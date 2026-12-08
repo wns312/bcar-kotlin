@@ -133,12 +133,22 @@ def attach_archives(catalog, cars, references, read_object, assets):
     return attached
 
 
-def connect(region, cars_table, reference_table, secret_id):
+def connect_tables(region, cars_table, reference_table):
+    import boto3
+    from botocore.config import Config
+
+    dynamo = boto3.session.Session().resource(
+        "dynamodb", region_name=region, config=Config(connect_timeout=5, read_timeout=15),
+    )
+    return dynamo.Table(cars_table), dynamo.Table(reference_table)
+
+
+def connect_storage(region, cars_table, reference_table, secret_id, *, for_writes=False):
     import boto3
     from botocore.config import Config
 
     aws_config = Config(connect_timeout=5, read_timeout=15)
-    dynamo = boto3.resource("dynamodb", region_name=region, config=aws_config)
+    cars, references = connect_tables(region, cars_table, reference_table)
     secrets = boto3.client("secretsmanager", region_name=region, config=aws_config)
     secret = json.loads(secrets.get_secret_value(SecretId=secret_id)["SecretString"])
     key_prefix = "bcar.asset.r2."
@@ -153,9 +163,16 @@ def connect(region, cars_table, reference_table, secret_id):
         region_name="auto",
         aws_access_key_id=secret[key_prefix + "access-key-id"],
         aws_secret_access_key=secret[key_prefix + "secret-access-key"],
-        config=Config(connect_timeout=5, read_timeout=15, s3={"addressing_style": "path"}),
+        config=Config(
+            connect_timeout=5, read_timeout=15, max_pool_connections=24, s3={"addressing_style": "path"},
+            **({"request_checksum_calculation": "when_required"} if for_writes else {}),
+        ),
     )
 
+    return cars, references, s3, bucket
+
+
+def object_reader(s3, bucket):
     def read_object(key):
         response = s3.get_object(Bucket=bucket, Key=key)
         stream = response["Body"]
@@ -164,7 +181,12 @@ def connect(region, cars_table, reference_table, secret_id):
         finally:
             stream.close()
 
-    return dynamo.Table(cars_table), dynamo.Table(reference_table), read_object
+    return read_object
+
+
+def connect(region, cars_table, reference_table, secret_id):
+    cars, references, s3, bucket = connect_storage(region, cars_table, reference_table, secret_id)
+    return cars, references, object_reader(s3, bucket)
 
 
 def main():

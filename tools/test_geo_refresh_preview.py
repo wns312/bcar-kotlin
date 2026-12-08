@@ -1,0 +1,119 @@
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from botocore.exceptions import ClientError
+
+from geo_preview_release import POINTER, publish
+from geo_refresh_preview import prepare_catalog, photo_list_hash
+
+
+def car(number, listing):
+    return {
+        "carNumber": number, "detailPageNum": listing, "isActive": True, "company": "기아",
+        "title": "기아 모닝", "price": 700,
+        "detail": {"modelYear": "2021-01", "mileage": 35500, "fuelType": "휘발유", "category": "경차",
+                   "images": ["/photo.jpg"]},
+    }
+
+
+class Cars:
+    def __init__(self):
+        self.rows = {"test-a": car("test-a", "111"), "test-b": car("test-b", "222")}
+
+    def scan(self, **_):
+        # A car can become inactive after the scan's response was prepared.
+        return {"Items": [dict(row, isActive=True) for row in self.rows.values()]}
+
+    def get_item(self, Key, **_):
+        return {"Item": self.rows[Key["carNumber"]]}
+
+
+class Photos:
+    def __init__(self):
+        self.stale = False
+
+    def get_item(self, Key, **_):
+        if Key["listingId"].endswith("222") and self.stale:
+            return {"Item": {"carNumber": "test-b", "photoListHash": photo_list_hash(["/old.jpg"]),
+                             "versionsByOrder": {"0": "0" * 64}}}
+        return {}
+
+    def query(self, ExpressionAttributeValues, **_):
+        value = hashlib.sha256(ExpressionAttributeValues[":listing"].encode()).hexdigest()
+        return {"Items": [{
+            "sha256": value, "objectKey": f"assets/sha256/{value[:2]}/{value}",
+            "contentType": "image/jpeg", "order": 0, "sourceUrl": "/photo.jpg",
+            "collectedAt": "2026-12-08T01:00:00Z",
+        }]}
+
+
+class Bucket:
+    def __init__(self):
+        self.objects = {}
+        self.reject = None
+
+    def get_object(self, Key, **_):
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        return {"Body": io.BytesIO(self.objects[Key]), "ETag": '"' + hashlib.sha256(self.objects[Key]).hexdigest() + '"'}
+
+    def head_object(self, Key, **_):
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+
+    def put_object(self, Key, Body, IfMatch=None, IfNoneMatch=None, **_):
+        if self.reject and Key != POINTER:
+            raise RuntimeError("Upload failed")
+        if IfNoneMatch and Key in self.objects:
+            raise ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")
+        if IfMatch:
+            assert IfMatch == self.get_object(Key)["ETag"]
+        self.objects[Key] = Body
+
+
+class RefreshTest(unittest.TestCase):
+    def test_rechecks_active_vehicles_and_never_falls_back_from_a_stale_pointer(self):
+        cars, photos = Cars(), Photos()
+        with tempfile.TemporaryDirectory() as directory:
+            prepare = lambda: prepare_catalog(cars, photos, None, Path(directory), b"x" * 32)[0]["listings"]
+            before = prepare()
+            self.assertEqual(2, len(before))
+            self.assertTrue(all("sourceVehicleNumber" not in entry for entry in before))
+            cars.rows["test-a"]["isActive"] = False
+            self.assertEqual([before[1]], prepare())
+            photos.stale = True
+            self.assertEqual([], prepare())
+
+    def test_publish_replaces_routes_and_leaves_the_last_pointer_on_failed_upload(self):
+        bucket = Bucket()
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            removed = site / "cars" / "v12345" / "index.html"
+            removed.parent.mkdir(parents=True)
+            removed.write_text("previous vehicle")
+            (site / "index.html").write_text("old homepage")
+            self.assertTrue(publish(bucket, "private", site))
+            old = bucket.objects[POINTER]
+            self.assertFalse(publish(bucket, "private", site))
+            removed.unlink()
+            (site / "index.html").write_text("new homepage")
+            bucket.reject = True
+            with self.assertRaisesRegex(RuntimeError, "Upload failed"):
+                publish(bucket, "private", site)
+            self.assertEqual(old, bucket.objects[POINTER])
+            bucket.reject = False
+            self.assertTrue(publish(bucket, "private", site))
+            pointer = json.loads(bucket.objects[POINTER])
+            routes = {
+                entry for index in pointer["routes"].values()
+                for entry in json.loads(bucket.objects[f"geo-preview/inventory/objects/{index}"])
+            }
+            self.assertEqual({"index.html"}, routes)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,8 @@ export interface Env {
   GEO_INBOX_ENABLED?: string;
   GEO_EVENTS_ENABLED?: string;
   GEO_PUBLIC_ORIGIN?: string;
+  GEO_PREVIEW_BUCKET?: R2Bucket;
+  GEO_REVIEW_EMAILS?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   ACCESS_ADMIN_EMAILS?: string;

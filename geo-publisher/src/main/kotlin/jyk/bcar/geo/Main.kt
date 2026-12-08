@@ -8,25 +8,32 @@ import java.nio.file.LinkOption
 import kotlin.io.path.Path
 
 fun main(args: Array<String>) {
-    val usage = "Usage: geo-publisher --sample <new-output-dir> or geo-publisher <catalog.json> <approved-asset-dir> <new-output-dir>"
+    val usage = "Usage: geo-publisher --sample <new-output-dir> or geo-publisher [--private-r2] <catalog.json> <asset-dir> <new-output-dir>"
     if (args.contentEquals(arrayOf("--help"))) {
         println(usage)
         return
     }
 
     val sample = args.firstOrNull() == "--sample"
-    require(args.size == if (sample) 2 else 3) { usage }
+    val privateR2 = args.firstOrNull() == "--private-r2"
+    val offset = if (privateR2) 1 else 0
+    require(args.size == if (sample) 2 else 3 + offset) { usage }
     val json = jacksonObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
-    val source = if (sample) resource("sample/catalog.json") else Files.newInputStream(Path(args[0]))
+    val source = if (sample) resource("sample/catalog.json") else Files.newInputStream(Path(args[offset]))
     val input = source.use { json.readValue<CatalogInput>(it) }
     val catalog = CatalogProjector(sample).project(input)
     val output = Path(args.last())
 
-    StaticPublisher(json) { file ->
+    if (privateR2) {
+        require(catalog.baseUrl.toString() == "https://inventory.bcar-geo-inventory-review.pages.dev/") {
+            "Private R2 output requires the authorized inventory review host"
+        }
+    }
+    StaticPublisher(json, privateR2 = privateR2) { file ->
         if (sample) {
             resource("sample/$file")
         } else {
-            val asset = Path(args[1]).resolve(file)
+            val asset = Path(args[offset + 1]).resolve(file)
             require(Files.isRegularFile(asset, LinkOption.NOFOLLOW_LINKS)) { "Missing approved asset: $file" }
             Files.newInputStream(asset, LinkOption.NOFOLLOW_LINKS)
         }
