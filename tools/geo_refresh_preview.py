@@ -16,6 +16,7 @@ import tempfile
 from threading import local
 
 from geo_attach_inspection_archives import attach_archives, connect_storage, connect_tables, object_reader
+from geo_photo_review import review_gallery
 from geo_preview_release import id_key, publish
 
 ORIGIN = "https://inventory.bcar-geo-inventory-review.pages.dev/"
@@ -172,7 +173,10 @@ def eligible_rows(cars, source_ids):
         yield row
 
 
-def prepare_catalog(cars, references, read_object, assets, salt, source_ids=(), limit=None, tables_for_worker=None):
+def prepare_catalog(
+    cars, references, read_object, assets, salt, source_ids=(), limit=None, tables_for_worker=None,
+    include_reports=True,
+):
     workers = local()
 
     def project(row):
@@ -191,7 +195,10 @@ def prepare_catalog(cars, references, read_object, assets, salt, source_ids=(), 
         entry = listing_for(latest, photos, salt)
         if entry is None:
             return None
-        attached = attach_archives({"listings": [entry]}, current_cars, current_references, read_object, assets)
+        attached = (
+            attach_archives({"listings": [entry]}, current_cars, current_references, read_object, assets)
+            if include_reports else 0
+        )
         return entry, attached
 
     listings = []
@@ -227,13 +234,19 @@ def main():
     args.add_argument("--limit", type=int)
     args.add_argument("--publish", action="store_true")
     args.add_argument("--output", type=Path)
+    args.add_argument("--ocr-limit", type=int, default=0, help="maximum new photo hashes to inspect")
+    args.add_argument("--ocr-only", action="store_true", help="report OCR counts without writing a release or cache")
     options = args.parse_args()
     if options.limit is not None and options.limit < 1:
         args.error("--limit must be positive")
     if len(options.source_listing) > 100 or not all(SOURCE_ID.fullmatch(value) for value in options.source_listing):
         args.error("Provide at most 100 numeric --source-listing values")
-    if not options.publish and options.output is None:
-        args.error("Choose --output for a local build or --publish for the private preview")
+    if options.ocr_limit < 0 or (options.ocr_only and options.ocr_limit == 0):
+        args.error("Provide a positive --ocr-limit for --ocr-only")
+    if options.ocr_only and (options.publish or options.output is not None):
+        args.error("--ocr-only cannot write a preview")
+    if not (options.publish or options.output is not None or options.ocr_only):
+        args.error("Choose --output, --publish or --ocr-only")
     if options.publish and (options.limit is not None or options.source_listing):
         args.error("Restricted builds may only be written to a local output directory")
 
@@ -248,14 +261,21 @@ def main():
         catalog, reports = prepare_catalog(
             cars, references, object_reader(s3, bucket), assets, salt, options.source_listing, options.limit,
             tables_for_worker=lambda: connect_tables(options.region, options.cars_table, options.reference_table),
+            include_reports=not options.ocr_only,
         )
+        stats, exclusions = review_gallery(
+            catalog["listings"], s3, bucket, limit=options.ocr_limit, persist=options.publish,
+        )
+        print(f"GEO photo review {json.dumps(stats, sort_keys=True)}", flush=True)
+        if options.ocr_only:
+            return
         source = base / "catalog.json"
         source.write_text(json.dumps(catalog, ensure_ascii=False))
         output = options.output.resolve() if options.output else base / "site"
         arguments = f'--private-r2 "{source}" "{assets}" "{output}"'
         subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
         if options.publish:
-            publish(s3, bucket, output)
+            publish(s3, bucket, output, photo_exclusions={"listings": exclusions, "pending": stats["pending"]})
         print(f"Prepared {len(catalog['listings'])} active listings with archived photos and {reports} inspection reports.")
 
 

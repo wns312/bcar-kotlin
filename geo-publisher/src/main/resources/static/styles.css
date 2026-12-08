@@ -752,6 +752,14 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
 
 .vehicle-image { display: block; object-fit: cover; }
 
+.vehicle-photo.missing-photo {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.gallery-open:disabled { cursor: default; }
+.gallery-open:disabled .zoom { display: none; }
+
 .card-photo>.vehicle-photo {
   position: absolute;
   left: 0;

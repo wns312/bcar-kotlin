@@ -96,9 +96,15 @@ class RefreshTest(unittest.TestCase):
             removed.parent.mkdir(parents=True)
             removed.write_text("previous vehicle")
             (site / "index.html").write_text("old homepage")
-            self.assertTrue(publish(bucket, "private", site))
+            report = {"pending": 5, "listings": [{"listingId": "v12345", "excluded": 2, "total": 2}]}
+            report_path = "_geo-photo-exclusions.json"
+            self.assertTrue(publish(bucket, "private", site, photo_exclusions=report))
             old = bucket.objects[POINTER]
-            self.assertFalse(publish(bucket, "private", site))
+            partition = hashlib.sha256(report_path.encode()).hexdigest()[:2]
+            old_route = json.loads(bucket.objects[f"geo-preview/inventory/objects/{json.loads(old)['routes'][partition]}"])
+            self.assertEqual(report, json.loads(bucket.objects[f"geo-preview/inventory/objects/{old_route[report_path]}"]))
+            self.assertFalse((site / report_path).exists())
+            self.assertFalse(publish(bucket, "private", site, photo_exclusions=report))
             removed.unlink()
             (site / "index.html").write_text("new homepage")
             bucket.reject = True

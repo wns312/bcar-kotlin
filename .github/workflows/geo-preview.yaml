@@ -33,8 +33,10 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
-          allowed-account-ids: '313736530215'
       - name: Generate and publish private inventory
         run: |
-          python -m pip install boto3==1.44.18
-          python tools/geo_refresh_preview.py --publish
+          test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y tesseract-ocr tesseract-ocr-kor
+          python -m pip install boto3==1.44.18 Pillow==13.0.0
+          python tools/geo_refresh_preview.py --publish --ocr-limit 300

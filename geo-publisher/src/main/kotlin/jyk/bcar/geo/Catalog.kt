@@ -143,6 +143,7 @@ internal enum class AccidentStatus(
 
 internal class CatalogProjector(
     private val sample: Boolean = false,
+    private val allowMissingPhotos: Boolean = false,
 ) {
     fun project(input: CatalogInput): PublicCatalog {
         val site = input.site
@@ -185,7 +186,7 @@ internal class CatalogProjector(
         val firstRegistration = input.firstRegistration?.let { runCatching { YearMonth.parse(it) }.getOrNull() } ?: return null
         val verifiedAt = input.verifiedAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
         val photos = input.photos.mapNotNull(::projectPhoto)
-        if (photos.isEmpty()) return null
+        if (photos.isEmpty() && (!allowMissingPhotos || input.photos.isNotEmpty())) return null
 
         return PublicListing(
             id,

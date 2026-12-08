@@ -147,6 +147,22 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `private preview keeps a listing when every photo has been filtered`() {
+        val input = CatalogInput(site, listOf(approved.copy(photos = emptyList())))
+        assertTrue(CatalogProjector().project(input).listings.isEmpty())
+        val catalog = CatalogProjector(allowMissingPhotos = true).project(input)
+        val output = directory.resolve("preview")
+        StaticPublisher(jacksonObjectMapper(), privateR2 = true) { error("No photo may be read") }.write(catalog, output)
+
+        val detail = output.resolve("cars/car42x/index.html").readText()
+        assertTrue("차량 사진 준비 중" in output.resolve("cars/index.html").readText())
+        assertTrue("차량 사진 준비 중" in detail)
+        assertTrue("전체화면으로 보기\" disabled" in detail)
+        assertTrue("이 차량 구매 상담" in detail)
+        assertFalse("data-photo-step" in detail || "\"image\":" in detail || "front.webp" in detail)
+    }
+
+    @Test
     fun `publishes verified inspection pages in their recorded order without an approval flag`() {
         val pages = listOf("report-b.webp", "report-a.png")
         val hash = "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"

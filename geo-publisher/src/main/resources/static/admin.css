@@ -35,4 +35,15 @@ table { width: 100%; border-collapse: collapse; white-space: nowrap; }
 caption { text-align: left; font-weight: 700; margin-bottom: 8px; }
 td, th { border-bottom: 1px solid #d8e1eb; padding: 8px; text-align: right; }
 td:first-child, th:first-child { text-align: left; }
+#photo-exclusions th:last-child, #photo-exclusions td:last-child { text-align: left; }
+#photo-exclusions th small { display: block; font-weight: 400; }
+#photo-exclusions .photo-exclusions-badge {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #713719;
+  background: #fff1e7;
+}
+#photo-exclusions-more { margin-top: 12px; }
 [hidden] { display: none !important; }

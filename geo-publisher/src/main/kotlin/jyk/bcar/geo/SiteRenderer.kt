@@ -11,7 +11,11 @@ internal class SiteRenderer(
     private val templateNames = listOf("page", "home", "inventory", "card", "feature", "detail", "inspection-report")
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
     private val escapedCatalogLabel = if (catalog.sample) "디자인 시안 · 예시 매물" else "공개 검토본"
-    private val featured = if (catalog.sample) catalog.listings.firstOrNull { it.id == "p4c8w2" } else catalog.listings.firstOrNull()
+    private val featured = if (catalog.sample) {
+        catalog.listings.firstOrNull { it.id == "p4c8w2" }
+    } else {
+        catalog.listings.firstOrNull { it.photos.isNotEmpty() }
+    }
     private val consultDisabled = if (catalog.listings.isEmpty()) " disabled" else ""
 
     fun home(): String {
@@ -40,11 +44,7 @@ internal class SiteRenderer(
     }
 
     fun inventory(base: String): String {
-        val hero = when {
-            catalog.sample -> "assets/hero.webp"
-            featured != null -> featured.photos.first().path
-            else -> null
-        }
+        val hero = if (catalog.sample) "assets/hero.webp" else featured?.photos?.firstOrNull()?.path
         val contents = render(
             "inventory",
             base,
@@ -82,6 +82,7 @@ internal class SiteRenderer(
             "options" to options(listing.options),
             "galleryControls" to galleryControls(listing.photos.size),
             "galleryThumbnails" to galleryThumbnails(listing.photos, base),
+            "zoomDisabled" to if (listing.photos.isEmpty()) " disabled" else "",
             "photoCaption" to if (catalog.sample) "<p class=\"photo-caption\">디자인 시안용 예시 사진</p>" else "",
             "inspectionReport" to inspectionReport(listing, base),
         )
@@ -105,7 +106,7 @@ internal class SiteRenderer(
                     "url" to url,
                 ),
             )
-            if (!catalog.sample) put("image", listing.photos.map { canonical(it.path) })
+            if (!catalog.sample && listing.photos.isNotEmpty()) put("image", listing.photos.map { canonical(it.path) })
         }
         return page(
             base,
@@ -183,7 +184,7 @@ internal class SiteRenderer(
         val image = if (catalog.sample && listing == featured) {
             "<img class=\"vehicle-photo vehicle-image\" src=\"${base}assets/hero.webp\" alt=\"$name\" width=\"1536\" height=\"1024\" fetchpriority=\"high\">"
         } else {
-            photo(listing.photos.first(), base)
+            primaryPhoto(listing, base)
         }
         return """
             <a class="home-image" href="$base${listing.path}" aria-label="$name 상세 보기">
@@ -219,8 +220,12 @@ internal class SiteRenderer(
         "body" to escape(listing.body),
         "fuel" to escape(listing.fuel),
         "catalogLabel" to escapedCatalogLabel,
-        "primaryPhoto" to photo(listing.photos.first(), base),
+        "primaryPhoto" to primaryPhoto(listing, base),
     )
+
+    private fun primaryPhoto(listing: PublicListing, base: String): String =
+        listing.photos.firstOrNull()?.let { photo(it, base) }
+            ?: "<span class=\"vehicle-photo missing-photo\">차량 사진 준비 중</span>"
 
     private fun photo(photo: PublicPhoto, base: String, lazy: Boolean = false): String {
         val src = "$base${photo.path}"
@@ -231,7 +236,7 @@ internal class SiteRenderer(
             "style=\"background-image:url('$src')\"></span>"
     }
 
-    private fun galleryControls(count: Int): String = if (count == 1) {
+    private fun galleryControls(count: Int): String = if (count < 2) {
         ""
     } else {
         """
@@ -244,7 +249,7 @@ internal class SiteRenderer(
     }
 
     private fun galleryThumbnails(photos: List<PublicPhoto>, base: String): String {
-        if (photos.size == 1) return ""
+        if (photos.size < 2) return ""
 
         return buildString {
             appendLine("<div class=\"gallery-thumbnails\" role=\"group\" aria-label=\"차량 사진 선택\">")
