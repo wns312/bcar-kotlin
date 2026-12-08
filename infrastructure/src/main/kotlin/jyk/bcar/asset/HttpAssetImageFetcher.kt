@@ -44,11 +44,24 @@ class HttpAssetImageFetcher internal constructor(
         require(source.type == AssetType.VEHICLE_IMAGE) { "Only vehicle images are supported" }
         val downloaded = downloader.fetch(baseUri, source.sourceUrl) { canFetch(source, it) }
         if (downloaded.bytes.isEmpty()) throw AssetSourceEmptyBodyException()
+        if (isMissingPhotoPage(downloaded.bytes)) throw AssetSourceHttpException(404, null)
         val contentType = withContext(Dispatchers.Default) { assetImageContentType(downloaded.bytes) }
         return FetchedAssetImage(downloaded.bytes, contentType, downloaded.uri.toASCIIString())
     }
 
     fun accepts(request: AssetImageRequest): Boolean = downloader.accepts(request.baseUri, request.source.sourceUrl)
+}
+
+private val MISSING_PHOTO_TITLE = Regex("<title>\\s*404\\s*-", RegexOption.IGNORE_CASE)
+private val MISSING_PHOTO_HEADING = Regex("<h2>\\s*404\\s*-", RegexOption.IGNORE_CASE)
+
+private fun isMissingPhotoPage(bytes: ByteArray): Boolean {
+    // The photo host can serve an IIS missing-file page with an HTTP 200 and an image MIME type.
+    if (bytes.size > 4_096) return false
+    val body = bytes.toString(Charsets.ISO_8859_1)
+    return body.contains("<html", ignoreCase = true) &&
+        MISSING_PHOTO_TITLE.containsMatchIn(body) &&
+        MISSING_PHOTO_HEADING.containsMatchIn(body)
 }
 
 private const val MAX_PIXELS = 20_000_000L
