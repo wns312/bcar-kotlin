@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -107,6 +108,56 @@ test("authenticated Pages routes reject absent, forged, expired, wrong-audience 
   assert.equal(accepted.status, 200);
   assert.equal(accepted.headers.get("Cache-Control"), "private, no-store");
   assert.equal(await accepted.text(), "admin test page");
+});
+
+test("private R2 refresh removes old detail pages and keeps demo access read only", async () => {
+  const review = new Miniflare(convertV4MiniflareOptions({
+    modules: true, modulesRoot: temporary, scriptPath: join(temporary, "index.js"),
+    cf: false, compatibilityDate: "2026-12-06",
+    r2Buckets: { GEO_PREVIEW_BUCKET: "test-geo" },
+    bindings: {
+      ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: application,
+      ACCESS_ADMIN_EMAILS: adminEmail, GEO_REVIEW_EMAILS: "demo@example.test",
+    },
+    outboundService: () => Response.json({ keys: [publicJwk] }),
+    serviceBindings: { ASSETS: () => new Response("legacy static page") },
+  }));
+  const prefix = "geo-preview/inventory";
+  const path = "cars/test001/index.html";
+  const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+  try {
+    const bucket = await review.getR2Bucket("GEO_PREVIEW_BUCKET");
+    const upload = async (value: string) => {
+      const hash = digest(value);
+      await bucket.put(`${prefix}/objects/${hash}`, value);
+      return hash;
+    };
+    const switchTo = async (pages: Record<string, string>) => {
+      const partitions = new Map<string, Record<string, string>>();
+      for (const [name, contents] of Object.entries(pages)) {
+        const key = digest(name).slice(0, 2);
+        const group = partitions.get(key) ?? {};
+        group[name] = await upload(contents);
+        partitions.set(key, group);
+      }
+      const routes = Object.fromEntries(await Promise.all([...partitions].map(async ([key, group]) =>
+        [key, await upload(JSON.stringify(group))])));
+      await bucket.put(`${prefix}/current.json`, JSON.stringify({ version: 1, routes }));
+    };
+    await switchTo({ "index.html": "active inventory", [path]: "active vehicle" });
+    const demoToken = await jwt("demo@example.test");
+    const headers = { "Cf-Access-Jwt-Assertion": demoToken };
+    const url = host + "/cars/test001/";
+    assert.equal((await review.dispatchFetch(url)).status, 401);
+    assert.equal(await (await review.dispatchFetch(url, { headers })).text(), "active vehicle");
+    assert.equal((await review.dispatchFetch(host + "/admin/", { headers })).status, 403);
+    assert.equal((await review.dispatchFetch(host + "/api/consultations", { headers, method: "POST" })).status, 403);
+    await switchTo({ "index.html": "updated inventory" });
+    assert.equal((await review.dispatchFetch(url, { headers })).status, 404);
+    assert.equal(await (await review.dispatchFetch(host, { headers })).text(), "updated inventory");
+  } finally {
+    await review.dispose();
+  }
 });
 
 test("consultation, duplicate receipt, catalog removal, status updates and redacted report", async () => {

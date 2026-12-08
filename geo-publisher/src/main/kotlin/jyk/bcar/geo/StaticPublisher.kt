@@ -12,6 +12,7 @@ import java.util.HexFormat
 
 internal class StaticPublisher(
     private val json: ObjectMapper,
+    private val privateR2: Boolean = false,
     private val openAsset: (String) -> InputStream,
 ) {
     fun write(catalog: PublicCatalog, output: Path) {
@@ -29,7 +30,11 @@ internal class StaticPublisher(
             if (catalog.sample) copy(stage, "assets/hero.webp", resource("sample/hero.webp"))
 
             for (photo in catalog.listings.flatMap(PublicListing::photos).distinctBy(PublicPhoto::file)) {
-                copy(stage, photo.path, openAsset(photo.file))
+                if (privateR2) {
+                    require(archivedFile.matches(photo.file) && photo.tile == null) { "Invalid archived preview photo" }
+                } else {
+                    copy(stage, photo.path, openAsset(photo.file))
+                }
             }
             writeText(stage, "index.html", renderer.home())
             writeText(stage, "cars/index.html", renderer.inventory("../"))
@@ -52,6 +57,7 @@ internal class StaticPublisher(
                 writeText(stage, "_geo-listings.json", json.writeValueAsString(catalog.listings.map(PublicListing::id)))
             }
             writeText(stage, "sitemap.xml", renderer.sitemap())
+            if (privateR2) writeText(stage, "robots.txt", "User-agent: *\nDisallow: /\n")
             Files.move(stage, destination)
         } finally {
             if (Files.exists(stage)) {
@@ -75,6 +81,7 @@ internal class StaticPublisher(
     }
 
     private companion object {
+        val archivedFile = Regex("[a-f0-9]{64}\\.(jpg|png|webp)")
         val staticAssets = listOf("styles.css", "app.js", "assets/pretendard.woff2", "assets/pretendard-license.txt")
         val pagesAssets = listOf("_routes.json", "admin/index.html", "admin.js", "admin.css")
     }

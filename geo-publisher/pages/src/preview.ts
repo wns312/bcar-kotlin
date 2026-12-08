@@ -1,0 +1,73 @@
+import { error, RequestError } from "./http.ts";
+import type { Env } from "./http.ts";
+
+const prefix = "geo-preview/inventory";
+const fingerprint = /^[0-9a-f]{64}$/;
+const regularPath = /^[a-zA-Z0-9_.\/-]+$/;
+const imageTypes = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" } as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function objectResponse(object: R2ObjectBody, head: boolean, type?: string): Promise<Response> {
+  const headers = new Headers({
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Robots-Tag": "noindex, nofollow",
+    "Content-Type": type ?? object.httpMetadata?.contentType ?? "application/octet-stream",
+  });
+  if (head) await object.body.cancel();
+  return new Response(head ? null : object.body, { headers });
+}
+
+export async function fromPreview(
+  bucket: R2Bucket | undefined,
+  pathname: string,
+  head = false,
+): Promise<Response | undefined> {
+  if (!bucket) return;
+  const pointer = await bucket.get(prefix + "/current.json");
+  if (!pointer) return;
+  const data: unknown = await pointer.json();
+  if (!isRecord(data) || data.version !== 1 || !isRecord(data.routes)) {
+    throw new RequestError(503, "preview_unavailable");
+  }
+
+  const asset = pathname.slice(1);
+  const photo = /^photos\/([a-f0-9]{64})\.(jpg|png|webp)$/.exec(asset);
+  if (photo) {
+    const [, hash, suffix] = photo;
+    const original = await bucket.get(`assets/sha256/${hash.slice(0, 2)}/${hash}`);
+    if (!original) return error(404, "not_found");
+    return objectResponse(original, head, imageTypes[suffix as keyof typeof imageTypes]);
+  }
+
+  const path = pathname.endsWith("/") ? asset + "index.html" : asset;
+  if (!regularPath.test(path) || path.split("/").some(part => !part || part === "." || part === "..")) {
+    return error(404, "not_found");
+  }
+  const urlWithoutSlash = /^(?:cars|reports)(?:\/[a-z][a-z0-9]{5,23})?$/.test(path);
+  const key = urlWithoutSlash ? path + "/index.html" : path;
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)));
+  const bucketId = hash[0].toString(16).padStart(2, "0");
+  const routesHash = data.routes[bucketId];
+  if (typeof routesHash !== "string" || !fingerprint.test(routesHash)) return error(404, "not_found");
+  const index = await bucket.get(prefix + "/objects/" + routesHash);
+  if (!index) throw new RequestError(503, "preview_unavailable");
+  const routes: unknown = await index.json();
+  const objectKey = isRecord(routes) && Object.hasOwn(routes, key) ? routes[key] : null;
+  if (typeof objectKey !== "string" || !fingerprint.test(objectKey)) return error(404, "not_found");
+  if (urlWithoutSlash) {
+    return new Response(null, { status: 308, headers: { Location: pathname + "/", "Cache-Control": "private, no-store" } });
+  }
+  const object = await bucket.get(prefix + "/objects/" + objectKey);
+  if (!object) throw new RequestError(503, "preview_unavailable");
+  return objectResponse(object, head);
+}
+
+export async function siteAsset(env: Env, origin: string, path: string): Promise<Response> {
+  return (await fromPreview(env.GEO_PREVIEW_BUCKET, path)) ??
+    (await env.ASSETS?.fetch(new URL(path, origin).href)) ??
+    error(503, "inbox_unavailable");
+}

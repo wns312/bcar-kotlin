@@ -1,5 +1,6 @@
 import { error, isSiteOrigin, json, listingIdPattern, readJson, receiptPattern, uuidPattern } from "./http.ts";
 import type { Env } from "./http.ts";
+import { siteAsset } from "./preview.ts";
 
 const statuses = ["new", "in_progress", "complete"] as const;
 const pageSize = 30;
@@ -13,7 +14,7 @@ interface SavedRequest {
 }
 
 export async function receiveConsultation(request: Request, env: Env): Promise<Response> {
-  if (env.GEO_INBOX_ENABLED !== "true" || !env.GEO_DB || !env.ASSETS) return error(503, "inbox_unavailable");
+  if (env.GEO_INBOX_ENABLED !== "true" || !env.GEO_DB || (!env.ASSETS && !env.GEO_PREVIEW_BUCKET)) return error(503, "inbox_unavailable");
   if (!isSiteOrigin(request, env)) return error(404, "not_found");
   const key = request.headers.get("Idempotency-Key");
   const body = await readJson(request, 16384);
@@ -30,7 +31,7 @@ export async function receiveConsultation(request: Request, env: Env): Promise<R
   const receipt = "BCAR-" + Array.from(random, byte => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
   const now = Date.now();
   const db = env.GEO_DB;
-  const manifest = await env.ASSETS.fetch(new URL("/_geo-listings.json", request.url).href);
+  const manifest = await siteAsset(env, request.url, "/_geo-listings.json");
   if (!manifest.ok) return error(503, "inbox_unavailable");
   const approved: unknown = await manifest.json();
   if (!Array.isArray(approved)) return error(503, "inbox_unavailable");
