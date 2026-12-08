@@ -179,24 +179,27 @@ def prepare_catalog(cars, references, read_object, assets, salt, source_ids=(), 
         if tables_for_worker and not hasattr(workers, "tables"):
             workers.tables = tables_for_worker()
         current_cars, current_references = workers.tables if tables_for_worker else (cars, references)
-        vehicle = latest_vehicle(current_cars, row)
-        if not vehicle or not vehicle.get("detail"):
+        if row.get("isActive") is not True or not row.get("detail"):
             return None
-        entry = listing_for(vehicle, attached_photos(vehicle, current_references), salt)
-        if entry is None:
+        photos = attached_photos(row, current_references)
+        if not photos:
             return None
         # The photo list and listing must still match the observations used to render the page.
-        latest = latest_vehicle(current_cars, vehicle)
-        if not latest or latest.get("detail", {}).get("images") != vehicle["detail"].get("images"):
+        latest = latest_vehicle(current_cars, row)
+        if not latest or latest.get("detail", {}).get("images") != row["detail"].get("images"):
+            return None
+        entry = listing_for(latest, photos, salt)
+        if entry is None:
             return None
         attached = attach_archives({"listings": [entry]}, current_cars, current_references, read_object, assets)
         return entry, attached
 
     listings = []
     reports = 0
+    candidates = 0
     iterator = eligible_rows(cars, source_ids)
-    with ThreadPoolExecutor(max_workers=12 if tables_for_worker else 1) as pool:
-        while chunk := list(islice(iterator, 48)):
+    with ThreadPoolExecutor(max_workers=24 if tables_for_worker else 1) as pool:
+        while chunk := list(islice(iterator, 96)):
             for projected in pool.map(project, chunk):
                 if projected is None:
                     continue
@@ -205,6 +208,9 @@ def prepare_catalog(cars, references, read_object, assets, salt, source_ids=(), 
                 entry, attached = projected
                 listings.append(entry)
                 reports += attached
+            candidates += len(chunk)
+            if tables_for_worker and candidates % 1920 == 0:
+                print(f"Matched {len(listings)} listings after checking {candidates} active candidates.", flush=True)
             if limit is not None and len(listings) >= limit:
                 break
     catalog = {"site": {"baseUrl": ORIGIN, "analyticsEnabled": True, "consultationInbox": True}, "listings": listings}
