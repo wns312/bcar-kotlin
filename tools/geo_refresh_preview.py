@@ -231,7 +231,9 @@ def main():
     if options.publish and (options.limit is not None or options.source_listing):
         args.error("Restricted builds may only be written to a local output directory")
 
-    cars, references, s3, bucket = connect_storage(options.region, options.cars_table, options.reference_table, options.r2_secret)
+    cars, references, s3, bucket = connect_storage(
+        options.region, options.cars_table, options.reference_table, options.r2_secret, for_writes=options.publish,
+    )
     salt = id_key(s3, bucket) if options.publish else os.urandom(32)
     with tempfile.TemporaryDirectory(prefix="bcar-geo-preview-") as work:
         base = Path(work)
