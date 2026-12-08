@@ -179,15 +179,17 @@ def prepare_catalog(cars, references, read_object, assets, salt, source_ids=(), 
         if tables_for_worker and not hasattr(workers, "tables"):
             workers.tables = tables_for_worker()
         current_cars, current_references = workers.tables if tables_for_worker else (cars, references)
-        vehicle = latest_vehicle(current_cars, row)
-        if not vehicle or not vehicle.get("detail"):
+        if row.get("isActive") is not True or not row.get("detail"):
             return None
-        entry = listing_for(vehicle, attached_photos(vehicle, current_references), salt)
-        if entry is None:
+        photos = attached_photos(row, current_references)
+        if not photos:
             return None
         # The photo list and listing must still match the observations used to render the page.
-        latest = latest_vehicle(current_cars, vehicle)
-        if not latest or latest.get("detail", {}).get("images") != vehicle["detail"].get("images"):
+        latest = latest_vehicle(current_cars, row)
+        if not latest or latest.get("detail", {}).get("images") != row["detail"].get("images"):
+            return None
+        entry = listing_for(latest, photos, salt)
+        if entry is None:
             return None
         attached = attach_archives({"listings": [entry]}, current_cars, current_references, read_object, assets)
         return entry, attached
