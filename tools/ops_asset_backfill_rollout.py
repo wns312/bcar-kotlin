@@ -173,6 +173,9 @@ def summarize_batch(job):
                 original_only = "snapshot incomplete" in line
                 if original_only:
                     outcomes["inspection_snapshot_incomplete"] += 1
+                    snapshot_error = re.search(r"snapshot incomplete \(([A-Za-z]+(?:Exception|Error))\)", line)
+                    if snapshot_error:
+                        outcomes[f"snapshot_{snapshot_error[1]}"] += 1
                 result["archived"] += int("archived inspection report" in line and not original_only)
                 result["reused"] += int("reused inspection report from R2" in line)
             status = re.search(r"source HTTP (\d{3})\b", line)
