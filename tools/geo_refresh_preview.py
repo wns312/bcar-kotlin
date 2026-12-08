@@ -196,9 +196,10 @@ def prepare_catalog(cars, references, read_object, assets, salt, source_ids=(), 
 
     listings = []
     reports = 0
+    candidates = 0
     iterator = eligible_rows(cars, source_ids)
-    with ThreadPoolExecutor(max_workers=12 if tables_for_worker else 1) as pool:
-        while chunk := list(islice(iterator, 48)):
+    with ThreadPoolExecutor(max_workers=24 if tables_for_worker else 1) as pool:
+        while chunk := list(islice(iterator, 96)):
             for projected in pool.map(project, chunk):
                 if projected is None:
                     continue
@@ -207,6 +208,9 @@ def prepare_catalog(cars, references, read_object, assets, salt, source_ids=(), 
                 entry, attached = projected
                 listings.append(entry)
                 reports += attached
+            candidates += len(chunk)
+            if tables_for_worker and candidates % 1920 == 0:
+                print(f"Matched {len(listings)} listings after checking {candidates} active candidates.", flush=True)
             if limit is not None and len(listings) >= limit:
                 break
     catalog = {"site": {"baseUrl": ORIGIN, "analyticsEnabled": True, "consultationInbox": True}, "listings": listings}

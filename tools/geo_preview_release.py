@@ -87,17 +87,16 @@ def publish(client, bucket, site):
             content_type += "; charset=utf-8"
         return name, immutable(client, bucket, data, content_type)
 
-    with ThreadPoolExecutor(max_workers=16) as pool:
+    def store_routes(entry):
+        prefix, routes = entry
+        return prefix, immutable(client, bucket, json_bytes(routes), "application/json")
+
+    with ThreadPoolExecutor(max_workers=24) as pool:
         for name, key in pool.map(store_file, files):
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
+        routes = dict(pool.map(store_routes, buckets.items()))
 
-    pointer = {
-        "version": 1,
-        "routes": {
-            prefix: immutable(client, bucket, json_bytes(routes), "application/json")
-            for prefix, routes in buckets.items()
-        },
-    }
+    pointer = {"version": 1, "routes": routes}
     if current == pointer:
         print("Private GEO release is current.")
         return False

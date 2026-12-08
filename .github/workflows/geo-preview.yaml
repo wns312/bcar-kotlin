@@ -16,7 +16,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 28
+    timeout-minutes: 45
     environment: prod
     steps:
       - uses: actions/checkout@v4
