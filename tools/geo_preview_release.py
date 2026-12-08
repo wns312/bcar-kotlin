@@ -73,7 +73,7 @@ def immutable(client, bucket, data, content_type):
     return fingerprint
 
 
-def publish(client, bucket, site):
+def publish(client, bucket, site, *, photo_exclusions=None):
     previous = get_optional(client, bucket, POINTER)
     current = json.loads(read_body(previous)) if previous else None
     buckets = {}
@@ -94,6 +94,11 @@ def publish(client, bucket, site):
     with ThreadPoolExecutor(max_workers=24) as pool:
         for name, key in pool.map(store_file, files):
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
+        if photo_exclusions is not None:
+            # This route is available to administrators through the private preview Worker.
+            name = "_geo-photo-exclusions.json"
+            key = immutable(client, bucket, json_bytes(photo_exclusions), "application/json")
+            buckets.setdefault(digest(name.encode())[:2], {})[name] = key
         routes = dict(pool.map(store_routes, buckets.items()))
 
     pointer = {"version": 1, "routes": routes}
@@ -105,5 +110,5 @@ def publish(client, bucket, site):
         Bucket=bucket, Key=POINTER, Body=json_bytes(pointer), ContentType="application/json",
         CacheControl="no-store", **precondition,
     )
-    print(f"Published {len(files)} private GEO files.")
+    print(f"Published {len(files) + (photo_exclusions is not None)} private GEO files.")
     return True

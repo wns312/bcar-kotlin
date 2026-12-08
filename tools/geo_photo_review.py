@@ -171,15 +171,30 @@ def review_gallery(listings, client, bucket, *, limit, persist, inspect=inspect_
     counts = Counter(statuses.get(digest, "pending") for digest in digests)
     hidden = 0
     photo_free = 0
+    exclusions = []
     for listing in listings:
         before = listing["photos"]
-        after = [photo for photo in before if statuses.get(photo["file"].split(".", 1)[0]) not in BLOCKED]
+        after = []
+        reasons = Counter()
+        for photo in before:
+            verdict = statuses.get(photo["file"].split(".", 1)[0])
+            if verdict in BLOCKED:
+                reasons[verdict] += 1
+            else:
+                after.append(photo)
         listing["photos"] = after
-        hidden += len(before) - len(after)
-        photo_free += bool(before and not after)
+        if reasons:
+            excluded = len(before) - len(after)
+            hidden += excluded
+            photo_free += not after
+            exclusions.append({
+                "listingId": listing["publicId"], "name": f'{listing["manufacturer"]} {listing["model"]}',
+                "excluded": excluded, "total": len(before), "reasons": dict(reasons),
+            })
+    exclusions.sort(key=lambda item: (item["excluded"] != item["total"], -item["excluded"], item["listingId"]))
     processed = sum(len(entries) for entries in updates.values())
     return {
         "unique": len(digests), "processed": processed, "errors": len(selected) - processed,
         "clear": counts[CLEAR], "review": counts[REVIEW], "blocked": sum(counts[k] for k in BLOCKED),
         "pending": counts["pending"], "hidden": hidden, "without_photo": photo_free,
-    }
+    }, exclusions

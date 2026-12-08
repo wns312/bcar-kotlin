@@ -126,6 +126,11 @@ test("private R2 refresh removes old detail pages and keeps demo access read onl
   }));
   const prefix = "geo-preview/inventory";
   const path = "cars/test001/index.html";
+  const photoReviewPath = "_geo-photo-exclusions.json";
+  const photoReview = {
+    pending: 0,
+    listings: [{ listingId: listing, name: "예시 모닝", excluded: 1, total: 1, reasons: { "ad-banner": 1 } }],
+  };
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
   try {
     const bucket = await review.getR2Bucket("GEO_PREVIEW_BUCKET");
@@ -149,7 +154,10 @@ test("private R2 refresh removes old detail pages and keeps demo access read onl
         [key, await upload(JSON.stringify(group))])));
       await bucket.put(`${prefix}/current.json`, JSON.stringify({ version: 1, routes }));
     };
-    await switchTo({ "index.html": "active inventory", [path]: "active vehicle", "_geo-listings.json": JSON.stringify([listing]) });
+    await switchTo({
+      "index.html": "active inventory", [path]: "active vehicle", "_geo-listings.json": JSON.stringify([listing]),
+      [photoReviewPath]: JSON.stringify(photoReview),
+    });
     const demoToken = await jwt("demo@example.test");
     const adminToken = await jwt();
     const headers = { "Cf-Access-Jwt-Assertion": demoToken };
@@ -163,11 +171,23 @@ test("private R2 refresh removes old detail pages and keeps demo access read onl
     assert.equal(await (await review.dispatchFetch(url, { headers })).text(), "active vehicle");
     assert.equal((await review.dispatchFetch(host + "/admin/", { headers })).status, 403);
     assert.equal((await review.dispatchFetch(host + "/api/consultations", { headers, method: "POST" })).status, 403);
+    const reviewUrl = host + "/" + photoReviewPath;
+    assert.equal((await review.dispatchFetch(reviewUrl)).status, 401);
+    for (const method of ["GET", "HEAD"]) {
+      assert.equal((await review.dispatchFetch(reviewUrl, { headers, method })).status, 403);
+    }
+    const adminHeaders = { "Cf-Access-Jwt-Assertion": adminToken };
+    const visible = await review.dispatchFetch(reviewUrl, { headers: adminHeaders });
+    assert.equal(visible.status, 200);
+    assert.equal(visible.headers.get("Cache-Control"), "private, no-store");
+    assert.deepEqual(await visible.json(), photoReview);
     const originalRequest = crypto.randomUUID();
     assert.equal((await submit(originalRequest)).status, 201);
-    await switchTo({ "index.html": "updated inventory", "_geo-listings.json": "[]" });
+    const noExclusions = { pending: 0, listings: [] };
+    await switchTo({ "index.html": "updated inventory", "_geo-listings.json": "[]", [photoReviewPath]: JSON.stringify(noExclusions) });
     assert.equal((await review.dispatchFetch(url, { headers })).status, 404);
     assert.equal(await (await review.dispatchFetch(host, { headers })).text(), "updated inventory");
+    assert.deepEqual(await (await review.dispatchFetch(reviewUrl, { headers: adminHeaders })).json(), noExclusions);
     assert.equal((await submit(originalRequest)).status, 200);
     assert.equal((await submit(crypto.randomUUID())).status, 400);
   } finally {

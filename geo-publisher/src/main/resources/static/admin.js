@@ -155,9 +155,82 @@
     }
   }
 
+  async function loadPhotoExclusions() {
+    const section = document.createElement('section');
+    section.setAttribute('aria-labelledby', 'photo-exclusions-title');
+    section.innerHTML = `
+      <h2 id="photo-exclusions-title">사진이 제외된 매물</h2>
+      <label for="photo-exclusions-filter">표시 범위</label>
+      <select id="photo-exclusions-filter">
+        <option value="all">전체</option>
+        <option value="all-photos">사진 전부 제외</option>
+      </select>
+      <p id="photo-exclusions-feedback" role="status">사진 검사 결과를 불러오고 있습니다.</p>
+      <div class="report-table">
+        <table id="photo-exclusions" hidden aria-labelledby="photo-exclusions-title">
+          <thead><tr><th scope="col">매물</th><th scope="col">제외 / 전체</th><th scope="col">제외 사유</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <button type="button" id="photo-exclusions-more" hidden>매물 더 보기</button>`;
+    document.querySelector('main').append(section);
+    const jump = element('a', '사진이 제외된 매물 보기');
+    jump.href = '#photo-exclusions-title';
+    document.querySelector('main h1').after(jump);
+    const filter = $('#photo-exclusions-filter');
+    const note = $('#photo-exclusions-feedback');
+    const table = $('#photo-exclusions');
+    const tableBody = table.tBodies[0];
+    const morePhotos = $('#photo-exclusions-more');
+    filter.disabled = true;
+    try {
+      const response = await fetch('/_geo-photo-exclusions.json', {cache: 'no-store'});
+      if (response.status === 404) {
+        note.textContent = '아직 사진 검사 결과가 준비되지 않았습니다.';
+        return;
+      }
+      if (!response.ok) throw response.status;
+      const {listings, pending} = await response.json();
+      const reasons = {'ad-contact': '연락처와 상담·상사 문구', 'ad-banner': '홍보 문구'};
+      const noPhotos = listings.filter(item => item.excluded === item.total);
+      let visible = 25;
+
+      function showListings() {
+        const selected = filter.value === 'all-photos' ? noPhotos : listings;
+        tableBody.replaceChildren();
+        for (const item of selected.slice(0, visible)) {
+          const row = document.createElement('tr');
+          const listing = document.createElement('th');
+          listing.scope = 'row';
+          const link = element('a', item.name);
+          link.href = '/cars/' + encodeURIComponent(item.listingId) + '/';
+          listing.append(link, element('small', item.listingId));
+          if (item.excluded === item.total) listing.append(element('small', '사진 전부 제외', 'photo-exclusions-badge'));
+          const labels = Object.entries(reasons)
+            .filter(([code]) => item.reasons[code] > 0)
+            .map(([code, label]) => label + ' ' + item.reasons[code] + '장');
+          row.append(listing, element('td', item.excluded + ' / ' + item.total + '장'), element('td', labels.join(' · ')));
+          tableBody.append(row);
+        }
+        table.hidden = selected.length === 0;
+        morePhotos.hidden = visible >= selected.length;
+        const count = selected.length ? '매물 ' + selected.length.toLocaleString('ko-KR') + '대' : '해당 매물이 없습니다.';
+        note.textContent = count + (pending ? ' · 검사 대기 사진 ' + pending.toLocaleString('ko-KR') + '장' : '');
+      }
+
+      filter.disabled = false;
+      filter.addEventListener('change', () => { visible = 25; showListings(); });
+      morePhotos.addEventListener('click', () => { visible += 25; showListings(); });
+      showListings();
+    } catch (code) {
+      note.textContent = feedback(code);
+    }
+  }
+
   inboxForm.addEventListener('submit', (event) => { event.preventDefault(); loadInbox(); });
   more.addEventListener('click', () => loadInbox(true));
   reportForm.addEventListener('submit', (event) => { event.preventDefault(); loadReport(); });
   loadInbox();
   loadReport();
+  loadPhotoExclusions();
 })();

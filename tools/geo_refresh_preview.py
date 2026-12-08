@@ -263,7 +263,9 @@ def main():
             tables_for_worker=lambda: connect_tables(options.region, options.cars_table, options.reference_table),
             include_reports=not options.ocr_only,
         )
-        stats = review_gallery(catalog["listings"], s3, bucket, limit=options.ocr_limit, persist=options.publish)
+        stats, exclusions = review_gallery(
+            catalog["listings"], s3, bucket, limit=options.ocr_limit, persist=options.publish,
+        )
         print(f"GEO photo review {json.dumps(stats, sort_keys=True)}", flush=True)
         if options.ocr_only:
             return
@@ -273,7 +275,7 @@ def main():
         arguments = f'--private-r2 "{source}" "{assets}" "{output}"'
         subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
         if options.publish:
-            publish(s3, bucket, output)
+            publish(s3, bucket, output, photo_exclusions={"listings": exclusions, "pending": stats["pending"]})
         print(f"Prepared {len(catalog['listings'])} active listings with archived photos and {reports} inspection reports.")
 
 
