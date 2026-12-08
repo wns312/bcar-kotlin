@@ -2,6 +2,9 @@ package jyk.bcar.asset
 
 import jyk.bcar.automation.job.result.JobResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.time.Clock
 
 data class AssetBackfillRow(
@@ -30,6 +33,7 @@ class AssetBackfillJob(
     private val refreshVehicle: suspend (AssetVehicle) -> AssetVehicle? = { it },
     private val reusablePhotos: suspend (AssetVehicle, List<AssetSource>) -> Map<AssetSource, ArchivedAsset> = { _, _ -> emptyMap() },
     private val saveReusedObservation: Boolean = false,
+    private val downloadConcurrency: Int = 1,
 ) {
     suspend fun execute(
         page: AssetBackfillPage,
@@ -74,27 +78,37 @@ class AssetBackfillJob(
                 } catch (ex: Exception) {
                     return counts.result("paused on ${ex.javaClass.simpleName}", success = false)
                 }
-                for (request in requests) {
-                    val saved = known[request.source]
-                    if (saved != null) {
-                        archived += AssetReference(request.source, saved, observedAt)
-                        counts.reused++
-                        continue
-                    }
+                for (group in requests.chunked(downloadConcurrency)) {
                     try {
-                        val image = fetcher.fetch(request.source, request.baseUri)
-                        archived.add(archive.execute(request.source, image.bytes, image.contentType, image.fetchedUrl))
-                        counts.archived++
-                        counts.archivedBytes += image.bytes.size
+                        val fetched = coroutineScope {
+                            group
+                                .map { request ->
+                                    async {
+                                        val saved = known[request.source]
+                                        if (saved == null) fetchPhoto(request) else Photo.Reused(saved)
+                                    }
+                                }.awaitAll()
+                        }
+                        for ((request, photo) in group.zip(fetched)) {
+                            when (photo) {
+                                is Photo.Fresh -> {
+                                    val image = photo.image
+                                    archived += archive.execute(request.source, image.bytes, image.contentType, image.fetchedUrl)
+                                    counts.archived++
+                                    counts.archivedBytes += image.bytes.size
+                                }
+                                is Photo.Reused -> {
+                                    archived += AssetReference(request.source, photo.asset, observedAt)
+                                    counts.reused++
+                                }
+                                Photo.Empty -> counts.empty++
+                                Photo.Missing -> counts.missing++
+                            }
+                        }
                     } catch (ex: CancellationException) {
                         throw ex
-                    } catch (_: AssetSourceEmptyBodyException) {
-                        counts.empty++
                     } catch (ex: AssetSourceHttpException) {
-                        if (ex.status != 404 && ex.status != 410) {
-                            return counts.result("paused on source HTTP ${ex.status}", success = false, sourceStatus = ex.status)
-                        }
-                        counts.missing++
+                        return counts.result("paused on source HTTP ${ex.status}", success = false, sourceStatus = ex.status)
                     } catch (ex: Exception) {
                         return counts.result("paused on ${ex.javaClass.simpleName}", success = false)
                     }
@@ -107,6 +121,29 @@ class AssetBackfillJob(
             counts.vehicles++
         }
         return null
+    }
+
+    private suspend fun fetchPhoto(request: AssetImageRequest): Photo = try {
+        Photo.Fresh(fetcher.fetch(request.source, request.baseUri))
+    } catch (_: AssetSourceEmptyBodyException) {
+        Photo.Empty
+    } catch (ex: AssetSourceHttpException) {
+        if (ex.status !in setOf(404, 410)) throw ex
+        Photo.Missing
+    }
+
+    private sealed interface Photo {
+        data class Fresh(
+            val image: FetchedAssetImage,
+        ) : Photo
+
+        data class Reused(
+            val asset: ArchivedAsset,
+        ) : Photo
+
+        data object Empty : Photo
+
+        data object Missing : Photo
     }
 }
 

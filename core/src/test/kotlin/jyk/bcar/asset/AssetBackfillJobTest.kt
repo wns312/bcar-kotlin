@@ -1,5 +1,6 @@
 package jyk.bcar.asset
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import java.net.URI
@@ -56,6 +57,67 @@ class AssetBackfillJobTest {
                 .asset.sha256,
             observations.single().versionsByOrder[1],
         )
+    }
+
+    @Test
+    fun overlapsPhotoDownloadsAndPreservesOriginalPositions() = runTest {
+        val vehicle = AssetVehicle("a", "100", listOf("/0.jpg", "/1.jpg", "/2.jpg", "/3.jpg"))
+        val completed = mutableListOf<Int>()
+        val observations = mutableListOf<CurrentVehiclePhotos>()
+        var active = 0
+        var maxActive = 0
+        val job = AssetBackfillJob(
+            { source, _ ->
+                active++
+                maxActive = maxOf(active, maxActive)
+                delay(100L - 10L * source.order)
+                active--
+                completed += source.order
+                FetchedAssetImage(byteArrayOf(source.order.toByte()), "image/jpeg")
+            },
+            archive,
+            { it.imageRequests(baseUri) },
+            { observations += it },
+            downloadConcurrency = 3,
+        )
+
+        assertTrue(job.execute(AssetBackfillPage(listOf(AssetBackfillRow("a", vehicle)), false)) { _, _ -> }.success)
+        assertEquals(3, maxActive)
+        assertEquals(listOf(2, 1, 0, 3), completed)
+        assertEquals(
+            (0..3).associateWith { sha256Hex(byteArrayOf(it.toByte())) },
+            observations.single().versionsByOrder,
+        )
+    }
+
+    @Test
+    fun rateLimitCancelsOtherDownloadsAndKeepsTheVehiclePending() = runTest {
+        val vehicle = AssetVehicle("a", "100", listOf("/0.jpg", "/1.jpg", "/2.jpg", "/3.jpg"))
+        val started = mutableListOf<Int>()
+        val checkpoints = mutableListOf<Pair<String?, Boolean>>()
+        val job = AssetBackfillJob(
+            { source, _ ->
+                started += source.order
+                if (source.order == 0) {
+                    delay(10)
+                    throw AssetSourceHttpException(429, "60")
+                }
+                delay(100)
+                FetchedAssetImage(byteArrayOf(1), "image/jpeg")
+            },
+            archive,
+            { it.imageRequests(baseUri) },
+            downloadConcurrency = 3,
+        )
+
+        val result = job.execute(AssetBackfillPage(listOf(AssetBackfillRow("a", vehicle)), false)) { key, complete ->
+            checkpoints += key to complete
+        }
+
+        assertEquals(429, result.sourceStatus)
+        assertEquals(listOf(0, 1, 2), started)
+        assertTrue(checkpoints.isEmpty())
+        assertTrue(stored.isEmpty())
     }
 
     @Test

@@ -19,7 +19,7 @@
           "Next": "InvalidInput"
         },
         {
-          "Condition": "{% $not($type($states.input.maxConcurrency) = 'number' and $floor($states.input.maxConcurrency) = $states.input.maxConcurrency and $states.input.maxConcurrency >= 1 and $states.input.maxConcurrency <= 4) %}",
+          "Condition": "{% $not($type($states.input.maxConcurrency) = 'number' and $floor($states.input.maxConcurrency) = $states.input.maxConcurrency and $states.input.maxConcurrency >= 1 and $states.input.maxConcurrency <= 8) %}",
           "Next": "InvalidInput"
         },
         {
@@ -70,7 +70,7 @@
     "InvalidInput": {
       "Type": "Fail",
       "Error": "InvalidAssetBackfillInput",
-      "Cause": "Provide runId, maxConcurrency (1-4) and optional assetKind. Choose mode vehicle-queue or supply firstShard and lastShard (0-999). For a Carmodoo source queue supply source, page and limit (1-20)."
+      "Cause": "Provide runId and maxConcurrency (1-8 for vehicle-queue, 1-4 for shards). For shards supply firstShard and lastShard (0-999). For a Carmodoo source queue supply source, page and limit (1-20)."
     },
     "CollectShards": {
       "Type": "Map",

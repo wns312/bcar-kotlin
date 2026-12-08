@@ -346,6 +346,7 @@ class AssetSyncConfiguration {
                         }
                     },
                     saveReusedObservation = site != null,
+                    downloadConcurrency = if (queueWorkerId == null) 1 else BACKFILL_DOWNLOAD_CONCURRENCY,
                 )
                 val page = AssetBackfillPage(listOf(AssetBackfillRow(vehicle.carNumber, vehicle)), hasMore = false)
                 if (queueWorkerId == null) {
@@ -436,6 +437,7 @@ class AssetSyncConfiguration {
                 ),
                 requestGate,
                 requestDelay = if (requestGate == null) Duration.ofSeconds(1) else Duration.ZERO,
+                downloadConcurrency = if (backfillId != null || queueWorkerId != null) BACKFILL_DOWNLOAD_CONCURRENCY else 1,
             )
             if (selected != null) {
                 return@use archiveReport(collector, selected, skipMissing = false)
@@ -637,6 +639,7 @@ class AssetSyncConfiguration {
                     },
                     currentPhotos = references,
                     refreshVehicle = { reader.findActiveByCarNumber(it.carNumber) },
+                    downloadConcurrency = if (shard == null) 1 else BACKFILL_DOWNLOAD_CONCURRENCY,
                 ).executePages(
                     readPage = { reader.backfillPage(cursor, limit, shard) },
                     advance = { carNumber, done ->
@@ -758,6 +761,7 @@ class AssetSyncConfiguration {
     )
 
     private companion object {
+        const val BACKFILL_DOWNLOAD_CONCURRENCY = 3
         val logger = LoggerFactory.getLogger(AssetSyncConfiguration::class.java)
     }
 

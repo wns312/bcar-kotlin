@@ -35,6 +35,7 @@ class DynamoDbAssetRequestGateTest {
         val client = mock(DynamoDbClient::class.java, CALLS_REAL_METHODS)
         val grantedAt = mutableListOf<Long>()
         var next = 0L
+        var interval: Long? = null
         var pausedStatus: AttributeValue? = null
         doAnswer {
             val request = it.getArgument<UpdateItemRequest>(0)
@@ -45,6 +46,7 @@ class DynamoDbAssetRequestGateTest {
                 pausedStatus = values.getValue(":status")
             } else {
                 val now = values.getValue(":now").n().toLong()
+                assertEquals("SET nextRequestAt = :now + if_not_exists(requestIntervalMs, :defaultInterval)", request.updateExpression())
                 if (pausedStatus != null || now < next) {
                     val state = buildMap {
                         put("nextRequestAt", AttributeValue.fromN(next.toString()))
@@ -53,7 +55,7 @@ class DynamoDbAssetRequestGateTest {
                     throw ConditionalCheckFailedException.builder().item(state).build()
                 }
                 grantedAt.add(now)
-                next = values.getValue(":next").n().toLong()
+                next = now + (interval ?: values.getValue(":defaultInterval").n().toLong())
             }
             UpdateItemResponse.builder().build()
         }.`when`(client).updateItem(any(UpdateItemRequest::class.java))
@@ -65,8 +67,13 @@ class DynamoDbAssetRequestGateTest {
         assertEquals(2, grantedAt.size)
         assertTrue(grantedAt[1] - grantedAt[0] >= 1000)
 
+        interval = 500
+        first.acquire()
+        second.acquire()
+        assertTrue(grantedAt[3] - grantedAt[2] in 500L until 1000L)
+
         second.pauseOn(AssetSourceHttpException(429, "60"))
         assertEquals(429, assertFailsWith<AssetSourceHttpException> { first.acquire() }.status)
-        assertEquals(2, grantedAt.size)
+        assertEquals(4, grantedAt.size)
     }
 }

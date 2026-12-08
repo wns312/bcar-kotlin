@@ -110,7 +110,7 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 
 - Step Functions의 `bcar-prod-asset-backfill`을 수동으로 시작한다. 두 작업으로 시험할 때의 입력은 `{"runId":"prod-active-initial","firstShard":0,"lastShard":1,"maxConcurrency":2}`다. 전체 실행은 구간 0~999를 지정한다. DynamoDB가 차량번호를 기준으로 구간을 나누고, Batch 작업 하나가 해당 구간의 활성 차량을 처리한다. 한 실행에서 동시 작업 수는 1~4개다. 초기 운영 검증은 2개 작업으로 시작한다.
 - 작업마다 `asset-backfill:shard:{runId}:{shard}`에 진행 위치가 남는다. 실패한 실행을 다시 시작하거나 같은 ID와 구간으로 제출하면 완료된 구간은 즉시 종료하고, 나머지는 마지막 완료 차량 다음부터 이어간다. 이전 순차 수집과 구간별 기록은 별개다. 동일한 바이트와 참조는 기존 R2 원본 및 DynamoDB 기록을 재사용한다. 각 운영 Batch 작업의 실행 한도는 90분, 강제 중단 후 실행 잠금은 최대 95분이다.
-- 운영 수집 잡 전체가 `asset-request-gate:thebestcar` 파티션의 `source` 기록을 사용한다. 이 기록은 원천 HTTP 요청을 작업 전체에서 최소 1초 간격으로 허가한다. 403·429가 오면 `pausedStatus` 및 `pausedAt`을 기록해 이후 요청을 막는다. 원천 응답과 재개 가능 시점을 확인한 뒤 두 속성을 제거하고 같은 ID로 재개한다. 404·410은 해당 파일이 없는 것으로 집계한다. 비활성 차량은 보관 권한과 별도 수집 범위를 확인한다.
+- 운영 사진 수집 잡은 `asset-request-gate:thebestcar`, 기록부 수집 잡은 `asset-request-gate:inspection:carmodoo` 파티션의 `source` 기록을 공유한다. 각 기록의 숫자 속성 `requestIntervalMs`가 해당 종류의 요청 시작 간격을 정한다. 허용 범위는 250~10,000ms이며 속성을 제거하면 기본값 1,000ms를 사용한다. 이 간격은 BCAR의 설정이다. 403·429가 오면 `pausedStatus` 및 `pausedAt`을 기록해 이후 요청을 막는다. 원천 응답과 재개 가능 시점을 확인한 뒤 두 속성을 제거하고 같은 ID로 재개한다. 404·410은 해당 파일이 없는 것으로 집계한다.
 
 ### 사진 저장 비용 실측
 
@@ -154,7 +154,7 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 이미 상세가 저장된 활성 차량은 운영의 자산 수집 잡에 `--job=asset-sync --next=false --asset-inspection-report=true --car-number=<차량번호>`로 지정한다. 같은 방식의 백필은 차량번호 대신 `--asset-backfill=<실행ID> --asset-backfill-limit=10`을 사용하며, 같은 ID로 재실행하면 다음 페이지에서 이어서 수집한다. `--asset-dry-run=true`는 저장된 대상 링크만 확인한다.
 
 - 기존 활성 차량의 대량 수집은 기존 `bcar-prod-asset-backfill`에서 `assetKind`를 `inspection-report`로 지정한다. 첫 실행은 `{"runId":"report-active-first","assetKind":"inspection-report","firstShard":0,"lastShard":1,"maxConcurrency":2}`로 검증한다. 전체 범위는 0~999이며 동일 실행 ID로 이어서 실행할 수 있다. 기록부 진행 위치는 사진 백필 및 신규 기록부 큐와 분리한다.
-- 차량 큐 백필은 같은 Step Functions에서 `{"mode":"vehicle-queue","runId":"active-vehicle-v1","maxConcurrency":2}`를 사용한다. 시드 잡은 활성 차량만 차량별 사진·기록부 작업으로 기록하고, 작업자는 최신 활성 상태와 매물·사진 목록·기록부 주소를 다시 확인한다. `assetKind`를 지정하면 해당 종류의 큐를 처리한다. 실패 후 같은 실행 ID로 재실행하면 완료된 스캔과 남은 작업을 이어 쓴다.
+- 차량 큐 백필은 같은 Step Functions에서 `{"mode":"vehicle-queue","runId":"active-vehicle-v1","maxConcurrency":4}`처럼 시작한다. 차량 큐는 동시에 최대 8개 Batch 작업을 실행할 수 있다. 각 백필 작업자는 차량 사진이나 기록부 부속 파일을 최대 3개까지 동시에 받을 수 있다. 각 HTTP 요청은 해당 원천의 공용 요청 간격을 적용한다. 시드 잡은 활성 차량만 작업으로 기록하고, 작업자는 최신 활성 상태와 매물·사진 목록·기록부 주소를 다시 확인한다. `assetKind`를 지정하면 해당 종류의 큐를 처리한다. 실패 후 같은 실행 ID로 재실행하면 완료된 스캔과 남은 작업을 이어 쓴다.
 - 차량 큐의 사진 작업자는 현재 사진 참조와 R2 키·크기·해시 메타데이터가 일치하는 장을 재사용하고 빠진 장을 요청한다. 기록부 작업자는 같은 차량·매물·주소의 원본을 확인하고 HTML이면 원본과 일치하는 열람 ZIP까지 검증한 뒤 재사용한다. 정기 수집은 새 관측을 그대로 처리하므로 같은 URL에서 사진이나 기록부가 바뀌는 이력도 계속 남는다.
 - 차량 큐 작업자는 일시 실패한 요청을 차량별로 남기고 계속 처리한다. 준비된 요청이 없고 재시도나 작업 잠금 해제를 기다리는 요청만 있으면 상태 머신이 5분 뒤 큐를 다시 확인한다. 원천 403·429는 기존 요청 정지 정책을 따른다.
 

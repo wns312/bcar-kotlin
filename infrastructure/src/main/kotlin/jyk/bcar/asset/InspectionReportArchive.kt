@@ -2,6 +2,9 @@ package jyk.bcar.asset
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import org.jsoup.nodes.DataNode
@@ -30,8 +33,14 @@ class InspectionSnapshotException(
 class InspectionReportArchive internal constructor(
     private val download: suspend (URI, String, (URI) -> Boolean) -> DownloadedAsset,
     private val archive: ArchiveAsset,
+    private val downloadConcurrency: Int = 1,
 ) {
-    constructor(archive: ArchiveAsset, requestGate: DynamoDbAssetRequestGate?, requestDelay: Duration = Duration.ZERO) : this(
+    constructor(
+        archive: ArchiveAsset,
+        requestGate: DynamoDbAssetRequestGate?,
+        requestDelay: Duration = Duration.ZERO,
+        downloadConcurrency: Int = 1,
+    ) : this(
         HttpAssetDownloader(
             setOf(PROVIDER_HOST),
             MAX_FILE_BYTES,
@@ -40,6 +49,7 @@ class InspectionReportArchive internal constructor(
             requestDelay = requestDelay,
         )::fetch,
         archive,
+        downloadConcurrency,
     )
 
     suspend fun collect(source: AssetSource): CollectedInspectionReport {
@@ -94,7 +104,19 @@ class InspectionReportArchive internal constructor(
             val css = snapshot.inlineCss(original.uri, style.data())
             style.empty().appendChild(DataNode(css))
         }
-        for (element in document.select("script[src], link[rel=stylesheet][href], img[src]")) {
+        val elements = document.select("script[src], link[rel=stylesheet][href], img[src]")
+        if (downloadConcurrency > 1) {
+            snapshot.prefetch(
+                elements.map { element ->
+                    when (element.tagName()) {
+                        "img" -> ResourceRequest(original.uri, element.attr("src"), ReportResource.IMAGE)
+                        "script" -> ResourceRequest(original.uri, element.attr("src"), ReportResource.SCRIPT)
+                        else -> ResourceRequest(original.uri, element.attr("href"), ReportResource.STYLE)
+                    }
+                },
+            )
+        }
+        for (element in elements) {
             when (element.tagName()) {
                 "img" ->
                     element
@@ -143,35 +165,60 @@ class InspectionReportArchive internal constructor(
 
     private inner class ReportSnapshot {
         private val resources = linkedMapOf<URI, DownloadedAsset>()
+        private val prefetched = mutableMapOf<URI, DownloadedAsset>()
         private var totalBytes = 0
 
+        suspend fun prefetch(requests: List<ResourceRequest>) {
+            val pending = requests.distinctBy(ResourceRequest::uri).filter { it.uri !in resources && it.uri !in prefetched }
+            require(resources.size + prefetched.size + pending.size <= MAX_RESOURCES) { "Too many inspection report resources" }
+            for (group in pending.chunked(downloadConcurrency)) {
+                val downloaded = coroutineScope {
+                    group
+                        .map { request ->
+                            async {
+                                val asset = download(request.base, request.reference, request.kind::permits)
+                                request.kind.validate(asset)
+                                request.uri to asset
+                            }
+                        }.awaitAll()
+                }
+                for ((uri, asset) in downloaded) {
+                    totalBytes += asset.bytes.size
+                    require(totalBytes <= MAX_RESOURCE_BYTES) { "Inspection report resources exceed the byte limit" }
+                    prefetched[uri] = asset
+                }
+            }
+        }
+
         suspend fun fetch(base: URI, reference: String, kind: ReportResource): DownloadedAsset {
-            val uri = base.resolve(reference).normalize()
-            require(kind.permits(uri)) { "Inspection report contains an unsupported resource" }
+            val request = ResourceRequest(base, reference, kind)
+            val uri = request.uri
             return resources.getOrPut(uri) {
-                require(resources.size < MAX_RESOURCES) { "Too many inspection report resources" }
-                val resource = download(base, reference, kind::permits)
-                kind.validate(resource)
-                totalBytes += resource.bytes.size
-                require(totalBytes <= MAX_RESOURCE_BYTES) { "Inspection report resources exceed the byte limit" }
-                resource
+                if (uri !in prefetched) prefetch(listOf(request))
+                checkNotNull(prefetched.remove(uri))
             }
         }
 
         suspend fun inlineCss(base: URI, css: String): String {
             require(!CSS_IMPORT.containsMatchIn(css)) { "Inspection stylesheet has an external import" }
-            return buildString {
-                var cursor = 0
-                for (match in CSS_IMAGE.findAll(css)) {
-                    append(css, cursor, match.range.first)
+            val images = CSS_IMAGE
+                .findAll(css)
+                .map { match ->
                     val reference = match.groupValues[1]
                         .trim()
                         .removeSurrounding("\"")
                         .removeSurrounding("'")
+                    match.range to ResourceRequest(base, reference, ReportResource.IMAGE)
+                }.toList()
+            if (downloadConcurrency > 1) prefetch(images.map { it.second })
+            return buildString {
+                var cursor = 0
+                for ((position, request) in images) {
+                    append(css, cursor, position.first)
                     append("url(\"")
-                    append(fetch(base, reference, ReportResource.IMAGE).dataUrl())
+                    append(fetch(base, request.reference, request.kind).dataUrl())
                     append("\")")
-                    cursor = match.range.last + 1
+                    cursor = position.last + 1
                 }
                 append(css, cursor, css.length)
             }.replace("<", "\\3c ")
@@ -219,6 +266,18 @@ class InspectionReportArchive internal constructor(
                 zip.writeEntry("SHA256SUMS", manifest.encodeToByteArray())
             }
             return buffer.toByteArray()
+        }
+    }
+
+    private data class ResourceRequest(
+        val base: URI,
+        val reference: String,
+        val kind: ReportResource,
+    ) {
+        val uri = base.resolve(reference).normalize()
+
+        init {
+            require(kind.permits(uri)) { "Inspection report contains an unsupported resource" }
         }
     }
 
