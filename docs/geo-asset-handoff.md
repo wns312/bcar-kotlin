@@ -174,3 +174,8 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 관리자 대시보드의 **사진이 제외된 매물**에서 매물 상세 링크, 제외된 사진 수와 전체 사진 수, 사유를 확인한다. **사진 전부 제외**로 좁혀 볼 수 있다. 관리자는 현재 GEO 목록과 같은 R2 갱신본의 집계를 보고, OCR 원문은 집계에 포함하지 않는다.
 - Pages의 미리보기 환경에서만 `GEO_PREVIEW_BUCKET`을 기존 R2 버킷에 연결한다. `inventory` 브랜치의 Pages Functions는 전체 경로에 적용한다. Cloudflare Access로 로그인한 담당자는 문의함에 접근할 수 있고, 데모 계정은 차량과 기록부를 읽을 수 있다. 워크플로를 머지한 뒤 `gh workflow run geo-preview.yaml`로 즉시 갱신할 수 있다.
 - Pages에서 사이트 공통 문의함을 쓸 때 `site.consultationInbox`를 활성화한다. 폼은 공개 매물번호, 연락처와 문의 내용을 저장해 접수번호를 반환하며 관리자는 Access로 보호된 문의함에서 처리한다. 기존 HTTPS 폼 수신 방식은 `site.consultationUrl`을 사용한다. 상담 설정이 없는 카탈로그와 `--sample`은 정적 상담 미리보기로 동작한다. [상담 접수와 관리자 문의함](geo-consultation-inbox.md)
+
+### 카모두 연결 사이트 자료 검증
+
+- `tools/carmodoo_source_stage.py`는 수원카, 경기카, No.1 K-CAR, 진영민, 믿음, 포카리, 인생, 고준용, 으뜸, 한기사중고차 중 한 곳을 선택해 공개 매물 목록에서 상세를 조회한다. 공개 목록에서 관측한 차량 중 상세의 차량번호, 순서가 있는 사진 URL, 카모두 기록부 URL을 모두 확인한 매물을 내부 연결 후보로 만든다.
+- `beautifulsoup4`를 설치한 Python 환경에서 `python tools/carmodoo_source_stage.py --source gyeonggicar --limit 3`으로 집계만 확인한다. `--output`으로 원천 매물 키와 자료 링크를 내부 파일에 저장할 수 있다. 사진 원본·기록부 다운로드와 운영 큐 등록은 후속 자산 연결 단계에서 이 후보를 사용한다.
