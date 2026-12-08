@@ -11,6 +11,7 @@ RAW = f"""
 <div id="detail_box">
   <div class="carContTop"><ul><li><span class="tit">차량번호</span><span class="txt">12가1234</span></li></ul></div>
   <img name="small_img_0" src="{PHOTO}__THUM">
+  <img name="small_img_1" src="">
   <iframe src="{REPORT}"></iframe>
 </div>
 """

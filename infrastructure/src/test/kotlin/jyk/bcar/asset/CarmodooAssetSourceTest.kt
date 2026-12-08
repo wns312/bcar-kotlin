@@ -19,6 +19,7 @@ class CarmodooAssetSourceTest {
           <img name="small_img_1" src="$rear">
           <img name="small_img_2" src="https://other.invalid/vehicle.jpg">
           <img name="small_img_3" src="/nophoto.jpg">
+          <img name="small_img_4" src="">
         </div>
         <iframe src="$report"></iframe>
         """.trimIndent()
