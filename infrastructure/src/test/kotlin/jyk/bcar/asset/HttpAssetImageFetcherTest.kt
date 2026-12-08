@@ -10,6 +10,7 @@ import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.net.URI
+import java.nio.charset.Charset
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.imageio.ImageIO
@@ -125,10 +126,26 @@ class HttpAssetImageFetcherTest {
     }
 
     @Test
+    fun `classifies an IIS 404 page returned as a successful JPEG as a missing photo`() = runBlocking {
+        respond("/missing") {
+            responseHeaders.set("Content-Type", "image/jpeg")
+            val html =
+                """
+                <!DOCTYPE html>
+                <html><head><title>404 - 파일 또는 디렉터리를 찾을 수 없습니다.</title></head>
+                <body><h2>404 - 파일 또는 디렉터리를 찾을 수 없습니다.</h2></body></html>
+                """.trimIndent()
+            send(200, html.toByteArray(Charset.forName("EUC-KR")))
+        }
+        val failure = assertFailsWith<AssetSourceHttpException> { fetcher().fetch(source("/missing"), base) }
+        assertEquals(404, failure.status)
+    }
+
+    @Test
     fun `rejects non-image content and enforces byte limits with or without content length`() = runBlocking {
         respond("/html") {
             responseHeaders.set("Content-Type", "image/jpeg")
-            send(200, "<html>Access denied</html>".encodeToByteArray())
+            send(200, "<html><title>404 - temporary title</title><h2>Access denied</h2></html>".encodeToByteArray())
         }
         respond("/declared") { send(200, ByteArray(128)) }
         respond("/chunked") {
