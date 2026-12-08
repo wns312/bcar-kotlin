@@ -80,6 +80,29 @@ class AssetBackfillJobTest {
     }
 
     @Test
+    fun skipsAnEmptyImageAndContinuesWithTheRemainingPhotosAndVehicles() = runTest {
+        val checkpoints = mutableListOf<Pair<String?, Boolean>>()
+        val observations = mutableListOf<CurrentVehiclePhotos>()
+        val job = AssetBackfillJob(
+            { source, _ ->
+                if (source.sourceUrl == "/b-1.jpg") throw AssetSourceEmptyBodyException()
+                FetchedAssetImage(byteArrayOf(1, 2, 3), "image/jpeg")
+            },
+            archive,
+            { it.imageRequests(baseUri) },
+            { observations.add(it) },
+        )
+
+        val result = job.execute(AssetBackfillPage(rows, hasMore = false)) { key, done -> checkpoints.add(key to done) }
+
+        assertTrue(result.success)
+        assertContains(result.message, "1 empty at source")
+        assertEquals(listOf("a" to false, "b" to false, "c" to false, null to true), checkpoints)
+        assertEquals(setOf("/a.jpg", "/b-2.jpg", "/c.jpg"), stored.keys.map(AssetSource::sourceUrl).toSet())
+        assertEquals(setOf(1), observations[1].versionsByOrder.keys)
+    }
+
+    @Test
     fun finishesAnIndependentShardUsingTheCursorFromEachPage() = runTest {
         val checkpoints = mutableListOf<Pair<String?, Boolean>>()
         val job = AssetBackfillJob(

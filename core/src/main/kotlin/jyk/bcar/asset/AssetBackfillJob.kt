@@ -72,6 +72,8 @@ class AssetBackfillJob(
                         counts.archivedBytes += image.bytes.size
                     } catch (ex: CancellationException) {
                         throw ex
+                    } catch (_: AssetSourceEmptyBodyException) {
+                        counts.empty++
                     } catch (ex: AssetSourceHttpException) {
                         if (ex.status != 404 && ex.status != 410) {
                             return counts.result("paused on source HTTP ${ex.status}", success = false, sourceStatus = ex.status)
@@ -96,11 +98,15 @@ private class AssetBackfillCounts {
     var archivedBytes = 0L
     var excluded = 0
     var missing = 0
+    var empty = 0
 
-    fun result(state: String, success: Boolean = true, sourceStatus: Int? = null) = AssetBackfillResult(
-        success = success,
-        message = "backfill: scanned $vehicles rows, archived $archived images ($archivedBytes bytes), " +
-            "$missing missing at source, $excluded URLs outside the allowlist, $state",
-        sourceStatus = sourceStatus,
-    )
+    fun result(state: String, success: Boolean = true, sourceStatus: Int? = null): AssetBackfillResult {
+        val emptyResponses = if (empty > 0) "$empty empty at source, " else ""
+        return AssetBackfillResult(
+            success = success,
+            message = "backfill: scanned $vehicles rows, archived $archived images ($archivedBytes bytes), " +
+                "$missing missing at source, $excluded URLs outside the allowlist, $emptyResponses$state",
+            sourceStatus = sourceStatus,
+        )
+    }
 }

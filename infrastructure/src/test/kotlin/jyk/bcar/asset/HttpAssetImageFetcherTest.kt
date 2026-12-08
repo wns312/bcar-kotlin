@@ -112,6 +112,19 @@ class HttpAssetImageFetcherTest {
     }
 
     @Test
+    fun `classifies zero-length image responses before decoding`() = runBlocking {
+        respond("/empty") { sendResponseHeaders(200, -1) }
+        respond("/empty-chunked") {
+            sendResponseHeaders(200, 0)
+            responseBody.close()
+        }
+        for (path in listOf("/empty", "/empty-chunked")) {
+            assertFailsWith<AssetSourceEmptyBodyException> { fetcher().fetch(source(path), base) }
+        }
+        assertEquals(listOf("/empty", "/empty-chunked"), requests)
+    }
+
+    @Test
     fun `rejects non-image content and enforces byte limits with or without content length`() = runBlocking {
         respond("/html") {
             responseHeaders.set("Content-Type", "image/jpeg")

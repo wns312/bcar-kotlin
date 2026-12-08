@@ -43,6 +43,7 @@ class HttpAssetImageFetcher internal constructor(
     override suspend fun fetch(source: AssetSource, baseUri: URI): FetchedAssetImage {
         require(source.type == AssetType.VEHICLE_IMAGE) { "Only vehicle images are supported" }
         val downloaded = downloader.fetch(baseUri, source.sourceUrl) { canFetch(source, it) }
+        if (downloaded.bytes.isEmpty()) throw AssetSourceEmptyBodyException()
         val contentType = withContext(Dispatchers.Default) { assetImageContentType(downloaded.bytes) }
         return FetchedAssetImage(downloaded.bytes, contentType, downloaded.uri.toASCIIString())
     }
