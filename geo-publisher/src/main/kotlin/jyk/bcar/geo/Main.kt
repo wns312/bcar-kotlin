@@ -21,7 +21,7 @@ fun main(args: Array<String>) {
     val json = jacksonObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
     val source = if (sample) resource("sample/catalog.json") else Files.newInputStream(Path(args[offset]))
     val input = source.use { json.readValue<CatalogInput>(it) }
-    val catalog = CatalogProjector(sample).project(input)
+    val catalog = CatalogProjector(sample, allowMissingPhotos = privateR2).project(input)
     val output = Path(args.last())
 
     if (privateR2) {
