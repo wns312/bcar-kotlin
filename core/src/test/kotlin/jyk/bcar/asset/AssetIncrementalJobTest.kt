@@ -82,9 +82,22 @@ class AssetIncrementalJobTest {
             AssetBackfillResult(car.carNumber != "plate-2", "test")
         }
 
-        assertFalse(job.execute(limit = 2, stopAfter = now.plusSeconds(90)).success)
+        assertTrue(job.execute(limit = 2, stopAfter = now.plusSeconds(90)).success)
         assertEquals(listOf("plate-1", "plate-3", "plate-4"), queue.finished)
         assertEquals(listOf("plate-2"), queue.deferred)
+    }
+
+    @Test
+    fun queueBackfillStopsWhenTheSharedSourceBlocksRequests() = runTest {
+        val vehicle = AssetVehicle("plate", "1", listOf("/image.jpg"))
+        val queue = RecordingQueue(listOf(requestFor(vehicle)))
+        val now = Instant.parse("2026-12-05T11:00:00Z")
+        val job = AssetIncrementalJob(queue, { vehicle }, Clock.fixed(now, ZoneOffset.UTC)) { _, _, _ ->
+            AssetBackfillResult(false, "source blocked", 403)
+        }
+
+        assertFalse(job.execute(limit = 2, stopAfter = now.plusSeconds(90)).success)
+        assertEquals(listOf(vehicle.carNumber), queue.deferred)
     }
 
     @Test

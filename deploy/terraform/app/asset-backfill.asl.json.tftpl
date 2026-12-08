@@ -180,28 +180,40 @@
             "Arguments": {
               "TableName": "${references_table}",
               "KeyConditionExpression": "listingId = :queue",
-              "ExpressionAttributeValues": { ":queue": { "S": "{% $states.input.key %}" } },
+              "FilterExpression": "(attribute_not_exists(retryAfter) OR retryAfter <= :now) AND (attribute_not_exists(leaseUntil) OR leaseUntil <= :now)",
+              "ExpressionAttributeValues": {
+                ":queue": { "S": "{% $states.input.key %}" },
+                ":now": { "N": "{% $string($toMillis($states.context.State.EnteredTime)) %}" }
+              },
               "ConsistentRead": true,
               "Select": "COUNT",
-              "Limit": 1
+              "Limit": 100
             },
-            "Output": "{% $states.result.Count > 0 %}",
+            "Output": "{% {'pending': $states.result.ScannedCount > 0 or $exists($states.result.LastEvaluatedKey), 'ready': $states.result.Count > 0 or $exists($states.result.LastEvaluatedKey)} %}",
             "End": true
           }
         }
       },
-      "Output": "{% $merge([$states.input, {'hasPending': $count($states.result[$ = true]) > 0}]) %}",
+      "Output": "{% $merge([$states.input, {'hasPending': $count($states.result[pending = true]) > 0, 'hasReady': $count($states.result[ready = true]) > 0}]) %}",
       "Next": "ContinueVehicleQueue"
     },
     "ContinueVehicleQueue": {
       "Type": "Choice",
-      "Choices": [{ "Condition": "{% $states.input.hasPending %}", "Next": "WaitForAvailableVehicles" }],
+      "Choices": [
+        { "Condition": "{% $states.input.hasReady %}", "Next": "WaitForAvailableVehicles" },
+        { "Condition": "{% $states.input.hasPending %}", "Next": "RecheckDeferredVehicles" }
+      ],
       "Default": "VehicleQueuesComplete"
     },
     "WaitForAvailableVehicles": {
       "Type": "Wait",
       "Seconds": 60,
       "Next": "DrainVehicleQueue"
+    },
+    "RecheckDeferredVehicles": {
+      "Type": "Wait",
+      "Seconds": 300,
+      "Next": "CheckVehicleQueues"
     },
     "VehicleQueuesComplete": {
       "Type": "Succeed",

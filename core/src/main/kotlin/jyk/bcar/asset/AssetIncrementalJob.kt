@@ -105,7 +105,8 @@ class AssetIncrementalJob(
 
         val paused = pausedStatus?.let { ", paused on source HTTP $it" }.orEmpty()
         return object : JobResult {
-            override val success = deferred == 0
+            // Backfill workers leave deferred rows for the state machine to pick up after retryAfter.
+            override val success = deferred == 0 || (stopAfter != null && pausedStatus == null)
             override val message = "incremental ${kind.logName} collection: " +
                 "$archived processed, $replaced superseded, $deferred deferred$paused"
         }
