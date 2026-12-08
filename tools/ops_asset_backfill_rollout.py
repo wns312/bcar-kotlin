@@ -1,5 +1,6 @@
 """Resume the approved production vehicle queue and report aggregate progress."""
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -141,6 +142,8 @@ def summarize_batch(job):
     stream = job.get("container", {}).get("logStreamName")
     if not stream or job["status"] not in ("RUNNING", "SUCCEEDED", "FAILED"):
         return result
+    outcomes = Counter()
+    result["outcomes"] = outcomes
     pattern = '"seeded"' if kind == "seed" else '"collection"'
     options = {
         "logGroupName": "/aws/batch/bcar-prod", "logStreamNames": [stream],
@@ -167,9 +170,20 @@ def summarize_batch(job):
                 result["archived"] += sum(int(x) for x in re.findall(r"archived (\d+) images", line))
                 result["reused"] += sum(int(x) for x in re.findall(r"(\d+) reused photos", line))
             else:
-                result["archived"] += int("archived inspection report" in line)
+                original_only = "snapshot incomplete" in line
+                if original_only:
+                    outcomes["inspection_snapshot_incomplete"] += 1
+                result["archived"] += int("archived inspection report" in line and not original_only)
                 result["reused"] += int("reused inspection report from R2" in line)
-            result["rejected"] += int(bool(re.search(r"source HTTP (?:403|429)\b", line)))
+            status = re.search(r"source HTTP (\d{3})\b", line)
+            if status:
+                result["rejected"] += int(status[1] in ("403", "429"))
+                outcomes[f"http_{status[1]}"] += 1
+            exception = re.search(r"paused on ([A-Za-z]+(?:Exception|Error))\b", line)
+            if exception:
+                outcomes[exception[1]] += 1
+            if "collection timed out" in line:
+                outcomes["timeout"] += 1
             result["deferred"] += int(bool(re.search(r"paused on|collection timed out", line)))
         token = data.get("nextToken")
         if not token or token == options.get("nextToken"):
