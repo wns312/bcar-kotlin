@@ -1,7 +1,8 @@
 import hashlib
+import json
 import unittest
 
-from geo_photo_review import CACHE_PREFIX, classify, review_gallery
+from geo_photo_review import CACHE_PREFIX, cache_partition, classify, review_gallery
 from test_geo_refresh_preview import Bucket
 
 
@@ -65,6 +66,23 @@ class PhotoReviewTest(unittest.TestCase):
         self.assertEqual((1, 1, 0), (stats["review"], stats["pending"], stats["hidden"]))
         self.assertEqual([known, pending], listings[0]["photos"])
         self.assertEqual(expected_archive, bucket.objects)
+
+    def test_concurrent_cache_write_preserves_both_results(self):
+        digest = hashlib.sha256(b"first").hexdigest()
+        existing = digest[:2] + "0" * 62
+        key = f"{CACHE_PREFIX}/{cache_partition(digest)}.json"
+
+        class RacingBucket(Bucket):
+            def put_object(self, Key, **options):
+                if Key == key and Key not in self.objects:
+                    self.objects[Key] = json.dumps({existing: "ad-banner"}).encode()
+                return super().put_object(Key, **options)
+
+        bucket = RacingBucket()
+        first = archived_photo(bucket, b"first")
+        listings = [{"photos": [first]}]
+        review_gallery(listings, bucket, "private", limit=1, persist=True, inspect=lambda _: "clear")
+        self.assertEqual({existing: "ad-banner", digest: "clear"}, json.loads(bucket.objects[key]))
 
 
 if __name__ == "__main__":
