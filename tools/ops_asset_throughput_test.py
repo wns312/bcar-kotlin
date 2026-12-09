@@ -1,8 +1,10 @@
 """Compare two request intervals, then run a bounded sample on each listing site."""
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import re
 import sys
 import time
 
@@ -206,6 +208,87 @@ def run_sites(batch_name):
                 log("SITE_TIMEOUT", {"site": site, "stopped": False, "error": str(error)})
 
 
+def inspect_site(site, batch_name):
+    run_id = f"p-{batch_name}-{site}"
+    execution = observe_execution(f"prod-source-{run_id}", run_id)
+    if execution is None:
+        return {"site": site, "status": "NOT_FOUND"}
+    reports = [job for job in execution["jobs"] if job["kind"] == "records"]
+    outcomes = Counter()
+    for job in reports:
+        outcomes.update(job.get("outcomes", {}))
+    result = {"site": site, "status": execution["status"], "report_outcomes": outcomes}
+    if execution["status"] == "SUCCEEDED":
+        return result
+    listing = aws(
+        "batch", "list-jobs", jobQueue="bcar-prod-queue",
+        filters=[{"name": "JOB_NAME", "values": [f"{MACHINE}-seed-{run_id}"]}], maxResults=10,
+    )
+    ids = [job["jobId"] for job in listing["jobSummaryList"] if job["status"] == "FAILED"]
+    for job in aws("batch", "describe-jobs", jobs=ids)["jobs"] if ids else []:
+        container = job.get("container", {})
+        stream = container.get("logStreamName")
+        events = aws("logs", "get-log-events", logGroupName="/aws/batch/bcar-prod", logStreamName=stream, limit=120)["events"] if stream else []
+        classes = Counter()
+        statuses = Counter()
+        for event in events:
+            for line in event["message"].splitlines():
+                match = re.search(r"(?:Caused by:\s*|\b)([A-Za-z][A-Za-z0-9]*(?:Exception|Error))(?=[:\s])", line)
+                if match:
+                    classes[match[1]] += 1
+                match = re.search(r"\bHTTP\s+([45]\d\d)\b", line, flags=re.IGNORECASE)
+                if match:
+                    statuses[match[1]] += 1
+        result["failure"] = {"exit_code": container.get("exitCode"), "exception_classes": classes, "http": statuses}
+    return result
+
+
+def inspect_network():
+    ids = [job["jobId"] for job in running_photo_jobs()]
+    if not ids:
+        return {"running_photo_jobs": 0, "associated_public_ips": 0}
+    jobs = aws("batch", "describe-jobs", jobs=ids)["jobs"]
+    result = {"running_photo_jobs": len(ids), "network": public_ip_count(jobs)}
+    if result["network"]["observed"]:
+        return result
+    tasks = {job.get("container", {}).get("taskArn") for job in jobs} - {None}
+    interfaces = set()
+    try:
+        for task in tasks:
+            resource = task.split(":task/", 1)[-1]
+            if "/" not in resource:
+                continue
+            cluster = resource.split("/", 1)[0]
+            response = aws("ecs", "describe-tasks", cluster=cluster, tasks=[task])
+            interfaces.update(
+                item["value"] for task_details in response["tasks"] for attachment in task_details["attachments"]
+                for item in attachment["details"] if item["name"] == "networkInterfaceId"
+            )
+        if interfaces:
+            response = aws("ec2", "describe-network-interfaces", NetworkInterfaceIds=sorted(interfaces))
+            addresses = {
+                interface["Association"]["PublicIp"] for interface in response["NetworkInterfaces"]
+                if interface.get("Association", {}).get("PublicIp")
+            }
+            result["network"] = {"observed": len(addresses)}
+    except RuntimeError as error:
+        result["network"]["reason"] = str(error)
+    result["task_arns_available"] = len(tasks)
+    result["network_interfaces_available"] = len(interfaces)
+    return result
+
+
+def inspect(batch_name):
+    if not batch_name.isascii() or not batch_name.isdigit() or len(batch_name) > 18:
+        raise RuntimeError("Supply the completed throughput test's workflow run ID")
+    with ThreadPoolExecutor(max_workers=len(SITES) + 1) as pool:
+        network = pool.submit(inspect_network)
+        for report in pool.map(lambda site: inspect_site(site, batch_name), SITES):
+            log("SITE_DIAGNOSTIC", report)
+        log("NETWORK_DIAGNOSTIC", network.result())
+    log("GATE_DIAGNOSTIC", {"photo_interval": photo_gate().get("requestIntervalMs", {}).get("N"), "photo_paused": photo_gate().get("pausedStatus")})
+
+
 if __name__ == "__main__":
     if aws("sts", "get-caller-identity")["Account"] != ACCOUNT:
         raise RuntimeError("Unexpected AWS account")
@@ -213,6 +296,8 @@ if __name__ == "__main__":
     owner = f"{run}-{os.environ['GITHUB_RUN_ATTEMPT']}"
     if sys.argv[1:] == ["restore"]:
         restore(owner)
+    elif len(sys.argv) == 3 and sys.argv[1] == "inspect":
+        inspect(sys.argv[2])
     else:
         verify_deployment()
         try:

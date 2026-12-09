@@ -7,7 +7,10 @@ on:
         description: Resume or scale the production queue, run the source sample, or observe progress
         required: true
         type: choice
-        options: [resume, scale, pilot, observe, test-throughput]
+        options: [resume, scale, pilot, observe, test-throughput, inspect-throughput]
+      test_run:
+        description: Completed throughput workflow run ID to inspect
+        type: string
 
 permissions:
   contents: read
@@ -29,7 +32,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
       - name: Run approved asset queue operation
-        if: inputs.operation != 'test-throughput'
+        if: inputs.operation != 'test-throughput' && inputs.operation != 'inspect-throughput'
         env:
           OPERATION: ${{ inputs.operation }}
         run: python3 tools/ops_asset_backfill_rollout.py "$OPERATION"
@@ -39,3 +42,8 @@ jobs:
       - name: Restore the photo interval if the test was interrupted
         if: always() && inputs.operation == 'test-throughput'
         run: python3 -u tools/ops_asset_throughput_test.py restore
+      - name: Inspect the site failures and live batch network
+        if: inputs.operation == 'inspect-throughput'
+        env:
+          TEST_RUN: ${{ inputs.test_run }}
+        run: python3 -u tools/ops_asset_throughput_test.py inspect "$TEST_RUN"
