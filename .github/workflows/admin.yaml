@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Resume the production queue, run the first source sample, or observe both
+        description: Resume or scale the production queue, run the source sample, or observe progress
         required: true
         type: choice
-        options: [resume, pilot, observe]
+        options: [resume, scale, pilot, observe]
 
 permissions:
   contents: read

@@ -16,7 +16,9 @@ STATES = f"arn:aws:states:{REGION}:{ACCOUNT}"
 TABLE = "bcar-prod-asset-references"
 GATES = ("asset-request-gate:thebestcar", "asset-request-gate:inspection:carmodoo")
 RESUME_NAME = "prod-active-vehicle-queue-20261208-tuned"
+COMPANION_NAME = "prod-active-vehicle-queue-20261208-companion"
 RESUME_ID = "prod-active-queue-20261208"
+RESUME_SETTINGS = {"mode": "vehicle-queue", "runId": RESUME_ID, "maxConcurrency": 4}
 PILOT_NAME = "prod-carmodoo-gyeonggicar-20261208-p1"
 PILOT_ID = "gyeonggicar-20261208-p1"
 
@@ -79,26 +81,33 @@ def start(name, settings):
     return {"name": name, "status": "STARTED", "start": result["startDate"]}
 
 
-def resume():
-    verify_deployment()
+def verify_queue_seed():
     checkpoint = aws(
         "dynamodb", "get-item", TableName=TABLE, Key=key(f"asset-backfill:queued:{RESUME_ID}", "progress"),
         ProjectionExpression="scanComplete", ConsistentRead=True,
     )
     if checkpoint.get("Item", {}).get("scanComplete", {}).get("BOOL") is not True:
         raise RuntimeError("Existing vehicle queue has no completed seed")
-    settings = {"mode": "vehicle-queue", "runId": RESUME_ID, "maxConcurrency": 4}
+
+
+def running_executions():
     running = aws("stepfunctions", "list-executions", stateMachineArn=f"{STATES}:stateMachine:{MACHINE}", statusFilter="RUNNING", maxResults=100)
     if running.get("nextToken"):
         raise RuntimeError("Could not check all running executions")
-    for e in running["executions"]:
+    return running["executions"]
+
+
+def resume():
+    verify_deployment()
+    verify_queue_seed()
+    for e in running_executions():
         if e["name"] == RESUME_NAME:
-            return start(RESUME_NAME, settings)
+            return start(RESUME_NAME, RESUME_SETTINGS)
         info = describe(e["name"])
         if info and json.loads(info["input"]).get("runId") == RESUME_ID:
             raise RuntimeError("Another execution is already draining this vehicle queue")
     if describe(RESUME_NAME):
-        return start(RESUME_NAME, settings)
+        return start(RESUME_NAME, RESUME_SETTINGS)
     aws("dynamodb", "transact-write-items", TransactItems=[
         {"Update": {
             "TableName": TABLE,
@@ -109,7 +118,30 @@ def resume():
         }}
         for gate in GATES
     ])
-    return start(RESUME_NAME, settings)
+    return start(RESUME_NAME, RESUME_SETTINGS)
+
+
+def scale():
+    verify_deployment()
+    verify_queue_seed()
+    if describe(COMPANION_NAME):
+        return start(COMPANION_NAME, RESUME_SETTINGS)
+
+    primary = describe(RESUME_NAME)
+    if not primary or primary["status"] != "RUNNING" or json.loads(primary["input"]) != RESUME_SETTINGS:
+        raise RuntimeError("The four-worker production queue is not running with its expected settings")
+    for execution in running_executions():
+        name = execution["name"]
+        if name == RESUME_NAME:
+            continue
+        other = describe(name)
+        if other and json.loads(other["input"]).get("runId") == RESUME_ID:
+            raise RuntimeError("Another execution is already draining this vehicle queue")
+    if any("pausedStatus" in gate for gate in gate_status().values()):
+        raise RuntimeError("An asset source is paused")
+
+    # Both executions share the existing seed and atomically claim work from the same queue.
+    return start(COMPANION_NAME, RESUME_SETTINGS)
 
 
 def pilot():
@@ -215,21 +247,24 @@ def observe_execution(name, run_id):
 
 
 def observe():
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         executions = (
             pool.submit(observe_execution, RESUME_NAME, RESUME_ID),
             pool.submit(observe_execution, PILOT_NAME, PILOT_ID),
         )
         gates = pool.submit(gate_status)
+        companion = pool.submit(describe, COMPANION_NAME).result()
+        # Batch jobs are collected once by queue ID, including jobs from the companion.
         return {
             "checked": datetime.now(timezone.utc).isoformat(),
             "executions": [e.result() for e in executions],
             "gates": gates.result(),
+            "companion": {"status": companion["status"], "start": companion["startDate"]} if companion else None,
         }
 
 
 if __name__ == "__main__":
     if aws("sts", "get-caller-identity")["Account"] != ACCOUNT:
         raise RuntimeError("Unexpected AWS account")
-    operation = {"resume": resume, "pilot": pilot, "observe": observe}[sys.argv[1]]
+    operation = {"resume": resume, "scale": scale, "pilot": pilot, "observe": observe}[sys.argv[1]]
     print("BCAR_ASSET_ROLLOUT " + json.dumps(operation()))
