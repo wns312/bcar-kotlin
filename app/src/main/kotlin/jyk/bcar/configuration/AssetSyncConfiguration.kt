@@ -149,7 +149,16 @@ class AssetSyncConfiguration {
             override val name = "asset-sync"
 
             override suspend fun execute(): JobResult = DynamoDbCarRepository.defaultClient().use { dynamo ->
-                val requestGate = if (production) DynamoDbAssetRequestGate(dynamo, settings.referenceTable, kind = kind) else null
+                val requestGate = if (production) {
+                    DynamoDbAssetRequestGate(
+                        dynamo,
+                        settings.referenceTable,
+                        kind = kind,
+                        allowWorkerPacing = queueWorkerId != null && kind == AssetCollectionKind.PHOTOS,
+                    )
+                } else {
+                    null
+                }
                 val carsTable = dynamoDbProperties.carsTable
                 if (queueWorkerId != null) {
                     require(
