@@ -7,7 +7,10 @@ on:
         description: Resume or scale the production queue, run the source sample, or observe progress
         required: true
         type: choice
-        options: [resume, scale, pilot, observe, apply-photo-400, test-throughput, inspect-throughput]
+        options: [resume, scale, pilot, observe, apply-photo-400, activate-worker-pacing, inspect-worker-pacing, test-throughput, inspect-throughput]
+      image_commit:
+        description: Production merge commit for the worker-pacing rollout
+        type: string
       test_run:
         description: Completed throughput workflow run ID to inspect
         type: string
@@ -16,14 +19,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: production-asset-backfill-rate-rollout
+  group: ${{ inputs.operation == 'activate-worker-pacing' && 'production-photo-worker-pacing-activation' || 'production-asset-backfill-rate-rollout' }}
   cancel-in-progress: false
 
 jobs:
   asset-backfill-rollout:
     runs-on: ubuntu-latest
     environment: prod
-    timeout-minutes: 28
+    timeout-minutes: ${{ inputs.operation == 'activate-worker-pacing' && 95 || 28 }}
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
@@ -32,10 +35,20 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
       - name: Run approved asset queue operation
-        if: inputs.operation != 'test-throughput' && inputs.operation != 'inspect-throughput'
+        if: inputs.operation != 'test-throughput' && inputs.operation != 'inspect-throughput' && inputs.operation != 'activate-worker-pacing' && inputs.operation != 'inspect-worker-pacing'
         env:
           OPERATION: ${{ inputs.operation }}
         run: python3 tools/ops_asset_backfill_rollout.py "$OPERATION"
+      - name: Enable individual pacing after the photo workers have rolled over
+        if: inputs.operation == 'activate-worker-pacing'
+        env:
+          IMAGE_COMMIT: ${{ inputs.image_commit }}
+        run: python3 -u tools/ops_photo_worker_activation.py "$IMAGE_COMMIT"
+      - name: Inspect the running photo worker images and pacing
+        if: inputs.operation == 'inspect-worker-pacing'
+        env:
+          IMAGE_COMMIT: ${{ inputs.image_commit }}
+        run: python3 -u tools/ops_photo_worker_activation.py "$IMAGE_COMMIT" inspect
       - name: Compare photo pacing and run site samples
         if: inputs.operation == 'test-throughput'
         run: python3 -u tools/ops_asset_throughput_test.py
