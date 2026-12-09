@@ -167,10 +167,12 @@ def pending(run_id, kind):
         params["ExclusiveStartKey"] = result["LastEvaluatedKey"]
 
 
-def summarize_batch(job):
+def summarize_batch(job, window=None):
     name = job["jobName"]
     kind = "seed" if "-seed-" in name else "photos" if "-photos-" in name else "records"
     result = {"kind": kind, "status": job["status"], "archived": 0, "reused": 0, "rejected": 0, "deferred": 0, "results": 0}
+    result["started_at"] = job.get("startedAt")
+    result["stopped_at"] = job.get("stoppedAt")
     stream = job.get("container", {}).get("logStreamName")
     if not stream or job["status"] not in ("RUNNING", "SUCCEEDED", "FAILED"):
         return result
@@ -181,6 +183,8 @@ def summarize_batch(job):
         "logGroupName": "/aws/batch/bcar-prod", "logStreamNames": [stream],
         "filterPattern": pattern, "limit": 400,
     }
+    if window is not None:
+        options.update(startTime=window[0], endTime=window[1])
     while True:
         try:
             data = aws("logs", "filter-log-events", **options)
@@ -201,6 +205,8 @@ def summarize_batch(job):
             if kind == "photos":
                 result["archived"] += sum(int(x) for x in re.findall(r"archived (\d+) images", line))
                 result["reused"] += sum(int(x) for x in re.findall(r"(\d+) reused photos", line))
+                if window is not None and line.rstrip().endswith("scan complete"):
+                    result["completed_vehicles"] = result.get("completed_vehicles", 0) + 1
             else:
                 original_only = "snapshot incomplete" in line
                 if original_only:
