@@ -58,6 +58,17 @@ def gate_status():
     }
 
 
+def apply_photo_400():
+    result = aws(
+        "dynamodb", "update-item", TableName=TABLE, Key=key(GATES[0], "source"),
+        ConditionExpression="requestIntervalMs IN (:baseline, :tested) AND attribute_not_exists(pausedStatus) AND attribute_not_exists(rateTrialOwner)",
+        UpdateExpression="SET requestIntervalMs = :tested",
+        ExpressionAttributeValues={":baseline": {"N": "500"}, ":tested": {"N": "400"}},
+        ReturnValues="ALL_NEW",
+    )
+    return {"photo_interval_ms": result["Attributes"]["requestIntervalMs"]["N"], "gates": gate_status()}
+
+
 def verify_deployment():
     definition = aws("stepfunctions", "describe-state-machine", stateMachineArn=f"{STATES}:stateMachine:{MACHINE}")
     states = json.loads(definition["definition"])["States"]
@@ -272,5 +283,7 @@ def observe():
 if __name__ == "__main__":
     if aws("sts", "get-caller-identity")["Account"] != ACCOUNT:
         raise RuntimeError("Unexpected AWS account")
-    operation = {"resume": resume, "scale": scale, "pilot": pilot, "observe": observe}[sys.argv[1]]
+    operation = {
+        "resume": resume, "scale": scale, "pilot": pilot, "observe": observe, "apply-photo-400": apply_photo_400,
+    }[sys.argv[1]]
     print("BCAR_ASSET_ROLLOUT " + json.dumps(operation()))

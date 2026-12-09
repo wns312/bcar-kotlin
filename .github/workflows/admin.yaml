@@ -7,7 +7,7 @@ on:
         description: Resume or scale the production queue, run the source sample, or observe progress
         required: true
         type: choice
-        options: [resume, scale, pilot, observe, test-throughput, inspect-throughput]
+        options: [resume, scale, pilot, observe, apply-photo-400, test-throughput, inspect-throughput]
       test_run:
         description: Completed throughput workflow run ID to inspect
         type: string
