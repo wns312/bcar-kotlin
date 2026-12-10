@@ -1,5 +1,6 @@
 """Enable local request pacing once the running photo workers use the merged image."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import os
 import re
@@ -251,6 +252,18 @@ def measure_window(interval, start, end, jobs):
     }
 
 
+def batch_capacity():
+    limits = aws("batch", "describe-compute-environments", computeEnvironments=["bcar-prod-ce"])["computeEnvironments"][0]
+    resources = limits["computeResources"]
+    result = {"type": resources["type"], "max_vcpus": resources["maxvCpus"], "status": limits["status"]}
+    try:
+        quota = aws("service-quotas", "get-service-quota", ServiceCode="fargate", QuotaCode="L-3032A538")["Quota"]
+        result["account_on_demand_vcpus"] = quota["Value"]
+    except RuntimeError as error:
+        result["quota_check"] = str(error)
+    return result
+
+
 def measure():
     baseline_end = int(datetime.fromisoformat("2026-12-10T00:26:00+00:00").timestamp() * 1000)
     current_end = now_ms() - 30_000
@@ -259,10 +272,16 @@ def measure():
     for interval, end in ((1600, baseline_end), (400, current_end)):
         log("PHOTO_THROUGHPUT", measure_window(interval, end - period_ms, end, jobs))
     gate = photo_gate()
-    log("PHOTO_MEASURE_STATUS", {
-        "checked_ms": now_ms(), "running": len(running_photo_jobs()), "pending": pending(RESUME_ID, "photos"),
-        "worker_interval_ms": gate.get("workerRequestIntervalMs", {}).get("N"), "paused": gate.get("pausedStatus"),
-    })
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        capacity = pool.submit(batch_capacity)
+        photos = pool.submit(pending, RESUME_ID, "photos")
+        records = pool.submit(pending, RESUME_ID, "inspection_report")
+        workers = pool.submit(running_photo_jobs)
+        log("PHOTO_MEASURE_STATUS", {
+            "checked_ms": now_ms(), "running": len(workers.result()), "pending": photos.result(), "records_pending": records.result(),
+            "worker_interval_ms": gate.get("workerRequestIntervalMs", {}).get("N"), "paused": gate.get("pausedStatus"),
+        })
+        log("PHOTO_BATCH_CAPACITY", capacity.result())
 
 
 if __name__ == "__main__":
