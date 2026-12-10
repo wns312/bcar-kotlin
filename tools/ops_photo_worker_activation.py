@@ -1,16 +1,18 @@
 """Enable local request pacing once the running photo workers use the merged image."""
 
+import os
 import re
 import sys
 import time
 
 from ops_asset_backfill_rollout import ACCOUNT, GATES, RESUME_ID, TABLE, aws, key, pending
-from ops_asset_throughput_test import log, now_ms, photo_gate, running_photo_jobs, summarize_window
+from ops_asset_throughput_test import log, now_ms, photo_gate, running_photo_jobs, stable_photo_jobs, summarize_window, WINDOW_SECONDS
 
 
 WORKERS = 4
 WORKER_INTERVAL_MS = "1600"
 SHARED_INTERVAL_MS = "400"
+FASTER_WORKER_INTERVAL_MS = "400"
 
 
 def image_digest(commit):
@@ -129,8 +131,99 @@ def inspect(commit):
     })
 
 
+def test_owner():
+    return f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+
+
+def begin_400_test(owner):
+    aws(
+        "dynamodb", "update-item", TableName=TABLE, Key=key(GATES[0], "source"),
+        ConditionExpression=(
+            "workerRequestIntervalMs = :current AND attribute_not_exists(workerTrialOwner) "
+            "AND attribute_not_exists(rateTrialOwner) AND attribute_not_exists(pausedStatus)"
+        ),
+        UpdateExpression="SET workerRequestIntervalMs = :test, workerTrialOwner = :owner",
+        ExpressionAttributeValues={
+            ":current": {"N": WORKER_INTERVAL_MS}, ":test": {"N": FASTER_WORKER_INTERVAL_MS}, ":owner": {"S": owner},
+        },
+    )
+
+
+def finish_400_test(owner, keep_faster=False):
+    values = {":owner": {"S": owner}, ":test": {"N": FASTER_WORKER_INTERVAL_MS}}
+    condition = "workerTrialOwner = :owner AND workerRequestIntervalMs = :test"
+    if keep_faster:
+        condition += " AND attribute_not_exists(pausedStatus)"
+    else:
+        values[":original"] = {"N": WORKER_INTERVAL_MS}
+    try:
+        aws(
+            "dynamodb", "update-item", TableName=TABLE, Key=key(GATES[0], "source"),
+            ConditionExpression=condition,
+            UpdateExpression="REMOVE workerTrialOwner" if keep_faster else "SET workerRequestIntervalMs = :original REMOVE workerTrialOwner",
+            ExpressionAttributeValues=values,
+        )
+    except RuntimeError as error:
+        if (
+            not keep_faster and str(error).endswith("ConditionalCheckFailedException")
+            and photo_gate().get("workerTrialOwner", {}).get("S") != owner
+        ):
+            return
+        raise
+
+
+def test_400(commit):
+    digest = image_digest(commit)
+    gate = photo_gate()
+    if gate.get("workerRequestIntervalMs", {}).get("N") != WORKER_INTERVAL_MS or gate.get("pausedStatus"):
+        raise RuntimeError("The photo source needs a running 1600ms baseline for this comparison")
+    jobs = stable_photo_jobs()
+    ids = {job["jobId"] for job in jobs}
+    _, workers = live_workers(digest)
+    if ids != {worker["jobId"] for worker in workers}:
+        raise RuntimeError("The photo worker fleet changed while checking the baseline")
+
+    baseline_end = now_ms()
+    window_ms = WINDOW_SECONDS * 1000
+    owner = test_owner()
+    keep_faster = False
+    try:
+        begin_400_test(owner)
+        started = now_ms()
+        until = started + window_ms
+        log("WORKER_400_PHASE", {"worker_interval_ms": FASTER_WORKER_INTERVAL_MS, "workers": len(workers), "seconds": WINDOW_SECONDS})
+        while now_ms() < until:
+            time.sleep(min(10, max(0, (until - now_ms()) / 1000)))
+            gate = photo_gate()
+            if gate.get("pausedStatus"):
+                log("WORKER_400_PAUSE", {"status": gate["pausedStatus"], "elapsed_seconds": (now_ms() - started) / 1000})
+                return
+            if gate.get("workerTrialOwner", {}).get("S") != owner or gate.get("workerRequestIntervalMs", {}).get("N") != FASTER_WORKER_INTERVAL_MS:
+                raise RuntimeError("The trial settings changed while collecting the photo sample")
+        stable = ids == {job["jobId"] for job in running_photo_jobs()}
+        time.sleep(25)
+        baseline = summarize_window(workers, (baseline_end - window_ms, baseline_end - 1))
+        candidate = summarize_window(workers, (started, until - 1))
+        faster = candidate["archived"] > baseline["archived"] and candidate["completed_vehicles"] > baseline["completed_vehicles"]
+        healthy = candidate["rejected"] == 0 and all(
+            candidate[metric] <= baseline[metric] for metric in ("http_5xx", "timeouts")
+        )
+        log("WORKER_400_RESULT", {"stable_workers": stable, "baseline": baseline, "candidate": candidate, "faster": faster, "healthy": healthy})
+        if stable and faster and healthy:
+            finish_400_test(owner, keep_faster=True)
+            keep_faster = True
+    finally:
+        if not keep_faster:
+            finish_400_test(owner)
+        gate = photo_gate()
+        log("WORKER_400_ACTIVE", {"worker_interval_ms": gate.get("workerRequestIntervalMs", {}).get("N"), "paused": gate.get("pausedStatus")})
+
+
 if __name__ == "__main__":
     if aws("sts", "get-caller-identity")["Account"] != ACCOUNT:
         raise RuntimeError("Unexpected AWS account")
-    operation = inspect if sys.argv[2:] == ["inspect"] else activate
-    operation(sys.argv[1])
+    if sys.argv[2:] == ["restore-test"]:
+        finish_400_test(test_owner())
+    else:
+        operation = {"inspect": inspect, "test-400": test_400}.get(sys.argv[2] if len(sys.argv) > 2 else "", activate)
+        operation(sys.argv[1])
