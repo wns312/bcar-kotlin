@@ -16,8 +16,9 @@ data class AssetCollectionRequest(
     val sourceVehicle: AssetVehicle? = null,
     val queuedSourceKey: String? = null,
 ) {
-    val collectionSourceKey: String
-        get() = queuedSourceKey ?: sourceVehicle?.sourceKey ?: listingId.substringBeforeLast(':', missingDelimiterValue = "thebestcar")
+    fun collectionSourceKey(activeVehicle: AssetVehicle? = null): String =
+        queuedSourceKey ?: sourceVehicle?.sourceKey ?: activeVehicle?.collectionSourceKey
+            ?: listingId.substringBeforeLast(':', missingDelimiterValue = "thebestcar")
 }
 
 data class AssetCollectionLease(
@@ -83,7 +84,7 @@ class AssetIncrementalJob(
                 if (vehicle == null || vehicle.listingId != request.listingId || fingerprint != request.fingerprint) {
                     queue.acknowledge(lease)
                     replaced++
-                    logAssetCollection(request.collectionSourceKey, kind, stage, AssetCollectionOutcome.SUPERSEDED)
+                    logAssetCollection(request.collectionSourceKey(), kind, stage, AssetCollectionOutcome.SUPERSEDED)
                     continue
                 }
 
@@ -101,7 +102,7 @@ class AssetIncrementalJob(
                     deferred++
                 }
                 val outcome = if (result.success) AssetCollectionOutcome.PROCESSED else AssetCollectionOutcome.DEFERRED
-                logAssetCollection(request.collectionSourceKey, kind, stage, outcome, result)
+                logAssetCollection(request.collectionSourceKey(vehicle), kind, stage, outcome, result)
                 logger.info("Vehicle {} {} collection. {}", request.carNumber, kind.logName, result.message)
 
                 if (result.sourceStatus == 403 || result.sourceStatus == 429) {

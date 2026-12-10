@@ -9,8 +9,12 @@ data class AssetVehicle(
     val imageUrls: List<String>,
     val inspectionReportUrl: String? = null,
     val sourceKey: String = "thebestcar",
+    val detailSourceKey: String? = null,
 ) {
     val listingId: String get() = "$sourceKey:$detailPageNum"
+
+    // Detail provenance can differ from the listing namespace used by the archive.
+    val collectionSourceKey: String get() = detailSourceKey ?: sourceKey
 
     fun photoListHash(): String = sha256Hex(
         buildString {

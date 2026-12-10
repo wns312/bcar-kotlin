@@ -41,7 +41,7 @@ class DynamoDbAssetVehicleReader(
                     .tableName(tableName)
                     .limit(limit)
                     .consistentRead(true)
-                    .projectionExpression("carNumber, detailPageNum, detail.images, detail.carCheckSrc, isActive")
+                    .projectionExpression(ACTIVE_VEHICLE_PROJECTION)
                 after?.let { key -> it.exclusiveStartKey(mapOf("carNumber" to AttributeValue.fromS(key))) }
                 shard?.let { segment -> it.segment(segment).totalSegments(BACKFILL_SHARDS) }
             }
@@ -60,7 +60,7 @@ class DynamoDbAssetVehicleReader(
                     .tableName(tableName)
                     .key(mapOf("carNumber" to AttributeValue.fromS(carNumber)))
                     .consistentRead(true)
-                    .projectionExpression("carNumber, detailPageNum, detail.images, detail.carCheckSrc, isActive")
+                    .projectionExpression(ACTIVE_VEHICLE_PROJECTION)
             }.item()
         return item.toActiveVehicle(carNumber)
     }
@@ -74,10 +74,17 @@ class DynamoDbAssetVehicleReader(
             ?.l()
             .orEmpty()
             .map { it.s().orEmpty() }
-        return AssetVehicle(carNumber, listingId, imageUrls, detail["carCheckSrc"]?.s()?.takeIf(String::isNotBlank))
+        return AssetVehicle(
+            carNumber,
+            listingId,
+            imageUrls,
+            detail["carCheckSrc"]?.s()?.takeIf(String::isNotBlank),
+            detailSourceKey = detail["sourceKey"]?.s()?.takeIf(String::isNotBlank),
+        )
     }
 
     companion object {
         const val BACKFILL_SHARDS = 1000
+        private const val ACTIVE_VEHICLE_PROJECTION = "carNumber, detailPageNum, detail.images, detail.carCheckSrc, detail.sourceKey, isActive"
     }
 }

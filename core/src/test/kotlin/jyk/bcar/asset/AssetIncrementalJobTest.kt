@@ -106,9 +106,11 @@ class AssetIncrementalJobTest {
         val mirror = AssetVehicle("12가1234", "200", listOf("/mirror.jpg"), sourceKey = "carmodoo:gyeonggicar")
         val changed = current.copy(carNumber = "34나5678")
         val staleMirror = mirror.copy(carNumber = changed.carNumber)
-        assertEquals("thebestcar", requestFor(current).collectionSourceKey)
-        assertEquals("carmodoo:gyeonggicar", requestFor(current).copy(sourceVehicle = mirror).collectionSourceKey)
-        assertEquals("carmodoo:gyeonggicar", requestFor(current).copy(queuedSourceKey = mirror.sourceKey).collectionSourceKey)
+        val activeDetail = current.copy(detailSourceKey = "carmodoo:jym")
+        assertEquals("thebestcar", requestFor(current).collectionSourceKey())
+        assertEquals("carmodoo:jym", requestFor(current).collectionSourceKey(activeDetail))
+        assertEquals("carmodoo:gyeonggicar", requestFor(current).copy(sourceVehicle = mirror).collectionSourceKey(activeDetail))
+        assertEquals("carmodoo:gyeonggicar", requestFor(current).copy(queuedSourceKey = mirror.sourceKey).collectionSourceKey(activeDetail))
         val queue = RecordingQueue(
             listOf(
                 requestFor(current).copy(fingerprint = current.assetLinkFingerprint(), sourceVehicle = mirror),

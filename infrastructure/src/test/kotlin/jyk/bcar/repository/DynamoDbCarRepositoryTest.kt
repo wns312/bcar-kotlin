@@ -145,15 +145,20 @@ class DynamoDbCarRepositoryTest {
         assertEquals(vehicle.photoListHash(), queued.item().getValue("photoListHash").s())
 
         writes.clear()
-        val reportOnly = car.copy(detail = detail.copy(images = emptyList()))
+        val collectedFromSite = car.copy(detail = detail.copy(sourceKey = "carmodoo:gyeonggicar"))
         DynamoDbCarRepository(DynamoDbProperties("cars", "references", assetReportQueueEnabled = true), client)
-            .saveCollectedDetails(listOf(reportOnly))
-        val reportItems = writes.single().transactItems()
-        assertEquals(2, reportItems.size)
-        val reportRequest = reportItems[1].put().item()
+            .saveCollectedDetails(listOf(collectedFromSite))
+        val collectedItems = writes.single().transactItems()
+        assertEquals(3, collectedItems.size)
+        val photoRequest = collectedItems[1].put().item()
+        val reportRequest = collectedItems[2].put().item()
+        assertEquals("asset-photo-queue:thebestcar", photoRequest.getValue("listingId").s())
         assertEquals("asset-report-queue:thebestcar", reportRequest.getValue("listingId").s())
-        assertEquals(vehicle.listingId, reportRequest.getValue("sourceListingId").s())
-        assertEquals(vehicle.sourceKey, reportRequest.getValue("assetSourceKey").s())
+        for (request in listOf(photoRequest, reportRequest)) {
+            assertEquals(vehicle.listingId, request.getValue("sourceListingId").s())
+            assertEquals("carmodoo:gyeonggicar", request.getValue("assetSourceKey").s())
+        }
+        assertEquals(vehicle.photoListHash(), photoRequest.getValue("photoListHash").s())
         val reportVehicle = vehicle.copy(inspectionReportUrl = detail.carCheckSrc)
         assertEquals(AssetCollectionKind.INSPECTION_REPORT.fingerprint(reportVehicle), reportRequest.getValue("reportUrlHash").s())
     }

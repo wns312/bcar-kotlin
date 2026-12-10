@@ -115,7 +115,7 @@ class DynamoDbCarRepository(
         val requests = cars.map { car ->
             val detail = car.detail
             val queued = if (car.isActive && car.detailPageNum.isNotBlank() && detail != null) {
-                val vehicle = AssetVehicle(car.carNumber, car.detailPageNum, detail.images, detail.carCheckSrc)
+                val vehicle = AssetVehicle(car.carNumber, car.detailPageNum, detail.images, detail.carCheckSrc, detailSourceKey = detail.sourceKey)
                 val kinds = buildList {
                     if (detail.images.any(String::isNotBlank)) {
                         add(AssetCollectionKind.PHOTOS)
@@ -157,7 +157,7 @@ class DynamoDbCarRepository(
                 try {
                     client.transactWriteItems { it.transactItems(listOf(saveDetail) + assetRequests) }
                     for (kind in assets.kinds) {
-                        logAssetCollection(assets.vehicle.sourceKey, kind, AssetCollectionStage.DETAIL, AssetCollectionOutcome.QUEUED)
+                        logAssetCollection(assets.vehicle.collectionSourceKey, kind, AssetCollectionStage.DETAIL, AssetCollectionOutcome.QUEUED)
                     }
                 } catch (ex: TransactionCanceledException) {
                     if (ex.cancellationReasons().firstOrNull()?.code() != "ConditionalCheckFailed") throw ex

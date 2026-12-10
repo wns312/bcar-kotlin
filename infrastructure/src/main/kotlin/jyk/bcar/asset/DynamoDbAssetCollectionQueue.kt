@@ -165,7 +165,7 @@ class DynamoDbAssetCollectionQueue(
         private fun requestItem(vehicle: AssetVehicle, kind: AssetCollectionKind, queue: String, source: AssetVehicle? = null) =
             key(vehicle.carNumber, queue) + mapOf(
                 "sourceListingId" to AttributeValue.fromS(vehicle.listingId),
-                "assetSourceKey" to AttributeValue.fromS((source ?: vehicle).sourceKey),
+                "assetSourceKey" to AttributeValue.fromS(source?.sourceKey ?: vehicle.collectionSourceKey),
                 fingerprintAttribute(kind) to AttributeValue.fromS(
                     if (source == null) checkNotNull(kind.fingerprint(vehicle)) else vehicle.assetLinkFingerprint(),
                 ),
