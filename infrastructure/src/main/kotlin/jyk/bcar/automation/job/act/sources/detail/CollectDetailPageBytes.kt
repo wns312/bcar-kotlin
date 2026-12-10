@@ -1,10 +1,13 @@
 package jyk.bcar.automation.job.act.sources.detail
 
+import jyk.bcar.asset.AssetSourceHttpException
+import jyk.bcar.asset.DynamoDbAssetRequestGate
 import jyk.bcar.automation.job.act.JobAct
 import jyk.bcar.automation.job.act.retryOnFailure
 import kotlinx.coroutines.reactor.awaitSingle
 import org.springframework.http.HttpHeaders
 import org.springframework.web.reactive.function.client.WebClient
+import reactor.core.publisher.Mono
 import kotlin.time.Duration.Companion.seconds
 
 class CollectDetailPageBytes(
@@ -15,8 +18,20 @@ class CollectDetailPageBytes(
         private const val REFERER_URI = "http://thebestcar.kr/mypage/mycar.html"
     }
 
-    // IP 차단이면 같은 IP로 오래 기다려도 안 풀림. 짧게만 재시도하고 죽어서 Batch retryStrategy(새 컨테이너=새 IP)에 맡긴다
-    override suspend fun doAct(input: CollectDetailPageBytesRequest): ByteArray = retryOnFailure(maxAttempts = 2, pause = 10.seconds) {
+    override suspend fun doAct(input: CollectDetailPageBytesRequest): ByteArray = fetch(input)
+
+    suspend fun fetch(input: CollectDetailPageBytesRequest, gate: DynamoDbAssetRequestGate? = null): ByteArray =
+        retryOnFailure(maxAttempts = 2, pause = 10.seconds) {
+            gate?.acquire()
+            try {
+                request(input)
+            } catch (e: AssetSourceHttpException) {
+                gate?.pauseOn(e)
+                throw e
+            }
+        }
+
+    private suspend fun request(input: CollectDetailPageBytesRequest): ByteArray =
         webClient
             .get()
             .uri("${BASE_URI}${input.detailPageNum}")
@@ -32,14 +47,20 @@ class CollectDetailPageBytes(
             .header(HttpHeaders.REFERER, REFERER_URI)
             .header("Upgrade-Insecure-Requests", "1")
             .retrieve()
-            .toEntity(ByteArray::class.java)
+            .onStatus({ it.value() == 403 || it.value() == 429 }) { response ->
+                Mono.just(
+                    AssetSourceHttpException(
+                        response.statusCode().value(),
+                        response.headers().asHttpHeaders().getFirst(HttpHeaders.RETRY_AFTER),
+                    ),
+                )
+            }.toEntity(ByteArray::class.java)
             .awaitSingle()
             .let { entity ->
                 // 차단 시 200에 빈 body를 주기도 한다. 호출자가 fetch 실패로 취급하도록 예외
                 entity.body?.takeIf { it.isNotEmpty() }
                     ?: throw IllegalStateException("empty body, status=${entity.statusCode}")
             }
-    }
 }
 
 data class CollectDetailPageBytesRequest(

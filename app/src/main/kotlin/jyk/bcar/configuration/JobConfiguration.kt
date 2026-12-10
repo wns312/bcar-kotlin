@@ -1,5 +1,6 @@
 package jyk.bcar.configuration
 
+import jyk.bcar.asset.CarmodooDetailCarSource
 import jyk.bcar.automation.job.AssignCarsJob
 import jyk.bcar.automation.job.CollectCategoryJob
 import jyk.bcar.automation.job.CollectDetailJob
@@ -16,7 +17,6 @@ import jyk.bcar.automation.job.option
 import jyk.bcar.policy.AssignPolicy
 import jyk.bcar.policy.DetailCollectionPolicy
 import jyk.bcar.port.CategoryTreeSource
-import jyk.bcar.port.DetailCarSource
 import jyk.bcar.port.DraftCarSource
 import jyk.bcar.port.TargetCarSite
 import jyk.bcar.repository.CarRepository
@@ -24,6 +24,7 @@ import jyk.bcar.repository.CategoryTreeRepository
 import jyk.bcar.repository.ExcludedAgencyRepository
 import jyk.bcar.repository.PipelineControlRepository
 import jyk.bcar.repository.UserRepository
+import jyk.bcar.source.HttpDetailCarSource
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.ApplicationArguments
 import org.springframework.context.annotation.Bean
@@ -56,7 +57,7 @@ class JobConfiguration {
         control: PipelineControlRepository,
         args: ApplicationArguments,
         properties: BatchProperties,
-        source: DetailCarSource,
+        source: HttpDetailCarSource,
     ): CollectDetailJob {
         val options = if (args.option("job") == "collect-detail") {
             DetailCollectionOptions(
@@ -73,7 +74,7 @@ class JobConfiguration {
             control,
             options,
             DetailCollectionPolicy(properties.detailMaxHops, properties.detailMaxIdleHops),
-            source,
+            CarmodooDetailCarSource.forShard(options.shard, options.shards, properties.detailSourceGateTable, source),
         )
     }
 

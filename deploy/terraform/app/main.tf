@@ -481,7 +481,7 @@ resource "aws_batch_job_definition" "sync_upload" {
   tags = local.tags
 }
 
-# 잡 하나 = IP 하나 분량(~15건). 차단되면 잡이 스스로 같은 shard의 후속 잡을 제출하므로 retry는 인프라 장애용만
+# 상세 요청이 실패하면 같은 shard의 후속 잡을 제출한다. Batch retry는 인프라 장애용이다.
 resource "aws_batch_job_definition" "detail" {
   name = "${local.name_prefix}-detail-job"
   type = "container"
@@ -498,6 +498,10 @@ resource "aws_batch_job_definition" "detail" {
       {
         name  = "DYNAMODB_ASSETREPORTQUEUEENABLED"
         value = "true"
+      },
+      {
+        name  = "BATCH_DETAILSOURCEGATETABLE"
+        value = aws_dynamodb_table.asset_references[0].name
       }
     ] : [])
   }))

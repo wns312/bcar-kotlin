@@ -176,4 +176,5 @@ data class CarDetail(
     val hasMortgage: Boolean,
     val carCheckSrc: String,
     val images: List<String>,
+    val sourceKey: String? = null,
 )

@@ -13,12 +13,28 @@ resource "aws_iam_role_policy" "detail_asset_photo_queue" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Action    = ["dynamodb:PutItem"]
-      Resource  = aws_dynamodb_table.asset_references[0].arn
-      Condition = local.asset_collection_queue_partitions
-    }]
+    Statement = [
+      {
+        Effect    = "Allow"
+        Action    = ["dynamodb:PutItem"]
+        Resource  = aws_dynamodb_table.asset_references[0].arn
+        Condition = local.asset_collection_queue_partitions
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:UpdateItem"]
+        Resource = aws_dynamodb_table.asset_references[0].arn
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "dynamodb:LeadingKeys" = concat(
+              ["asset-request-gate:thebestcar"],
+              [for site in ["gyeonggicar", "no1-kcar", "jym", "pocari", "insaeng", "gojunyong", "eutteum", "hangisa"] : "asset-request-gate:carmodoo:${site}"]
+            )
+          }
+          Null = { "dynamodb:LeadingKeys" = "false" }
+        }
+      }
+    ]
   })
 }
 

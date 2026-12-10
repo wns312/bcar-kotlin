@@ -2,13 +2,12 @@ package jyk.bcar.configuration
 
 import jyk.bcar.automation.job.boolOption
 import jyk.bcar.domain.Car
-import jyk.bcar.domain.CarDetail
-import jyk.bcar.port.DetailCarSource
 import jyk.bcar.port.TargetCarSite
 import jyk.bcar.repository.CarRepository
 import jyk.bcar.repository.CategoryTreeRepository
 import jyk.bcar.repository.PipelineControlRepository
 import jyk.bcar.repository.UserRepository
+import jyk.bcar.source.HttpDetailCarSource
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -89,11 +88,7 @@ class JobConfigurationTest {
 
             override suspend fun resetDetailChains() = error("Unexpected reset")
         }
-        val source = object : DetailCarSource {
-            override suspend fun fetch(detailPageNumber: String) = error("Unexpected fetch")
-
-            override suspend fun parse(bytes: ByteArray): CarDetail = error("Unexpected parse")
-        }
+        val source = mock(HttpDetailCarSource::class.java)
         val job = configuration.collectDetailJob(
             cars,
             control,
