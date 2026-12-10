@@ -72,11 +72,7 @@ class JobConfiguration {
             cars,
             control,
             options,
-            DetailCollectionPolicy(
-                maxHops = properties.detailMaxHops,
-                maxIdleHops = properties.detailMaxIdleHops,
-                maxConcurrentRequests = properties.detailMaxConcurrentRequests,
-            ),
+            DetailCollectionPolicy(properties.detailMaxHops, properties.detailMaxIdleHops),
             source,
         )
     }
