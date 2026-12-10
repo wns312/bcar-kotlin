@@ -85,6 +85,7 @@ class DynamoDbAssetVehicleReader(
 
     companion object {
         const val BACKFILL_SHARDS = 1000
-        private const val ACTIVE_VEHICLE_PROJECTION = "carNumber, detailPageNum, detail.images, detail.carCheckSrc, detail.sourceKey, isActive"
+        private const val ACTIVE_VEHICLE_PROJECTION =
+            "carNumber, detailPageNum, detail.images, detail.carCheckSrc, detail.sourceKey, isActive"
     }
 }
