@@ -1,11 +1,12 @@
 """Enable local request pacing once the running photo workers use the merged image."""
 
+from datetime import datetime
 import os
 import re
 import sys
 import time
 
-from ops_asset_backfill_rollout import ACCOUNT, GATES, RESUME_ID, TABLE, aws, key, pending
+from ops_asset_backfill_rollout import ACCOUNT, GATES, MACHINE, RESUME_ID, TABLE, aws, key, pending
 from ops_asset_throughput_test import log, now_ms, photo_gate, running_photo_jobs, stable_photo_jobs, summarize_window, WINDOW_SECONDS
 
 
@@ -219,11 +220,58 @@ def test_400(commit):
         log("WORKER_400_ACTIVE", {"worker_interval_ms": gate.get("workerRequestIntervalMs", {}).get("N"), "paused": gate.get("pausedStatus")})
 
 
+def photo_job_history():
+    options = {
+        "jobQueue": "bcar-prod-queue", "filters": [{"name": "JOB_NAME", "values": [f"{MACHINE}-{RESUME_ID}-photos-*"]}],
+        "maxResults": 100,
+    }
+    jobs = {}
+    while True:
+        listing = aws("batch", "list-jobs", **options)
+        for job in listing["jobSummaryList"]:
+            if job.get("startedAt"):
+                jobs[job["jobId"]] = job
+        if not listing.get("nextToken"):
+            return jobs.values()
+        options["nextToken"] = listing["nextToken"]
+
+
+def overlap_ms(job, start, end):
+    return max(0, min(job.get("stoppedAt") or end, end) - max(job["startedAt"], start))
+
+
+def measure_window(interval, start, end, jobs):
+    selected = [job for job in jobs if overlap_ms(job, start, end)]
+    details = aws("batch", "describe-jobs", jobs=[job["jobId"] for job in selected])["jobs"] if selected else []
+    stats = summarize_window(details, (start, end - 1))
+    worker_minutes = sum(overlap_ms(job, start, end) for job in selected) / 60_000
+    return {
+        "interval_ms": interval, "start_ms": start, "end_ms": end,
+        "batch_count": len(selected), "worker_minutes": worker_minutes, **stats,
+    }
+
+
+def measure():
+    baseline_end = int(datetime.fromisoformat("2026-12-10T00:26:00+00:00").timestamp() * 1000)
+    current_end = now_ms() - 30_000
+    period_ms = 30 * 60_000
+    jobs = photo_job_history()
+    for interval, end in ((1600, baseline_end), (400, current_end)):
+        log("PHOTO_THROUGHPUT", measure_window(interval, end - period_ms, end, jobs))
+    gate = photo_gate()
+    log("PHOTO_MEASURE_STATUS", {
+        "checked_ms": now_ms(), "running": len(running_photo_jobs()), "pending": pending(RESUME_ID, "photos"),
+        "worker_interval_ms": gate.get("workerRequestIntervalMs", {}).get("N"), "paused": gate.get("pausedStatus"),
+    })
+
+
 if __name__ == "__main__":
     if aws("sts", "get-caller-identity")["Account"] != ACCOUNT:
         raise RuntimeError("Unexpected AWS account")
     if sys.argv[2:] == ["restore-test"]:
         finish_400_test(test_owner())
+    elif sys.argv[2:] == ["measure"]:
+        measure()
     else:
         operation = {"inspect": inspect, "test-400": test_400}.get(sys.argv[2] if len(sys.argv) > 2 else "", activate)
         operation(sys.argv[1])
