@@ -1,10 +1,16 @@
 package jyk.bcar.asset
 
+import jyk.bcar.automation.job.act.sources.detail.DetailExtractor
+import jyk.bcar.domain.Car
+import jyk.bcar.port.DetailCarSource
+import jyk.bcar.port.DetailSourceUnavailable
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import java.net.URI
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CarmodooAssetSourceTest {
@@ -73,5 +79,85 @@ class CarmodooAssetSourceTest {
         assertFalse(matchesCarmodooActiveVehicle(primary, mirror.copy(imageUrls = listOf(photo, photo)), site))
         assertFalse(matchesCarmodooActiveVehicle(primary, mirror.copy(imageUrls = listOf("${photo}__THUM", rear)), site))
         assertEquals(URI(photo), carmodooPhotoUrl(site.origin, photo, site.imageHosts))
+    }
+
+    @Test
+    fun eachOfTheEightShardsHasItsOwnSource() {
+        assertEquals(
+            listOf("gyeonggicar", "no1-kcar", "jym", "pocari", "insaeng", "gojunyong", "eutteum", "hangisa"),
+            (0 until 8).map { CarmodooDetailCarSource.siteForShard(it, 8)?.slug },
+        )
+        assertNull(CarmodooDetailCarSource.siteForShard(0, 1))
+    }
+
+    @Test
+    fun matchingDetailUsesTheAssignedSiteAndRetainsSharedAssets() = runTest {
+        val requested = mutableListOf<URI>()
+        val site = CarmodooAssetSite.GYEONGGICAR
+        val archive = CarmodooAssetSource(site) { url ->
+            requested += url
+            DownloadedAsset(url, matchingDetail().encodeToByteArray(), "text/html; charset=UTF-8")
+        }
+        val extractor = DetailExtractor()
+        val source = CarmodooDetailCarSource({ archive.collectDetail(it, extractor) }, DetailCarSource { error("Unexpected fallback") })
+
+        val collected = source.collect(draft())
+
+        assertEquals(listOf(site.origin.resolve("/car/carView.html?m_no=33")), requested)
+        assertEquals(site.sourceKey, collected.sourceKey)
+        assertEquals("2019-03", collected.modelYear)
+        assertEquals(listOf(photo, rear), collected.images)
+        assertEquals(report, collected.carCheckSrc)
+    }
+
+    @Test
+    fun wrongVehicleFallsBackButRateLimitingStopsTheShard() = runTest {
+        val site = CarmodooAssetSite.GYEONGGICAR
+        val extractor = DetailExtractor()
+        val vehicle = draft()
+        val archive = CarmodooAssetSource(site) { url ->
+            DownloadedAsset(url, matchingDetail().replace("12가1234", "34나5678").encodeToByteArray(), null)
+        }
+        var fallbackCalls = 0
+        val primary = DetailCarSource {
+            assertEquals(vehicle, it)
+            fallbackCalls++
+            extractor.extract(org.jsoup.Jsoup.parse(matchingDetail()))
+        }
+        val source = CarmodooDetailCarSource({ archive.collectDetail(it, extractor) }, primary)
+        assertNull(source.collect(vehicle).sourceKey)
+        assertEquals(1, fallbackCalls)
+
+        val rateLimited = CarmodooAssetSource(site) { throw AssetSourceHttpException(429, "60") }
+        val throttledSource = CarmodooDetailCarSource({ rateLimited.collectDetail(it, extractor) }, primary)
+        assertFailsWith<DetailSourceUnavailable> { throttledSource.collect(vehicle) }
+        assertEquals(1, fallbackCalls)
+    }
+
+    private fun draft(): Car = Car("12가1234", "표본", "", "33", "", "", "", 2500)
+
+    private fun matchingDetail(): String {
+        val fields = mapOf(
+            "차종" to "대형",
+            "배기량" to "2,970cc",
+            "차량번호" to "12가1234",
+            "연식" to "2019년 03월",
+            "주행거리" to "30,000km",
+            "색상" to "검정",
+            "변속기" to "오토",
+            "연료" to "경유",
+            "제시번호" to "제시123",
+            "사고유무" to "무사고",
+            "등록번호" to "등록-77",
+            "제시일" to "2025-02-01",
+            "압류 / 저당" to "있음 / 없음",
+        )
+        val rows = fields.entries.joinToString("") { (key, value) ->
+            """<li><span class="tit">$key</span><span class="txt">$value</span></li>"""
+        }
+        return detail.replace(
+            """<div class="carContTop"><ul><li><span class="tit">차량번호</span><span class="txt">12가1234</span></li></ul></div>""",
+            """<div class="right"><div><div class="carContTop"><ul>$rows</ul></div></div></div>""",
+        )
     }
 }

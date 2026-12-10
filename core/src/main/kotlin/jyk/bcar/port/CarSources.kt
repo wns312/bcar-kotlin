@@ -9,11 +9,15 @@ fun interface DraftCarSource {
     suspend fun collect(): List<Car>
 }
 
-interface DetailCarSource {
-    suspend fun fetch(detailPageNumber: String): ByteArray
-
-    suspend fun parse(bytes: ByteArray): CarDetail
+fun interface DetailCarSource {
+    suspend fun collect(car: Car): CarDetail
 }
+
+/** A source request failed and the vehicle should remain eligible for another attempt. */
+class DetailSourceUnavailable(
+    message: String,
+    cause: Exception,
+) : RuntimeException(message, cause)
 
 fun interface CategoryTreeSource {
     suspend fun collect(user: TargetAdminUser): CategoryTree

@@ -1,9 +1,11 @@
 package jyk.bcar.automation.job
 
+import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.UploadStatus
 import jyk.bcar.policy.DetailCollectionPolicy
 import jyk.bcar.port.DetailCarSource
+import jyk.bcar.port.DetailSourceUnavailable
 import jyk.bcar.port.TakeoverListing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
@@ -155,11 +157,16 @@ class CollectDetailJobTest {
     ) : DetailCarSource {
         val fetched = mutableListOf<String>()
 
-        override suspend fun fetch(detailPageNumber: String): ByteArray {
-            fetched += detailPageNumber
-            return fetch.invoke(detailPageNumber)
+        override suspend fun collect(car: Car): CarDetail {
+            fetched += car.detailPageNum
+            val bytes = try {
+                fetch.invoke(car.detailPageNum)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw DetailSourceUnavailable("fetch failed", e)
+            }
+            return parse.invoke(bytes)
         }
-
-        override suspend fun parse(bytes: ByteArray): CarDetail = parse.invoke(bytes)
     }
 }

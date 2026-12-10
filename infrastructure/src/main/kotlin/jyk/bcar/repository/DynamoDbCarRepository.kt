@@ -293,6 +293,7 @@ private fun detailToItem(detail: CarDetail): Map<String, AttributeValue> = build
     put("hasMortgage", AttributeValue.fromBool(detail.hasMortgage))
     put("carCheckSrc", s(detail.carCheckSrc))
     put("images", AttributeValue.fromL(detail.images.map(::s)))
+    detail.sourceKey?.let { put("sourceKey", s(it)) }
 }
 
 private fun itemToDetail(item: Map<String, AttributeValue>): CarDetail =
@@ -312,6 +313,7 @@ private fun itemToDetail(item: Map<String, AttributeValue>): CarDetail =
         hasMortgage = item.getValue("hasMortgage").bool(),
         carCheckSrc = item.str("carCheckSrc"),
         images = item.getValue("images").l().map { it.s() },
+        sourceKey = item["sourceKey"]?.s(),
     )
 
 private fun s(value: String): AttributeValue = AttributeValue.fromS(value)

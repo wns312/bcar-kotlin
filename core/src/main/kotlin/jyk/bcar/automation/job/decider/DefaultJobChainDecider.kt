@@ -24,7 +24,7 @@ class DefaultJobChainDecider(
             is CollectDetailResult -> when {
                 // _control.stopDetail은 파이프라인 전체를 세우는 스위치다
                 result.stopped -> emptyList()
-                // 잡 하나가 IP 하나 분량만 처리하므로 남은 게 있으면 같은 shard를 새 잡(=새 IP)으로 이어간다
+                // 차량이 남으면 같은 shard를 후속 잡으로 이어간다
                 !result.chainEnded ->
                     listOf(detailRequest(detailChain(result.shard, result.shards), hop = result.hop + 1, idle = result.idleHops))
                 // 마지막으로 끝난 체인만 제출한다. 앞서 끝난 체인들이 제출하면 아직 수집 중인 shard의 결과가 빠진 채로 할당된다

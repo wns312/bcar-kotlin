@@ -1,7 +1,17 @@
 package jyk.bcar.asset
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import jyk.bcar.automation.job.act.sources.detail.DetailExtractor
+import jyk.bcar.domain.Car
+import jyk.bcar.domain.CarDetail
+import jyk.bcar.port.DetailSourceUnavailable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 import java.net.URI
 import java.nio.charset.Charset
@@ -73,11 +83,50 @@ class CarmodooAssetSource internal constructor(
                 if (ex.status in setOf(404, 410)) return@mapNotNull null
                 throw ex
             }
-            observation(listingId, response)
+            activeListing(listingId, response)?.assets()
         }
     }
 
-    private fun observation(listingId: String, response: DownloadedAsset): AssetVehicle? {
+    internal suspend fun collectDetail(car: Car, extractor: DetailExtractor): CarDetail? {
+        val listingId = car.detailPageNum.takeIf { listingNumber.matches("m_no=$it") } ?: return null
+        val response = try {
+            read(site.origin.resolve("$DETAIL?m_no=$listingId"))
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            throw DetailSourceUnavailable("${site.sourceKey} detail request timed out", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AssetSourceHttpException) {
+            if (e.status == 404 || e.status == 410) return null
+            throw DetailSourceUnavailable("${site.sourceKey} detail response HTTP ${e.status}", e)
+        } catch (e: Exception) {
+            throw DetailSourceUnavailable("${site.sourceKey} detail request failed (${e::class.simpleName})", e)
+        }
+        if (response.bytes.isEmpty()) {
+            throw DetailSourceUnavailable("${site.sourceKey} detail response was empty", IllegalStateException("empty body"))
+        }
+        val listing = try {
+            activeListing(listingId, response)
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: return null
+        if (listing.carNumber != car.carNumber.filterNot(Char::isWhitespace)) return null
+        val detail = try {
+            extractor.extract(listing.page)
+        } catch (_: IllegalArgumentException) {
+            return null
+        } catch (_: IllegalStateException) {
+            return null
+        }
+        val assets = listing.assets() ?: return null
+        // Incremental collection and upload reuse the canonical shared photo URLs.
+        val photos = assets.imageUrls.filter { URI(it).host == "image.carmodoo.com" }
+        if (photos.isEmpty()) return null
+        if (assets.inspectionReportUrl == null && detail.carCheckSrc.isNotBlank()) return null
+        return detail.copy(images = photos, carCheckSrc = assets.inspectionReportUrl.orEmpty(), sourceKey = site.sourceKey)
+    }
+
+    private fun activeListing(listingId: String, response: DownloadedAsset): ActiveListing? {
         if (response.uri.rawPath != DETAIL || response.uri.listingId() != listingId) return null
         val page = Jsoup.parse(response.html(), response.uri.toString())
         val detail = page.selectFirst("#detail_box") ?: return null
@@ -90,13 +139,17 @@ class CarmodooAssetSource internal constructor(
             ?.text()
             ?.filterNot(Char::isWhitespace)
             ?.takeIf(plate::matches) ?: return null
-        val images = detail
+        return ActiveListing(listingId, carNumber, page, detail, response.uri)
+    }
+
+    private fun ActiveListing.assets(): AssetVehicle? {
+        val images = detailBox
             .select("a[name^=#imageB] img[src]")
-            .ifEmpty { detail.select("img[name^=small_img_][src]") }
-            .mapNotNull { carmodooPhotoUrl(response.uri, it.attr("src"), site.imageHosts, expandThumbnail = true)?.toString() }
+            .ifEmpty { detailBox.select("img[name^=small_img_][src]") }
+            .mapNotNull { carmodooPhotoUrl(uri, it.attr("src"), site.imageHosts, expandThumbnail = true)?.toString() }
             .distinct()
             .take(40)
-        val reportFrames = detail.select("iframe[src]").ifEmpty {
+        val reportFrames = detailBox.select("iframe[src]").ifEmpty {
             page.select("iframe[src*=ck.carmodoo.com/carCheck/]")
         }
         val report = reportFrames
@@ -109,6 +162,14 @@ class CarmodooAssetSource internal constructor(
         if (images.isEmpty() && report == null) return null
         return AssetVehicle(carNumber, listingId, images, report, site.sourceKey)
     }
+
+    private data class ActiveListing(
+        val listingId: String,
+        val carNumber: String,
+        val page: Document,
+        val detailBox: Element,
+        val uri: URI,
+    )
 
     private companion object {
         const val LIST = "/car/carList.html"
