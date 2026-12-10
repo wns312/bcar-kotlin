@@ -6,6 +6,7 @@ import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.hasLeasePrice
 import jyk.bcar.policy.DetailCollectionPolicy
 import jyk.bcar.port.DetailCarSource
+import jyk.bcar.port.DetailSourceUnavailable
 import jyk.bcar.port.TakeoverListing
 import jyk.bcar.repository.CarRepository
 import jyk.bcar.repository.PipelineControlRepository
@@ -16,8 +17,8 @@ import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 
 /**
- * 상세 페이지는 IP당 ~15건에서 차단된다. 잡 하나 = IP 하나 분량: 차단되면 남은 건수를 결과로 돌려주고
- * 후속 잡(같은 shard, hop+1) 제출은 JobChainDecider에 맡긴다.
+ * 한 구간의 활성 차량 상세를 수집한다. 요청이 실패하면 남은 건수를 결과로 돌려주고
+ * 후속 잡(같은 구간, hop+1) 제출은 JobChainDecider에 맡긴다.
  */
 class CollectDetailJob(
     private val carRepository: CarRepository,
@@ -52,19 +53,16 @@ class CollectDetailJob(
         for (chunk in cars.chunked(5)) {
             val updates = mutableListOf<Car>()
             for (car in chunk) {
-                // fetch 단계 예외는 종류 불문 "이 IP는 끝" — reset, timeout, 빈 body 전부 차단 신호였다
-                val bytes = try {
-                    source.fetch(car.detailPageNum)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
+                val parsed = try {
+                    collectDetail(car)
+                } catch (e: DetailSourceUnavailable) {
                     logger.warn("Blocked after $done cars: ${e.message}")
                     blocked = true
                     break
                 }
                 done++
                 // 파싱 실패 = 페이지가 없거나 바뀜. 비활성으로 내려 다음 hop이 같은 걸 또 긁지 않게. 목록에 다시 나오면 reconcile이 되살림
-                updates += when (val parsed = parseDetail(car, bytes)) {
+                updates += when (parsed) {
                     is ParsedDetail.Ok -> car.copy(detail = parsed.detail, detailError = null)
                     is ParsedDetail.Failed -> car.copy(isActive = false, detailError = parsed.reason)
                     // 이미 올라가 있으면 내려야 하므로 deactivate 규칙을 태운다
@@ -96,9 +94,9 @@ class CollectDetailJob(
         )
     }
 
-    private suspend fun parseDetail(car: Car, bytes: ByteArray): ParsedDetail =
+    private suspend fun collectDetail(car: Car): ParsedDetail =
         try {
-            val detail = source.parse(bytes)
+            val detail = source.collect(car)
             if (car.hasLeasePrice(detail)) {
                 logger.info("월납입금 가격 제외: ${car.carNumber} ${car.price}만원 ${detail.modelYear} ${car.title}")
                 ParsedDetail.Excluded("리스 월납입금으로 보이는 가격")

@@ -4,6 +4,7 @@ import jyk.bcar.automation.job.act.JobAct
 import jyk.bcar.automation.job.act.sources.CharSet
 import jyk.bcar.domain.CarDetail
 import jyk.bcar.port.TakeoverListing
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.select.Elements
 import org.slf4j.LoggerFactory
@@ -48,8 +49,9 @@ class DetailExtractor(
         )
     }
 
-    override suspend fun doAct(input: DetailExtractorRequest): CarDetail {
-        val document = detailDocumentParser.doAct(input)
+    override suspend fun doAct(input: DetailExtractorRequest): CarDetail = extract(detailDocumentParser.doAct(input))
+
+    fun extract(document: Document): CarDetail {
         val text = document.text()
         // 리스·렌트 매물은 표시가가 차값이 아니라 월 납입금이라(2024년식 마이바흐 S680이 259만원) 그대로 올리면 허위 시세가 된다
         if (TAKEOVER.containsMatchIn(text)) throw TakeoverListing()

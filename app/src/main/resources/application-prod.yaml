@@ -4,7 +4,7 @@ spring:
 dynamodb:
   cars-table: bcar-prod-cars
 batch:
-  detail-shards: 16
+  detail-shards: 8
   jobs:
     assign-cars:
       queue: bcar-prod-queue
