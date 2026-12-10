@@ -7,7 +7,7 @@ on:
         description: Resume or scale the production queue, run the source sample, or observe progress
         required: true
         type: choice
-        options: [resume, scale, pilot, observe, apply-photo-400, activate-worker-pacing, inspect-worker-pacing, test-worker-400, measure-worker-pacing, inspect-backfill-tail, test-throughput, inspect-throughput]
+        options: [resume, scale, pilot, observe, apply-photo-400, activate-worker-pacing, inspect-worker-pacing, test-worker-400, measure-worker-pacing, inspect-backfill-tail, probe-backfill-tail, test-throughput, inspect-throughput]
       image_commit:
         description: Production merge commit for the worker-pacing rollout
         type: string
@@ -35,7 +35,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
       - name: Run approved asset queue operation
-        if: inputs.operation != 'test-throughput' && inputs.operation != 'inspect-throughput' && inputs.operation != 'activate-worker-pacing' && inputs.operation != 'inspect-worker-pacing' && inputs.operation != 'test-worker-400' && inputs.operation != 'measure-worker-pacing' && inputs.operation != 'inspect-backfill-tail'
+        if: inputs.operation != 'test-throughput' && inputs.operation != 'inspect-throughput' && inputs.operation != 'activate-worker-pacing' && inputs.operation != 'inspect-worker-pacing' && inputs.operation != 'test-worker-400' && inputs.operation != 'measure-worker-pacing' && inputs.operation != 'inspect-backfill-tail' && inputs.operation != 'probe-backfill-tail'
         env:
           OPERATION: ${{ inputs.operation }}
         run: python3 tools/ops_asset_backfill_rollout.py "$OPERATION"
@@ -63,6 +63,9 @@ jobs:
       - name: Inspect remaining backfill requests and sanitized failure reasons
         if: inputs.operation == 'inspect-backfill-tail'
         run: python3 -u tools/ops_asset_backfill_tail.py
+      - name: Check the remaining approved photo and report source responses
+        if: inputs.operation == 'probe-backfill-tail'
+        run: python3 -u tools/ops_asset_backfill_tail.py probe
       - name: Compare photo pacing and run site samples
         if: inputs.operation == 'test-throughput'
         run: python3 -u tools/ops_asset_throughput_test.py

@@ -3,6 +3,11 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import re
+import sys
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from ops_asset_backfill_rollout import ACCOUNT, COMPANION_NAME, MACHINE, RESUME_ID, RESUME_NAME, TABLE, aws, describe
 from ops_asset_throughput_test import log, now_ms
@@ -12,7 +17,7 @@ def query_tail(kind):
     options = {
         "TableName": TABLE, "KeyConditionExpression": "listingId = :queue",
         "ExpressionAttributeValues": {":queue": {"S": f"asset-vehicle-queue:{kind}:{RESUME_ID}"}},
-        "ProjectionExpression": "referenceId, retryAfter, leaseUntil", "ConsistentRead": True, "Limit": 50,
+        "ProjectionExpression": "referenceId, retryAfter, leaseUntil, sourceListingId", "ConsistentRead": True, "Limit": 50,
     }
     return aws("dynamodb", "query", **options)
 
@@ -90,9 +95,105 @@ def inspect_tail(kind, job_kind):
     }
 
 
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+opener = build_opener(NoRedirects())
+
+
+def probe_url(uri, allowed):
+    try:
+        parts = urlsplit(uri)
+        allowed_port = parts.port in (None, 80, 443)
+    except ValueError:
+        return "invalid_url"
+    if parts.scheme not in ("http", "https") or parts.hostname not in allowed or parts.username is not None or not allowed_port:
+        return "outside_allowed_origin"
+    uri = urlunsplit(("https", parts.hostname, parts.path, parts.query, ""))
+    time.sleep(0.5)
+    try:
+        with opener.open(Request(uri, headers={"Accept": "*/*"}), timeout=12) as response:
+            size = response.headers.get("Content-Length", "")
+            content_type = response.headers.get_content_type()
+            body = response.read(5_120)
+    except HTTPError as error:
+        return f"http_{error.code}"
+    except (URLError, TimeoutError):
+        return "transport_error"
+    if size.isdigit() and int(size) > 10 * 1024 * 1024:
+        return "over_photo_size_limit"
+    if not body:
+        return "empty_body"
+    if body.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if body.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if body.startswith(b"RIFF") and body[8:12] == b"WEBP":
+        return "webp"
+    if body.startswith(b"%PDF"):
+        return "pdf"
+    if b"<html" in body.lower() or content_type == "text/html":
+        if re.search(br"<(?:title|h2)>\s*404\s*-", body, re.I):
+            return "html_missing_file"
+        return "html_response"
+    return "other_body"
+
+
+def existing_photo_urls(listing):
+    result = aws(
+        "dynamodb", "query", TableName=TABLE, KeyConditionExpression="listingId = :id",
+        ExpressionAttributeValues={":id": {"S": listing}}, ProjectionExpression="sourceUrl, #type",
+        ExpressionAttributeNames={"#type": "type"}, ConsistentRead=True,
+    )
+    return {item["sourceUrl"]["S"] for item in result["Items"] if item.get("type", {}).get("S") == "VEHICLE_IMAGE"}
+
+
+def probe_tail(kind):
+    response = query_tail(kind)
+    if response.get("LastEvaluatedKey") or len(response["Items"]) > 12:
+        raise RuntimeError("The live diagnostic is limited to a small exception tail")
+    results = Counter()
+    for item in response["Items"]:
+        if results["http_403"] or results["http_429"]:
+            break
+        vehicle = aws(
+            "dynamodb", "get-item", TableName="bcar-prod-cars", Key={"carNumber": item["referenceId"]},
+            ProjectionExpression="isActive, detailPageNum, detail", ConsistentRead=True,
+        ).get("Item", {})
+        if not vehicle.get("isActive", {}).get("BOOL"):
+            results["inactive_or_missing"] += 1
+            continue
+        listing = item.get("sourceListingId", {}).get("S")
+        if listing != f"thebestcar:{vehicle.get('detailPageNum', {}).get('S')}":
+            results["superseded_listing"] += 1
+            continue
+        detail = vehicle.get("detail", {}).get("M", {})
+        if kind == "photos":
+            existing = existing_photo_urls(listing)
+            urls = [entry["S"] for entry in detail.get("images", {}).get("L", []) if entry.get("S") and entry["S"] not in existing]
+            results["already_referenced"] += len(existing)
+            for uri in urls[:6]:
+                outcome = probe_url(urljoin("https://thebestcar.kr/car/carView.html", uri), {"image.carmodoo.com"})
+                results[outcome] += 1
+                if outcome in ("http_403", "http_429"):
+                    break
+        else:
+            url = detail.get("carCheckSrc", {}).get("S")
+            if url:
+                results[probe_url(url, {"ck.carmodoo.com"})] += 1
+    return {"kind": kind, "requests": len(response["Items"]), "outcomes": results}
+
+
 if __name__ == "__main__":
     if aws("sts", "get-caller-identity")["Account"] != ACCOUNT:
         raise RuntimeError("Unexpected AWS account")
+    if sys.argv[1:] == ["probe"]:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for result in pool.map(probe_tail, ("photos", "inspection_report")):
+                log("BACKFILL_SOURCE_PROBE", result)
+        sys.exit(0)
     with ThreadPoolExecutor(max_workers=4) as pool:
         photos = pool.submit(inspect_tail, "photos", "photos")
         records = pool.submit(inspect_tail, "inspection_report", "inspection-report")
