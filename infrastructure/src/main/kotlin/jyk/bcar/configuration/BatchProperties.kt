@@ -10,6 +10,7 @@ data class BatchProperties(
     val detailMaxHops: Int = 300,
     // 연속 0건 hop이 이만큼이면 사이트가 죽었거나 전면 차단 — fuse까지 기다리지 않고 종료
     val detailMaxIdleHops: Int = 5,
+    val detailMaxConcurrentRequests: Int = 2,
 ) {
     data class Target(
         val queue: String,

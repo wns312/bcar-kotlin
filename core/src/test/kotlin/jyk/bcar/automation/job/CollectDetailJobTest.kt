@@ -6,25 +6,46 @@ import jyk.bcar.policy.DetailCollectionPolicy
 import jyk.bcar.port.DetailCarSource
 import jyk.bcar.port.TakeoverListing
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.assertFailsWith
 
 class CollectDetailJobTest {
     @Test
-    fun fetchBlockPersistsAlreadyParsedCarsAndLeavesRemainingForNextHop() = runTest {
-        val cars = RecordingCars(listOf(draftCar("one"), draftCar("blocked"), draftCar("later")))
+    fun parallelFetchPersistsSuccessfulSiblingAndLeavesUnfinishedCarsForNextHop() = runTest {
+        val cars = RecordingCars(listOf(draftCar("blocked"), draftCar("one"), draftCar("later")))
         val control = RecordingControl()
-        val source = FakeSource(fetch = { if (it == "blocked") error("connection reset") else it.toByteArray() })
+        val successfulRequestStarted = CompletableDeferred<Unit>()
+        val failingRequestStarted = CompletableDeferred<Unit>()
+        val source = FakeSource(fetch = { page ->
+            withTimeout(5_000) {
+                when (page) {
+                    "blocked" -> {
+                        failingRequestStarted.complete(Unit)
+                        successfulRequestStarted.await()
+                        error("connection reset")
+                    }
+                    "one" -> {
+                        successfulRequestStarted.complete(Unit)
+                        failingRequestStarted.await()
+                        page.toByteArray()
+                    }
+                    else -> page.toByteArray()
+                }
+            }
+        })
         val job = CollectDetailJob(cars, control, DetailCollectionOptions(shards = 3, shard = 1, hop = 2), DetailCollectionPolicy(), source)
 
         val result = job.execute()
 
         assertEquals(listOf(1 to 3), cars.scans)
-        assertEquals(listOf("one", "blocked"), source.fetched)
+        assertEquals(listOf("blocked", "one"), source.fetched.sorted())
         assertEquals(listOf("one"), cars.saved.map { it.carNumber })
         assertEquals(carDetail(), cars.saved.single().detail)
         assertEquals(2, result.remaining)
@@ -150,10 +171,10 @@ class CollectDetailJobTest {
     }
 
     private class FakeSource(
-        private val fetch: (String) -> ByteArray = { it.toByteArray() },
+        private val fetch: suspend (String) -> ByteArray = { it.toByteArray() },
         private val parse: (ByteArray) -> CarDetail = { carDetail() },
     ) : DetailCarSource {
-        val fetched = mutableListOf<String>()
+        val fetched = ConcurrentLinkedQueue<String>()
 
         override suspend fun fetch(detailPageNumber: String): ByteArray {
             fetched += detailPageNumber
