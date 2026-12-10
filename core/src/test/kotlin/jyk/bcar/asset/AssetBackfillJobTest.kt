@@ -48,6 +48,8 @@ class AssetBackfillJobTest {
 
         assertTrue(result.success)
         assertContains(result.message, "2 reused photos")
+        assertEquals(2, result.reusedAssets)
+        assertEquals(1, result.archivedAssets)
         assertEquals(listOf("/b-2.jpg"), requested)
         assertEquals("b", observations.single().carNumber)
         assertEquals("saved-hash", observations.single().versionsByOrder[0])

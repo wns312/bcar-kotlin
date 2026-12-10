@@ -21,6 +21,9 @@ data class AssetBackfillResult(
     override val success: Boolean,
     override val message: String,
     val sourceStatus: Int? = null,
+    val archivedAssets: Int = 0,
+    val reusedAssets: Int = 0,
+    val originalOnlyAssets: Int = 0,
 ) : JobResult
 
 /** Advances the checkpoint only after processing a vehicle's entire set of photos. */
@@ -164,6 +167,8 @@ private class AssetBackfillCounts {
             message = "backfill: scanned $vehicles rows, archived $archived images ($archivedBytes bytes), " +
                 "$missing missing at source, $excluded URLs outside the allowlist, $emptyResponses$reusedPhotos$state",
             sourceStatus = sourceStatus,
+            archivedAssets = archived,
+            reusedAssets = reused,
         )
     }
 }

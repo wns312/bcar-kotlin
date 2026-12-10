@@ -545,7 +545,7 @@ class AssetSyncConfiguration {
             ?: return AssetBackfillResult(skipMissing, "no supported inspection report link")
         return try {
             val existing = withTimeout(90_000) { findReusable(source) }
-            if (existing != null) return AssetBackfillResult(true, "reused inspection report from R2")
+            if (existing != null) return AssetBackfillResult(true, "reused inspection report from R2", reusedAssets = 1)
             val report = withTimeout(90_000) { collector.collect(source) }
             val original = report.original.asset
             val snapshot = report.snapshot
@@ -553,7 +553,11 @@ class AssetSyncConfiguration {
                 ?.sizeBytes
                 ?.let { ", $it snapshot bytes" }
                 .orEmpty()
-            AssetBackfillResult(true, "archived inspection report (${original.sizeBytes} bytes, ${original.contentType}$snapshot)")
+            AssetBackfillResult(
+                true,
+                "archived inspection report (${original.sizeBytes} bytes, ${original.contentType}$snapshot)",
+                archivedAssets = 1,
+            )
         } catch (ex: InspectionSnapshotException) {
             val status = (ex.cause as? AssetSourceHttpException)?.status
             val permanent = status in setOf(404, 410) || ex.cause is IllegalArgumentException
@@ -562,6 +566,7 @@ class AssetSyncConfiguration {
                 skipMissing && permanent,
                 "archived inspection report original (${ex.archivedOriginal.asset.sizeBytes} bytes), snapshot incomplete ($reason)",
                 status,
+                originalOnlyAssets = 1,
             )
         } catch (ex: CancellationException) {
             throw ex

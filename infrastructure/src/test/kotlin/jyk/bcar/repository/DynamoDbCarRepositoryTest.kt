@@ -141,6 +141,7 @@ class DynamoDbCarRepositoryTest {
         assertEquals("asset-photo-queue:thebestcar", queued.item().getValue("listingId").s())
         assertEquals(car.carNumber, queued.item().getValue("referenceId").s())
         assertEquals(vehicle.listingId, queued.item().getValue("sourceListingId").s())
+        assertEquals(vehicle.sourceKey, queued.item().getValue("assetSourceKey").s())
         assertEquals(vehicle.photoListHash(), queued.item().getValue("photoListHash").s())
 
         writes.clear()
@@ -152,6 +153,7 @@ class DynamoDbCarRepositoryTest {
         val reportRequest = reportItems[1].put().item()
         assertEquals("asset-report-queue:thebestcar", reportRequest.getValue("listingId").s())
         assertEquals(vehicle.listingId, reportRequest.getValue("sourceListingId").s())
+        assertEquals(vehicle.sourceKey, reportRequest.getValue("assetSourceKey").s())
         val reportVehicle = vehicle.copy(inspectionReportUrl = detail.carCheckSrc)
         assertEquals(AssetCollectionKind.INSPECTION_REPORT.fingerprint(reportVehicle), reportRequest.getValue("reportUrlHash").s())
     }
