@@ -1,13 +1,15 @@
 """Enable local request pacing once the running photo workers use the merged image."""
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import json
 import os
 import re
 import sys
 import time
 
-from ops_asset_backfill_rollout import ACCOUNT, GATES, MACHINE, RESUME_ID, TABLE, aws, key, pending
+from ops_asset_backfill_rollout import ACCOUNT, COMPANION_NAME, GATES, MACHINE, RESUME_ID, RESUME_NAME, TABLE, aws, describe, key, pending
 from ops_asset_throughput_test import log, now_ms, photo_gate, running_photo_jobs, stable_photo_jobs, summarize_window, WINDOW_SECONDS
 
 
@@ -264,6 +266,48 @@ def batch_capacity():
     return result
 
 
+def concurrency_windows(jobs, start, end):
+    changes = Counter()
+    for job in jobs:
+        if overlap_ms(job, start, end):
+            changes[max(job["startedAt"], start)] += 1
+            changes[min(job.get("stoppedAt") or end, end)] -= 1
+    windows = []
+    active = 0
+    previous = start
+    for timestamp, delta in sorted(changes.items()):
+        if not delta:
+            continue
+        if timestamp > previous:
+            windows.append((active, previous, timestamp))
+        active += delta
+        previous = timestamp
+    if previous < end:
+        windows.append((active, previous, end))
+    return windows
+
+
+def measure_concurrency(jobs, end):
+    windows = concurrency_windows(jobs, end - 75 * 60_000, end)
+    log("PHOTO_BATCH_WINDOWS", {
+        "peak": max((count for count, _, _ in windows), default=0),
+        "longest_seconds": {
+            str(count): max(((hi - lo) / 1000 for n, lo, hi in windows if n == count), default=0)
+            for count in (6, 7, 8)
+        },
+    })
+    for count in (6, 8):
+        matching = [(start, stop) for n, start, stop in windows if n == count and stop - start >= WINDOW_SECONDS * 1000]
+        if matching:
+            _, stop = matching[-1]
+            log("PHOTO_BATCH_SAMPLE", {"concurrency": count, **measure_window(400, stop - WINDOW_SECONDS * 1000, stop, jobs)})
+    for name in (RESUME_NAME, COMPANION_NAME):
+        execution = describe(name)
+        if execution:
+            settings = json.loads(execution["input"])
+            log("PHOTO_BATCH_EXECUTION", {"name": name, "status": execution["status"], "slots": settings["maxConcurrency"]})
+
+
 def measure():
     baseline_end = int(datetime.fromisoformat("2026-12-10T00:26:00+00:00").timestamp() * 1000)
     current_end = now_ms() - 30_000
@@ -271,6 +315,7 @@ def measure():
     jobs = photo_job_history()
     for interval, end in ((1600, baseline_end), (400, current_end)):
         log("PHOTO_THROUGHPUT", measure_window(interval, end - period_ms, end, jobs))
+    measure_concurrency(jobs, current_end)
     gate = photo_gate()
     with ThreadPoolExecutor(max_workers=4) as pool:
         capacity = pool.submit(batch_capacity)
