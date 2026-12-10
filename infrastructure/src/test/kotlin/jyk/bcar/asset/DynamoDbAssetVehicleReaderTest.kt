@@ -113,7 +113,10 @@ class DynamoDbAssetVehicleReaderTest {
             val request = it.getArgument<GetItemRequest>(0)
             assertEquals("cars", request.tableName())
             assertTrue(request.consistentRead())
-            assertEquals("carNumber, detailPageNum, detail.images, detail.carCheckSrc, detail.sourceKey, isActive", request.projectionExpression())
+            assertEquals(
+                "carNumber, detailPageNum, detail.images, detail.carCheckSrc, detail.sourceKey, isActive",
+                request.projectionExpression(),
+            )
             val carNumber = request.key().getValue("carNumber").s()
             GetItemResponse.builder().item(cars[carNumber].orEmpty()).build()
         }.`when`(client).getItem(any(GetItemRequest::class.java))
