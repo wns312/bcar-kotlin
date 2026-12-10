@@ -7,6 +7,7 @@ enum class AssetCollectionStage { DETAIL, INCREMENTAL, BACKFILL }
 enum class AssetCollectionOutcome { QUEUED, PROCESSED, SUPERSEDED, DEFERRED }
 
 private val assetCollectionLogger = LoggerFactory.getLogger("jyk.bcar.asset.CollectionBySource")
+private val sourceKeyPattern = Regex("[a-z][a-z0-9-]{0,39}(?::[a-z0-9-]{1,40})?")
 
 fun logAssetCollection(
     sourceKey: String,
@@ -17,7 +18,7 @@ fun logAssetCollection(
 ) {
     assetCollectionLogger.info(
         "ASSET_COLLECTION source={} kind={} stage={} outcome={} http={} archived={} reused={} originalOnly={} invalidPhotos={}",
-        sourceKey,
+        sourceKey.takeIf(sourceKeyPattern::matches) ?: "unknown",
         kind.name.lowercase(),
         stage.name.lowercase(),
         outcome.name.lowercase(),
