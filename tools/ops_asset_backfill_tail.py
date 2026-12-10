@@ -3,6 +3,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import re
+import subprocess
 import sys
 import time
 from urllib.error import HTTPError, URLError
@@ -46,7 +47,8 @@ def classify(line):
     status = re.search(r"source HTTP (\d{3})", line)
     error = re.search(r"\b([A-Za-z]+(?:Exception|Error))\b", line)
     if status:
-        return f"http_{status[1]}"
+        stage = "snapshot_" if "snapshot incomplete" in line else ""
+        return f"{stage}http_{status[1]}"
     if error:
         return error[1]
     if "timed out" in line:
@@ -132,22 +134,31 @@ def probe_url(uri, allowed):
         return "png"
     if body.startswith(b"RIFF") and body[8:12] == b"WEBP":
         return "webp"
+    if body.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
     if body.startswith(b"%PDF"):
         return "pdf"
     if b"<html" in body.lower() or content_type == "text/html":
         if re.search(br"<(?:title|h2)>\s*404\s*-", body, re.I):
             return "html_missing_file"
+        if re.search(br"not found|no such key|does not exist|cannot be found|404", body, re.I):
+            return "html_missing_marker"
+        if re.search(br"access denied|forbidden|blocked|captcha", body, re.I):
+            return "html_access_marker"
         return "html_response"
-    return "other_body"
+    mime = subprocess.run(["file", "--brief", "--mime-type", "-"], input=body, capture_output=True, check=False).stdout.decode().strip()
+    if not re.fullmatch(r"[a-z0-9.+-]+/[a-z0-9.+-]+", mime):
+        mime = "unknown"
+    return f"body_{mime}"
 
 
-def existing_photo_urls(listing):
+def existing_references(listing):
     result = aws(
         "dynamodb", "query", TableName=TABLE, KeyConditionExpression="listingId = :id",
         ExpressionAttributeValues={":id": {"S": listing}}, ProjectionExpression="sourceUrl, #type",
         ExpressionAttributeNames={"#type": "type"}, ConsistentRead=True,
     )
-    return {item["sourceUrl"]["S"] for item in result["Items"] if item.get("type", {}).get("S") == "VEHICLE_IMAGE"}
+    return result["Items"]
 
 
 def probe_tail(kind):
@@ -170,8 +181,9 @@ def probe_tail(kind):
             results["superseded_listing"] += 1
             continue
         detail = vehicle.get("detail", {}).get("M", {})
+        references = existing_references(listing)
         if kind == "photos":
-            existing = existing_photo_urls(listing)
+            existing = {entry["sourceUrl"]["S"] for entry in references if entry.get("type", {}).get("S") == "VEHICLE_IMAGE"}
             urls = [entry["S"] for entry in detail.get("images", {}).get("L", []) if entry.get("S") and entry["S"] not in existing]
             results["already_referenced"] += len(existing)
             for uri in urls[:6]:
@@ -180,6 +192,9 @@ def probe_tail(kind):
                 if outcome in ("http_403", "http_429"):
                     break
         else:
+            for entry in references:
+                if entry.get("type", {}).get("S") in ("PERFORMANCE_REPORT", "PERFORMANCE_REPORT_SNAPSHOT"):
+                    results[f"stored_{entry['type']['S'].lower()}"] += 1
             url = detail.get("carCheckSrc", {}).get("S")
             if url:
                 results[probe_url(url, {"ck.carmodoo.com"})] += 1
