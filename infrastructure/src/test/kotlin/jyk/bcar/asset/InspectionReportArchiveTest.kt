@@ -119,7 +119,7 @@ class InspectionReportArchiveTest {
             { base, url, permitted ->
                 val uri = base.resolve(url)
                 assertTrue(permitted(uri))
-                if (uri.path != "/carCheck/carmodooPrint.do") throw AssetSourceHttpException(404, null)
+                if (uri.path != "/carCheck/carmodooPrint.do") throw AssetSourceHttpException(400, null)
                 DownloadedAsset(uri, original, "text/html")
             },
             ArchiveAsset(
@@ -134,6 +134,7 @@ class InspectionReportArchiveTest {
             ),
         )
         val partial = assertFailsWith<InspectionSnapshotException> { collector.collect(source) }
+        assertEquals(400, (partial.cause as AssetSourceHttpException).status)
         assertEquals(listOf(partial.archivedOriginal), saved)
         assertEquals(sha256Hex(original), partial.archivedOriginal.asset.sha256)
     }

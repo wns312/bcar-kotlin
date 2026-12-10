@@ -29,6 +29,8 @@ class AssetSourceHttpException(
 
 class AssetSourceEmptyBodyException : IllegalStateException("Asset source returned an empty image")
 
+class AssetSourceNonPhotoPageException : IllegalArgumentException("The photo origin returned an HTML page")
+
 data class AssetSyncResult(
     val archived: Int,
     val requested: Int,

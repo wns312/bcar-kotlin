@@ -21,6 +21,10 @@ data class AssetBackfillResult(
     override val success: Boolean,
     override val message: String,
     val sourceStatus: Int? = null,
+    val archivedAssets: Int = 0,
+    val reusedAssets: Int = 0,
+    val originalOnlyAssets: Int = 0,
+    val invalidPhotoAssets: Int = 0,
 ) : JobResult
 
 /** Advances the checkpoint only after processing a vehicle's entire set of photos. */
@@ -103,6 +107,7 @@ class AssetBackfillJob(
                                 }
                                 Photo.Empty -> counts.empty++
                                 Photo.Missing -> counts.missing++
+                                Photo.NonPhotoPage -> counts.invalidPhotoPages++
                             }
                         }
                     } catch (ex: CancellationException) {
@@ -127,6 +132,8 @@ class AssetBackfillJob(
         Photo.Fresh(fetcher.fetch(request.source, request.baseUri))
     } catch (_: AssetSourceEmptyBodyException) {
         Photo.Empty
+    } catch (_: AssetSourceNonPhotoPageException) {
+        Photo.NonPhotoPage
     } catch (ex: AssetSourceHttpException) {
         if (ex.status !in setOf(404, 410)) throw ex
         Photo.Missing
@@ -144,6 +151,8 @@ class AssetBackfillJob(
         data object Empty : Photo
 
         data object Missing : Photo
+
+        data object NonPhotoPage : Photo
     }
 }
 
@@ -155,15 +164,20 @@ private class AssetBackfillCounts {
     var missing = 0
     var empty = 0
     var reused = 0
+    var invalidPhotoPages = 0
 
     fun result(state: String, success: Boolean = true, sourceStatus: Int? = null): AssetBackfillResult {
         val emptyResponses = if (empty > 0) "$empty empty at source, " else ""
         val reusedPhotos = if (reused > 0) "$reused reused photos, " else ""
+        val invalidPhotos = if (invalidPhotoPages > 0) "$invalidPhotoPages HTML responses at photo URLs, " else ""
         return AssetBackfillResult(
             success = success,
             message = "backfill: scanned $vehicles rows, archived $archived images ($archivedBytes bytes), " +
-                "$missing missing at source, $excluded URLs outside the allowlist, $emptyResponses$reusedPhotos$state",
+                "$missing missing at source, $excluded URLs outside the allowlist, $emptyResponses$invalidPhotos$reusedPhotos$state",
             sourceStatus = sourceStatus,
+            archivedAssets = archived,
+            reusedAssets = reused,
+            invalidPhotoAssets = invalidPhotoPages,
         )
     }
 }

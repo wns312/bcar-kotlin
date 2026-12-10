@@ -29,7 +29,7 @@ class DynamoDbAssetVehicleReaderTest {
         stubCars(
             mapOf(
                 "stale-index-result" to car("456", emptyList()),
-                "12가1234" to car("123", photos),
+                "12가1234" to car("123", photos, detailSourceKey = "carmodoo:gyeonggicar"),
             ),
         )
         stubIndex("stale-index-result", "12가1234")
@@ -37,6 +37,7 @@ class DynamoDbAssetVehicleReaderTest {
         val byNumber = checkNotNull(reader.findActiveByCarNumber("12가1234"))
         val byListing = checkNotNull(reader.findActiveByListingId("123"))
         assertEquals(byNumber, byListing)
+        assertEquals("carmodoo:gyeonggicar", byListing.collectionSourceKey)
         val inputs = byListing.imageRequests(URI("https://source.example/cars/detail"))
         assertEquals(listOf(0, 2), inputs.map { it.source.order })
         assertEquals(listOf(photos[0], photos[2]), inputs.map { it.source.sourceUrl })
@@ -112,7 +113,10 @@ class DynamoDbAssetVehicleReaderTest {
             val request = it.getArgument<GetItemRequest>(0)
             assertEquals("cars", request.tableName())
             assertTrue(request.consistentRead())
-            assertEquals("carNumber, detailPageNum, detail.images, detail.carCheckSrc, isActive", request.projectionExpression())
+            assertEquals(
+                "carNumber, detailPageNum, detail.images, detail.carCheckSrc, detail.sourceKey, isActive",
+                request.projectionExpression(),
+            )
             val carNumber = request.key().getValue("carNumber").s()
             GetItemResponse.builder().item(cars[carNumber].orEmpty()).build()
         }.`when`(client).getItem(any(GetItemRequest::class.java))
@@ -138,9 +142,14 @@ class DynamoDbAssetVehicleReaderTest {
 
     private fun key(carNumber: String) = mapOf("carNumber" to AttributeValue.fromS(carNumber))
 
-    private fun car(listingId: String, urls: List<String>, active: Boolean = true) = mapOf(
+    private fun car(listingId: String, urls: List<String>, active: Boolean = true, detailSourceKey: String? = null) = mapOf(
         "detailPageNum" to AttributeValue.fromS(listingId),
-        "detail" to AttributeValue.fromM(mapOf("images" to AttributeValue.fromL(urls.map(AttributeValue::fromS)))),
+        "detail" to AttributeValue.fromM(
+            buildMap {
+                put("images", AttributeValue.fromL(urls.map(AttributeValue::fromS)))
+                detailSourceKey?.let { put("sourceKey", AttributeValue.fromS(it)) }
+            },
+        ),
         "isActive" to AttributeValue.fromBool(active),
     )
 }

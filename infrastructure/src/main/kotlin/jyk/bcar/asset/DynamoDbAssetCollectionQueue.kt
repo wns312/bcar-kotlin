@@ -56,6 +56,7 @@ class DynamoDbAssetCollectionQueue(
                     listingId = item.getValue("sourceListingId").s(),
                     fingerprint = item.getValue(fingerprintAttribute(kind)).s(),
                     generation = item.getValue("generation").s(),
+                    queuedSourceKey = item["assetSourceKey"]?.s(),
                     sourceVehicle = item["mirrorSource"]?.s()?.let { sourceKey ->
                         AssetVehicle(
                             carNumber,
@@ -164,6 +165,7 @@ class DynamoDbAssetCollectionQueue(
         private fun requestItem(vehicle: AssetVehicle, kind: AssetCollectionKind, queue: String, source: AssetVehicle? = null) =
             key(vehicle.carNumber, queue) + mapOf(
                 "sourceListingId" to AttributeValue.fromS(vehicle.listingId),
+                "assetSourceKey" to AttributeValue.fromS(source?.sourceKey ?: vehicle.collectionSourceKey),
                 fingerprintAttribute(kind) to AttributeValue.fromS(
                     if (source == null) checkNotNull(kind.fingerprint(vehicle)) else vehicle.assetLinkFingerprint(),
                 ),
