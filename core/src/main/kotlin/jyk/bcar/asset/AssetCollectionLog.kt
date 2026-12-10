@@ -16,7 +16,7 @@ fun logAssetCollection(
     result: AssetBackfillResult? = null,
 ) {
     assetCollectionLogger.info(
-        "ASSET_COLLECTION source={} kind={} stage={} outcome={} http={} archived={} reused={} originalOnly={}",
+        "ASSET_COLLECTION source={} kind={} stage={} outcome={} http={} archived={} reused={} originalOnly={} invalidPhotos={}",
         sourceKey,
         kind.name.lowercase(),
         stage.name.lowercase(),
@@ -25,5 +25,6 @@ fun logAssetCollection(
         result?.archivedAssets ?: 0,
         result?.reusedAssets ?: 0,
         result?.originalOnlyAssets ?: 0,
+        result?.invalidPhotoAssets ?: 0,
     )
 }

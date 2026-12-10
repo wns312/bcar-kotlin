@@ -476,7 +476,7 @@ class AssetSyncConfiguration {
             val reuse = queueWorkerId?.let { InspectionReportReuse(references::findInspectionHistory, storage::readInspection) }
             AssetIncrementalJob(queue, reader::findActiveByCarNumber, kind = kind) { vehicle, active, observedAt ->
                 require(site == null || vehicle.sourceKey == site.sourceKey)
-                archiveReport(collector, vehicle, skipMissing = true) { source ->
+                archiveReport(collector, vehicle, skipMissing = true, finishOriginalOnSnapshotBadRequest = queueWorkerId != null) { source ->
                     reuse?.findComplete(source)
                         ?: if (site == null) null else reuseCarmodooReport(source, active, observedAt, references, checkNotNull(reuse))
                 }
@@ -539,6 +539,7 @@ class AssetSyncConfiguration {
         collector: InspectionReportArchive,
         vehicle: AssetVehicle,
         skipMissing: Boolean,
+        finishOriginalOnSnapshotBadRequest: Boolean = false,
         findReusable: suspend (AssetSource) -> CollectedInspectionReport? = { null },
     ): AssetBackfillResult {
         val source = vehicle.inspectionSource()?.takeIf(InspectionReportArchive::accepts)
@@ -560,7 +561,8 @@ class AssetSyncConfiguration {
             )
         } catch (ex: InspectionSnapshotException) {
             val status = (ex.cause as? AssetSourceHttpException)?.status
-            val permanent = status in setOf(404, 410) || ex.cause is IllegalArgumentException
+            val permanent = status in setOf(404, 410) || ex.cause is IllegalArgumentException ||
+                (finishOriginalOnSnapshotBadRequest && status == 400)
             val reason = status?.let { "source HTTP $it" } ?: ex.cause?.javaClass?.simpleName
             AssetBackfillResult(
                 skipMissing && permanent,

@@ -175,12 +175,13 @@ class AssetBackfillJobTest {
     }
 
     @Test
-    fun skipsAnEmptyImageAndContinuesWithTheRemainingPhotosAndVehicles() = runTest {
+    fun skipsEmptyImagesAndNonPhotoPagesAndContinuesWithValidPhotos() = runTest {
         val checkpoints = mutableListOf<Pair<String?, Boolean>>()
         val observations = mutableListOf<CurrentVehiclePhotos>()
         val job = AssetBackfillJob(
             { source, _ ->
                 if (source.sourceUrl == "/b-1.jpg") throw AssetSourceEmptyBodyException()
+                if (source.sourceUrl == "/c.jpg") throw AssetSourceNonPhotoPageException()
                 FetchedAssetImage(byteArrayOf(1, 2, 3), "image/jpeg")
             },
             archive,
@@ -192,8 +193,9 @@ class AssetBackfillJobTest {
 
         assertTrue(result.success)
         assertContains(result.message, "1 empty at source")
+        assertEquals(1, result.invalidPhotoAssets)
         assertEquals(listOf("a" to false, "b" to false, "c" to false, null to true), checkpoints)
-        assertEquals(setOf("/a.jpg", "/b-2.jpg", "/c.jpg"), stored.keys.map(AssetSource::sourceUrl).toSet())
+        assertEquals(setOf("/a.jpg", "/b-2.jpg"), stored.keys.map(AssetSource::sourceUrl).toSet())
         assertEquals(setOf(1), observations[1].versionsByOrder.keys)
     }
 

@@ -142,6 +142,23 @@ class HttpAssetImageFetcherTest {
     }
 
     @Test
+    fun `distinguishes HTML placeholders at Carmodoo photo URLs from access errors`() = runBlocking {
+        respond("/placeholder") {
+            responseHeaders.set("Content-Type", "image/jpeg")
+            send(200, "\uFEFF<!doctype html><html><body>사진을 표시할 수 없습니다</body></html>".encodeToByteArray())
+        }
+        respond("/restricted") {
+            responseHeaders.set("Content-Type", "image/jpeg")
+            send(200, "<html><title>Access denied</title></html>".encodeToByteArray())
+        }
+        val carmodoo = URI("https://image.carmodoo.com/")
+        val fetcher = fetcher(allowedHosts = setOf("image.carmodoo.com"))
+        assertFailsWith<AssetSourceNonPhotoPageException> { fetcher.fetch(source("/placeholder"), carmodoo) }
+        val error = assertFailsWith<IllegalArgumentException> { fetcher.fetch(source("/restricted"), carmodoo) }
+        assertTrue(error !is AssetSourceNonPhotoPageException)
+    }
+
+    @Test
     fun `rejects non-image content and enforces byte limits with or without content length`() = runBlocking {
         respond("/html") {
             responseHeaders.set("Content-Type", "image/jpeg")
@@ -161,10 +178,11 @@ class HttpAssetImageFetcherTest {
     private fun fetcher(
         maxBytes: Int = 1024,
         upgradeHttp: Boolean = false,
+        allowedHosts: Set<String> = setOf("source.example"),
         canFetch: (AssetSource, URI) -> Boolean = { _, _ -> true },
     ): HttpAssetImageFetcher {
         val client = HttpClient.newConnection().followRedirect(false).disableRetry(true)
-        return HttpAssetImageFetcher(setOf("source.example"), canFetch, maxBytes, Duration.ofSeconds(5), upgradeHttp) { uri ->
+        return HttpAssetImageFetcher(allowedHosts, canFetch, maxBytes, Duration.ofSeconds(5), upgradeHttp) { uri ->
             val target = "http://127.0.0.1:${server.address.port}${uri.rawPath}"
             val query = uri.rawQuery?.let { "?$it" }.orEmpty()
             client.get().uri(URI(target + query))

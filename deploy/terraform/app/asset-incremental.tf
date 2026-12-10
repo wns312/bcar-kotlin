@@ -4,8 +4,8 @@ resource "aws_cloudwatch_query_definition" "asset_collection_by_source" {
   log_group_names = [aws_cloudwatch_log_group.batch.name]
   query_string    = <<-QUERY
     filter @message like /ASSET_COLLECTION source=/
-    | parse @message /ASSET_COLLECTION source=(?<source>\S+) kind=(?<kind>\S+) stage=(?<stage>\S+) outcome=(?<outcome>\S+) http=(?<httpStatus>\d+) archived=(?<archived>\d+) reused=(?<reused>\d+) originalOnly=(?<originalOnly>\d+)/
-    | stats count(*) as requests, sum(archived) as stored, sum(reused) as reused, sum(originalOnly) as originalOnly by source, kind, stage, outcome, httpStatus
+    | parse @message /ASSET_COLLECTION source=(?<source>\S+) kind=(?<kind>\S+) stage=(?<stage>\S+) outcome=(?<outcome>\S+) http=(?<httpStatus>\d+) archived=(?<archived>\d+) reused=(?<reused>\d+) originalOnly=(?<originalOnly>\d+) invalidPhotos=(?<invalidPhotos>\d+)/
+    | stats count(*) as requests, sum(archived) as stored, sum(reused) as reused, sum(originalOnly) as originalOnly, sum(invalidPhotos) as invalidPhotos by source, kind, stage, outcome, httpStatus
     | sort source, kind, stage, outcome, httpStatus
   QUERY
 }

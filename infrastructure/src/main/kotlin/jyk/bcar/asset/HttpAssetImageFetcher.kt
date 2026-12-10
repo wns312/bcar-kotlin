@@ -57,7 +57,14 @@ class HttpAssetImageFetcher internal constructor(
         val downloaded = downloader.fetch(baseUri, source.sourceUrl) { canFetch(source, it) }
         if (downloaded.bytes.isEmpty()) throw AssetSourceEmptyBodyException()
         if (isMissingPhotoPage(downloaded.bytes)) throw AssetSourceHttpException(404, null)
-        val contentType = withContext(Dispatchers.Default) { assetImageContentType(downloaded.bytes) }
+        val contentType = try {
+            withContext(Dispatchers.Default) { assetImageContentType(downloaded.bytes) }
+        } catch (error: IllegalArgumentException) {
+            if (downloaded.uri.host == "image.carmodoo.com" && isNonPhotoPage(downloaded.bytes)) {
+                throw AssetSourceNonPhotoPageException()
+            }
+            throw error
+        }
         return FetchedAssetImage(downloaded.bytes, contentType, downloaded.uri.toASCIIString())
     }
 
@@ -66,6 +73,16 @@ class HttpAssetImageFetcher internal constructor(
 
 private val MISSING_PHOTO_TITLE = Regex("<title>\\s*404\\s*-", RegexOption.IGNORE_CASE)
 private val MISSING_PHOTO_HEADING = Regex("<h2>\\s*404\\s*-", RegexOption.IGNORE_CASE)
+private val HTML_DOCUMENT_START = Regex("^(?:<!doctype\\s+html|<html|<head|<body|<meta|<title|<script)\\b", RegexOption.IGNORE_CASE)
+private val HTML_ACCESS_ERROR = Regex(
+    "access denied|forbidden|captcha|just a moment|login|sign in|\\b(?:403|429)\\b|로그인|접근이 차단|요청이 차단",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun isNonPhotoPage(bytes: ByteArray): Boolean {
+    val prefix = bytes.decodeToString(endIndex = minOf(bytes.size, 4096)).removePrefix("\uFEFF").trimStart()
+    return HTML_DOCUMENT_START.containsMatchIn(prefix) && !HTML_ACCESS_ERROR.containsMatchIn(prefix)
+}
 
 private fun isMissingPhotoPage(bytes: ByteArray): Boolean {
     // The photo host can serve an IIS missing-file page with an HTTP 200 and an image MIME type.
