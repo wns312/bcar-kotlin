@@ -82,11 +82,13 @@ class CarmodooAssetSourceTest {
     }
 
     @Test
-    fun eachOfTheEightShardsHasItsOwnSource() {
+    fun eachOfTheSevenShardsHasItsOwnSource() {
         assertEquals(
-            listOf("gyeonggicar", "no1-kcar", "jym", "pocari", "insaeng", "gojunyong", "eutteum", "hangisa"),
-            (0 until 8).map { CarmodooDetailCarSource.siteForShard(it, 8)?.slug },
+            listOf("no1-kcar", "jym", "pocari", "insaeng", "gojunyong", "eutteum", "hangisa"),
+            (0 until 7).map { CarmodooDetailCarSource.siteForShard(it, 7)?.slug },
         )
+        assertNull(CarmodooDetailCarSource.siteForShard(7, 7))
+        assertNull(CarmodooDetailCarSource.siteForShard(0, 8))
         assertNull(CarmodooDetailCarSource.siteForShard(0, 1))
     }
 

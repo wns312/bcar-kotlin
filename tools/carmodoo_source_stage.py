@@ -25,7 +25,6 @@ class Site:
 
 SITES = {
     "suwoncar": Site("https://www.suwoncar.com", home_feed=True),
-    "gyeonggicar": Site("https://www.nanoomacar.com"),
     "no1-kcar": Site("https://www.xn--k-car-7e0th66ie5hnifb8i.com"),
     "jym": Site("https://www.xn--299an00a3qhw7crzab9h.com"),
     "mideum": Site("https://www.xn--299at00a8pi1wbb7f.com"),

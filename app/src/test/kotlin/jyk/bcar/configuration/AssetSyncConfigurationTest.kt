@@ -58,6 +58,33 @@ class AssetSyncConfigurationTest {
             }
     }
 
+    @Test
+    fun registersAnExplicitRepairForOneProductionVehicle() {
+        for (reports in listOf(false, true)) {
+            assetJobRunner("--car-number=12가1234", "--asset-repair=true", "--asset-dry-run=true", "--asset-inspection-report=$reports")
+                .withInitializer { it.environment.setActiveProfiles("prod", "asset-sync-prod") }
+                .run { assertThat(it).hasSingleBean(AutomationJob::class.java) }
+        }
+        assetJobRunner("--asset-backfill=all", "--asset-repair=true")
+            .withInitializer { it.environment.setActiveProfiles("prod", "asset-sync-prod") }
+            .run {
+                assertThat(it).hasFailed()
+                assertThat(it.startupFailure).hasRootCauseMessage(
+                    "--asset-repair requires the production asset sync profile and one --car-number",
+                )
+            }
+    }
+
+    @Test
+    fun rejectsNewGyeonggicarQueueRuns() {
+        assetJobRunner("--asset-queue-seed=pilot", "--asset-queue-source=gyeonggicar", "--asset-source-page=1", "--asset-source-limit=3")
+            .withInitializer { it.environment.setActiveProfiles("prod", "asset-sync-prod") }
+            .run {
+                assertThat(it).hasFailed()
+                assertThat(it.startupFailure).hasRootCauseMessage("Choose an enabled Carmodoo source")
+            }
+    }
+
     private fun assetJobRunner(vararg args: String) = ApplicationContextRunner()
         .withUserConfiguration(AssetSyncConfiguration::class.java)
         .withBean(ApplicationArguments::class.java, { DefaultApplicationArguments(*args) })

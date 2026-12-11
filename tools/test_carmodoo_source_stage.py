@@ -19,7 +19,7 @@ RAW = f"""
 
 class SourceStageTest(unittest.TestCase):
     def test_stages_a_public_listing_and_rejects_cross_site_links(self):
-        site = SITES["gyeonggicar"].origin
+        site = SITES["no1-kcar"].origin
         public = """
 <a href="/car/carView.html?m_no=12">listed</a>
 <a href="https://fake.invalid/car/carView.html?m_no=99">other site</a>
@@ -30,17 +30,17 @@ class SourceStageTest(unittest.TestCase):
             site + "/car/_inc_carList.html?page=2&cho=1": public,
             site + DETAIL + "?m_no=12": RAW,
         }
-        count, listings = stage("gyeonggicar", 3, lambda url: (url, calls[url]), page=2)
+        count, listings = stage("no1-kcar", 3, lambda url: (url, calls[url]), page=2)
         self.assertEqual(1, count)
-        self.assertEqual("gyeonggicar:12", listings[0]["sourceListingId"])
+        self.assertEqual("no1-kcar:12", listings[0]["sourceListingId"])
         self.assertEqual([PHOTO], listings[0]["photoUrls"])
         self.assertEqual(REPORT, listings[0]["inspectionReportUrl"])
 
     def test_does_not_stage_sold_cars_or_unrelated_inspection_links(self):
-        source = SITES["gyeonggicar"]
+        source = SITES["no1-kcar"]
         detail = source.origin + DETAIL + "?m_no=12"
-        self.assertIsNone(observation("gyeonggicar", source, "12", detail, RAW.replace("12가1234", "판매 완료")))
-        self.assertIsNone(observation("gyeonggicar", source, "12", detail, RAW.replace("ck.carmodoo.com", "fake.invalid")))
+        self.assertIsNone(observation("no1-kcar", source, "12", detail, RAW.replace("12가1234", "판매 완료")))
+        self.assertIsNone(observation("no1-kcar", source, "12", detail, RAW.replace("ck.carmodoo.com", "fake.invalid")))
 
     def test_accepts_one_official_report_next_to_the_main_details(self):
         source = SITES["suwoncar"]
@@ -53,11 +53,11 @@ class SourceStageTest(unittest.TestCase):
     def test_saves_internal_manifests_with_private_permissions(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "stage.json"
-            save_manifest(path, "gyeonggicar", [{"sourceListingId": "gyeonggicar:12"}])
+            save_manifest(path, "no1-kcar", [{"sourceListingId": "no1-kcar:12"}])
             self.assertEqual(0o600, path.stat().st_mode & 0o777)
             with self.assertRaises(FileExistsError):
                 save_manifest(path, "suwoncar", [])
-            self.assertIn("gyeonggicar:12", path.read_text())
+            self.assertIn("no1-kcar:12", path.read_text())
 
 
 if __name__ == "__main__":

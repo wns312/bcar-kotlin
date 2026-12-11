@@ -4,6 +4,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import java.net.URI
+import java.time.Instant
 import java.util.Base64
 import java.util.zip.ZipInputStream
 import kotlin.test.assertContentEquals
@@ -138,6 +139,78 @@ class InspectionReportArchiveTest {
         assertEquals(listOf(partial.archivedOriginal), saved)
         assertEquals(sha256Hex(original), partial.archivedOriginal.asset.sha256)
     }
+
+    @Test
+    fun rebuildsOnlyTheSnapshotUsingTheArchivedHtmlAndApprovedDependencies() = runTest {
+        val fetched = mutableListOf<String>()
+        val saved = mutableListOf<AssetReference>()
+        val printUrl = "$root/carCheck/carmodooPrint.do?issued=fixture"
+        val reference = archivedOriginal(original).copy(fetchedUrl = printUrl)
+        val collector = snapshotCollector(saved) { uri ->
+            fetched += uri.path
+            when (uri.path) {
+                "/css/print.css" -> DownloadedAsset(uri, "body {}".encodeToByteArray(), "text/css")
+                "/data/__check/report.png" -> DownloadedAsset(uri, png, "image/png")
+                "/js/report.js" -> DownloadedAsset(uri, "void 0;".encodeToByteArray(), "text/javascript")
+                else -> error("Unexpected request, including a fresh print page")
+            }
+        }
+        val first = collector.rebuildSnapshot(reference, original)
+        val second = collector.rebuildSnapshot(reference, original)
+        assertEquals(reference, first.original)
+        val snapshot = checkNotNull(first.snapshot)
+        assertEquals(printUrl, snapshot.fetchedUrl)
+        assertEquals(snapshot.asset, second.snapshot?.asset)
+        assertEquals(List(2) { AssetType.PERFORMANCE_REPORT_SNAPSHOT }, saved.map { it.source.type })
+        assertEquals(setOf("/css/print.css", "/data/__check/report.png", "/js/report.js"), fetched.toSet())
+    }
+
+    @Test
+    fun leavesAnOriginalOnlyWhenTheSnapshotDependenciesAreUnsupportedOrMissing() = runTest {
+        val saved = mutableListOf<AssetReference>()
+        val collector = snapshotCollector(saved) { throw AssetSourceHttpException(404, null) }
+        val unsafe = original.decodeToString().replace("/css/print.css", "https://other.example/print.css").encodeToByteArray()
+        val unsafeReference = archivedOriginal(unsafe)
+        val invalid = assertFailsWith<InspectionSnapshotException> { collector.rebuildSnapshot(unsafeReference, unsafe) }
+        assertEquals("unsupported_resource_url", invalid.reason)
+        assertEquals(unsafeReference, invalid.archivedOriginal)
+        val missing = assertFailsWith<InspectionSnapshotException> { collector.rebuildSnapshot(archivedOriginal(original), original) }
+        assertEquals("source HTTP 404", missing.reason)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun rejectsMismatchedArchivedBytesAndVehicleBeforeFetchingDependencies() = runTest {
+        val collector = snapshotCollector(mutableListOf()) { error("No dependencies should be requested") }
+        val reference = archivedOriginal(original)
+        assertFailsWith<IllegalArgumentException> { collector.rebuildSnapshot(reference, ByteArray(original.size)) }
+        val wrongVehicle = reference.copy(source = source.copy(carNumber = "999나9999"))
+        assertFailsWith<IllegalArgumentException> { collector.rebuildSnapshot(wrongVehicle, original) }
+    }
+
+    private fun archivedOriginal(bytes: ByteArray): AssetReference {
+        val hash = sha256Hex(bytes)
+        return AssetReference(
+            source,
+            ArchivedAsset(hash, "inspection/sha256/${hash.take(2)}/$hash", "text/html", bytes.size.toLong()),
+            Instant.EPOCH,
+        )
+    }
+
+    private fun snapshotCollector(saved: MutableList<AssetReference>, download: (URI) -> DownloadedAsset) =
+        InspectionReportArchive(
+            { base, url, permitted -> base.resolve(url).also { assertTrue(permitted(it)) }.let(download) },
+            ArchiveAsset(
+                InspectionReportArchive::canRetain,
+                object : AssetArchiveStorage {
+                    override suspend fun putIfAbsent(asset: ArchivedAsset, bytes: ByteArray) = Unit
+                },
+                object : AssetReferenceRepository {
+                    override suspend fun saveIfAbsent(reference: AssetReference): AssetReference = reference.also(saved::add)
+                },
+                keyPrefix = "inspection/sha256",
+            ),
+        )
 
     @Test
     fun rejectsALinkForADifferentVehicleBeforeDownloadingResources() = runTest {

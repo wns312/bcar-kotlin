@@ -6,7 +6,9 @@ import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 
 class InspectionReportReuseTest {
@@ -34,6 +36,33 @@ class InspectionReportReuseTest {
         assertNull(InspectionReportReuse({ listOf(raw) }, { original }).findComplete(source))
         val pdf = reference(source, "application/pdf", "%PDF-1.7".encodeToByteArray())
         assertNull(InspectionReportReuse({ listOf(pdf) }, { null }).findComplete(source))
+    }
+
+    @Test
+    fun distinguishesMissingFilesFromInvalidOrAmbiguousOriginals() = runTest {
+        assertEquals(InspectionReportRepair.MissingOriginal, InspectionReportReuse({ emptyList() }, { null }).inspect(source))
+        assertEquals(InspectionReportRepair.MissingOriginal, InspectionReportReuse({ listOf(raw) }, { null }).inspect(source))
+        val invalid = InspectionReportReuse({ listOf(raw) }, { error("checksum mismatch") })
+        assertEquals(InspectionReportRepair.UnusableOriginal, invalid.inspect(source))
+        val other = reference(source, "text/html", "other original".encodeToByteArray())
+        val ambiguous = InspectionReportReuse({ listOf(raw, other) }, { error("Must not choose one version") })
+        assertEquals(InspectionReportRepair.UnusableOriginal, ambiguous.inspect(source))
+    }
+
+    @Test
+    fun plansAZipRebuildOnlyForAnHtmlOriginal() = runTest {
+        val wrongBundle = snapshot("unrelated HTML".encodeToByteArray())
+        val mismatch = reference(snapshotSource, "application/zip", wrongBundle)
+        val bytes = mapOf(raw.asset to original, mismatch.asset to wrongBundle)
+        val missing = assertIs<InspectionReportRepair.MissingSnapshot>(
+            InspectionReportReuse({ listOf(raw, mismatch) }, bytes::get).inspect(source),
+        )
+        assertEquals(raw, missing.reference)
+        assertContentEquals(original, missing.bytes)
+        val pdfBytes = "%PDF-1.7".encodeToByteArray()
+        val pdf = reference(source, "application/pdf", pdfBytes)
+        val complete = InspectionReportReuse({ listOf(pdf) }, { pdfBytes }).inspect(source)
+        assertEquals(InspectionReportRepair.Complete(CollectedInspectionReport(pdf)), complete)
     }
 
     private fun reference(ref: AssetSource, type: String, bytes: ByteArray): AssetReference {

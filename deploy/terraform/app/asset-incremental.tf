@@ -40,7 +40,7 @@ resource "aws_iam_role_policy" "detail_asset_photo_queue" {
           "ForAllValues:StringEquals" = {
             "dynamodb:LeadingKeys" = concat(
               ["asset-request-gate:thebestcar"],
-              [for site in ["gyeonggicar", "no1-kcar", "jym", "pocari", "insaeng", "gojunyong", "eutteum", "hangisa"] : "asset-request-gate:carmodoo:${site}"]
+              [for site in ["no1-kcar", "jym", "pocari", "insaeng", "gojunyong", "eutteum", "hangisa"] : "asset-request-gate:carmodoo:${site}"]
             )
           }
           Null = { "dynamodb:LeadingKeys" = "false" }
