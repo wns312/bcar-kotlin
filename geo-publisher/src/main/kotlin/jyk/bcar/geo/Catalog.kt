@@ -7,6 +7,7 @@ import java.time.YearMonth
 internal data class CatalogInput(
     val site: SiteInput,
     val listings: List<ListingInput>,
+    val reusedInspectionViews: Set<String> = emptySet(),
 )
 
 internal data class SiteInput(
@@ -144,6 +145,7 @@ internal enum class AccidentStatus(
 internal class CatalogProjector(
     private val sample: Boolean = false,
     private val allowMissingPhotos: Boolean = false,
+    private val inspectionSnapshotsOnly: Boolean = false,
 ) {
     fun project(input: CatalogInput): PublicCatalog {
         val site = input.site
@@ -204,7 +206,7 @@ internal class CatalogProjector(
             input.seats?.takeIf { it > 0 },
             input.engine.trim(),
             photos,
-            projectInspectionReport(input.inspectionReport, input.sourceListingId),
+            if (inspectionSnapshotsOnly) emptyList() else projectInspectionReport(input.inspectionReport, input.sourceListingId),
             projectInspectionArchive(input.inspectionArchive, input.sourceListingId),
             when (input.hasAccident.nonBlank()) {
                 "유사고" -> AccidentStatus.ACCIDENT
@@ -243,6 +245,7 @@ internal class CatalogProjector(
         val snapshot = input.snapshot?.takeIf {
             extension == "html" && it.contentType == "application/zip" && it.isValid("zip")
         }
+        if (inspectionSnapshotsOnly && snapshot == null) return null
         return input.copy(snapshot = snapshot)
     }
 

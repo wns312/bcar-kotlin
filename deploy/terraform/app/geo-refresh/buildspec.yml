@@ -1,0 +1,17 @@
+version: 0.2
+
+phases:
+  install:
+    runtime-versions:
+      java: corretto21
+      python: '3.12'
+    commands:
+      - apt-get update
+      - apt-get install --no-install-recommends -y tesseract-ocr tesseract-ocr-kor
+      - python -m pip install boto3==1.44.18 Pillow==13.0.0
+  build:
+    commands:
+      - git clone --depth 1 --branch main https://github.com/wns312/bcar-kotlin.git repo
+      - cd repo
+      - git rev-parse HEAD
+      - python tools/geo_refresh_preview.py --publish --ocr-limit 300

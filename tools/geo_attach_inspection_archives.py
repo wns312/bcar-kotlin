@@ -89,7 +89,33 @@ def save_asset(directory, row, data):
     return {"file": name, "sha256": row["sha256"], "contentType": row["contentType"]}
 
 
-def attach_archives(catalog, cars, references, read_object, assets):
+def archive_files(source_id, choices, read_object, assets, *, snapshots_only=False):
+    choices = sorted(choices, key=lambda row: row.get("collectedAt", ""), reverse=True)
+    original = next(
+        (row for row in choices if row["type"] == REPORT and row["contentType"] in EXTENSIONS
+         and row["contentType"] != "application/zip"),
+        None,
+    )
+    if original is None:
+        return None
+    html = original["contentType"] in ("text/html", "application/xhtml+xml")
+    snapshots = [row for row in choices if row["type"] == SNAPSHOT and row["contentType"] == "application/zip"] if html else []
+    if snapshots_only and not snapshots:
+        return None
+    body = read_verified(original, read_object)
+    for snapshot in snapshots:
+        data = read_verified(snapshot, read_object)
+        if snapshot_matches(data, original["sha256"]):
+            return {
+                "sourceListingId": source_id, "original": save_asset(assets, original, body),
+                "snapshot": save_asset(assets, snapshot, data),
+            }
+    if snapshots_only:
+        return None
+    return {"sourceListingId": source_id, "original": save_asset(assets, original, body)}
+
+
+def attach_archives(catalog, cars, references, read_object, assets, *, snapshots_only=False):
     attached = 0
     for listing in catalog["listings"]:
         car_number = listing.pop("sourceVehicleNumber", None)
@@ -102,34 +128,11 @@ def attach_archives(catalog, cars, references, read_object, assets):
         src = car.get("detail", {}).get("carCheckSrc")
         if car.get("isActive") is not True or car.get("detailPageNum") != match[1] or not src:
             continue
-        choices = sorted(
-            matching_references(references, source_id, car_number, src),
-            key=lambda row: row.get("collectedAt", ""),
-            reverse=True,
-        )
-        original = next(
-            (
-                row for row in choices
-                if row["type"] == REPORT
-                and row["contentType"] in EXTENSIONS
-                and row["contentType"] != "application/zip"
-            ),
-            None,
-        )
-        if original is None:
-            continue
-        body = read_verified(original, read_object)
-        files = {"sourceListingId": source_id, "original": save_asset(assets, original, body)}
-        if original["contentType"] in ("text/html", "application/xhtml+xml"):
-            for snapshot in choices:
-                if snapshot["type"] != SNAPSHOT or snapshot["contentType"] != "application/zip":
-                    continue
-                data = read_verified(snapshot, read_object)
-                if snapshot_matches(data, original["sha256"]):
-                    files["snapshot"] = save_asset(assets, snapshot, data)
-                    break
-        listing["inspectionArchive"] = files
-        attached += 1
+        choices = matching_references(references, source_id, car_number, src)
+        files = archive_files(source_id, choices, read_object, assets, snapshots_only=snapshots_only)
+        if files is not None:
+            listing["inspectionArchive"] = files
+            attached += 1
     return attached
 
 

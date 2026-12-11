@@ -15,14 +15,23 @@ internal class StaticPublisher(
     private val privateR2: Boolean = false,
     private val openAsset: (String) -> InputStream,
 ) {
-    fun write(catalog: PublicCatalog, output: Path) {
+    fun write(catalog: PublicCatalog, output: Path, reusedInspectionViews: Set<String> = emptySet()) {
+        if (reusedInspectionViews.isNotEmpty()) {
+            val zipViews = catalog.listings
+                .filter { it.inspectionArchive?.snapshot != null }
+                .map(PublicListing::id)
+                .toSet()
+            require(privateR2 && zipViews.containsAll(reusedInspectionViews)) {
+                "Reused views must belong to listings with a verified ZIP descriptor"
+            }
+        }
         val destination = output.toAbsolutePath().normalize()
         require(!Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) { "Output directory already exists: $destination" }
         val parent = Files.createDirectories(checkNotNull(destination.parent))
         val stage = Files.createTempDirectory(parent, ".geo-catalog-")
 
         try {
-            val renderer = SiteRenderer(catalog, json)
+            val renderer = SiteRenderer(catalog, json, hideUnavailableReports = privateR2)
             val inspectionWriter = ArchivedInspectionPublisher(openAsset)
             for (asset in staticAssets) {
                 copy(stage, asset, resource("static/$asset"))
@@ -39,7 +48,9 @@ internal class StaticPublisher(
             writeText(stage, "index.html", renderer.home())
             writeText(stage, "cars/index.html", renderer.inventory("../"))
             for (listing in catalog.listings) {
-                listing.inspectionArchive?.let { inspectionWriter.write(it, stage.resolve(listing.inspectionViewerPath)) }
+                if (listing.id !in reusedInspectionViews) {
+                    listing.inspectionArchive?.let { inspectionWriter.write(it, stage.resolve(listing.inspectionViewerPath)) }
+                }
                 val inspectionPages = if (listing.inspectionArchive == null) listing.inspectionReportPages else emptyList()
                 for (page in inspectionPages) {
                     val digest = MessageDigest.getInstance("SHA-256")

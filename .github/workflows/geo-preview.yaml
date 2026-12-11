@@ -2,8 +2,6 @@ name: Refresh private GEO inventory
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '17,47 * * * *'
 
 permissions:
   contents: read
@@ -16,7 +14,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 105
     environment: prod
     steps:
       - uses: actions/checkout@v4

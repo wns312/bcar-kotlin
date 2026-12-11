@@ -53,6 +53,22 @@ class InspectionArchiveAttachmentTest(unittest.TestCase):
         self.assertIn("original", listing["inspectionArchive"])
         self.assertNotIn("snapshot", listing["inspectionArchive"])
 
+    def test_zip_only_mode_hides_originals_without_a_matching_zip(self):
+        current = b"<html>Current report</html>"
+        zip_with_old_report = self.snapshot(b"<html>Old report</html>")
+        original = self.reference(REPORT, "text/html", current, "2026-12-07T00:00:00Z")
+        stale = self.reference(SNAPSHOT, "application/zip", zip_with_old_report, "2026-12-06T00:00:00Z")
+        objects = {original["objectKey"]: current, stale["objectKey"]: zip_with_old_report}
+        with tempfile.TemporaryDirectory() as dest:
+            for rows in ([original], [original, stale]):
+                entry = {"sourceListingId": "thebestcar:123", "sourceVehicleNumber": "test-plate", "active": True}
+                self.assertEqual(0, attach_archives(
+                    {"listings": [entry]}, Cars(), References(rows), objects.__getitem__, Path(dest), snapshots_only=True,
+                ))
+                self.assertTrue(entry["active"])
+                self.assertNotIn("inspectionArchive", entry)
+            self.assertEqual([], list(Path(dest).iterdir()))
+
     @staticmethod
     def reference(kind, mime, body, time):
         digest = sha256(body)
