@@ -65,6 +65,34 @@ class ArchivedInspectionPublisherTest {
     }
 
     @Test
+    fun privateGeoShowsTheVehicleWithoutRenderingAnHtmlOnlyReport() {
+        val zip = snapshot(original)
+        val paired = InspectionArchiveInput(
+            sourceListingId,
+            originalReference,
+            InspectionArchiveFile("inspection.zip", hash(zip), "application/zip"),
+        )
+        val output = directory.resolve("private")
+        val input = CatalogInput(
+            SiteInput("https://geo.example/"),
+            listOf(
+                listing("car100", paired).copy(photos = emptyList()),
+                listing("car200", paired.copy(snapshot = null)).copy(photos = emptyList()),
+            ),
+        )
+        val catalog = CatalogProjector(allowMissingPhotos = true, inspectionSnapshotsOnly = true).project(input)
+        val files = mapOf("inspection.html" to original, "inspection.zip" to zip)
+        StaticPublisher(jacksonObjectMapper(), privateR2 = true) { files.getValue(it).inputStream() }.write(catalog, output)
+
+        val full = Jsoup.parse(output.resolve("cars/car100/index.html").readText())
+        val partial = Jsoup.parse(output.resolve("cars/car200/index.html").readText())
+        assertTrue(full.select("iframe.inspection-viewer").isNotEmpty())
+        assertTrue(output.resolve("reports/car100/index.html").exists())
+        assertFalse(output.resolve("reports/car200/index.html").exists())
+        assertTrue(partial.select("#inspection-report").isEmpty())
+    }
+
+    @Test
     fun rendersOriginalTextWhenOnlyTheOriginalWasCaptured() {
         val output = directory.resolve("original/index.html")
         val publisher = ArchivedInspectionPublisher { original.inputStream() }

@@ -1,6 +1,7 @@
 """Publish a complete, private GEO release through a single R2 pointer."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import hashlib
 import json
 import mimetypes
@@ -57,58 +58,97 @@ def id_key(client, bucket):
     return value
 
 
+@dataclass(frozen=True)
+class Release:
+    pointer: dict | None
+    etag: str | None
+    routes: dict
+
+
+def current_release(client, bucket):
+    response = get_optional(client, bucket, POINTER)
+    if response is None:
+        return Release(None, None, {})
+    pointer = json.loads(read_body(response))
+    if pointer.get("version") != 1 or not isinstance(pointer.get("routes"), dict):
+        raise ValueError("Invalid private GEO release")
+
+    def read_index(digest):
+        return json.loads(read_body(client.get_object(Bucket=bucket, Key=f"{PREFIX}/objects/{digest}")))
+
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        routes = dict(item for index in pool.map(read_index, pointer["routes"].values()) for item in index.items())
+    return Release(pointer, response["ETag"], routes)
+
+
+def released_json(client, bucket, release, path):
+    digest = release.routes.get(path)
+    if digest is None:
+        return {}
+    return json.loads(read_body(client.get_object(Bucket=bucket, Key=f"{PREFIX}/objects/{digest}")))
+
+
+def fingerprint(data, content_type):
+    return digest(content_type.encode() + b"\0" + data)
+
+
 def immutable(client, bucket, data, content_type):
-    fingerprint = digest(content_type.encode() + b"\0" + data)
-    key = f"{PREFIX}/objects/{fingerprint}"
+    value = fingerprint(data, content_type)
     try:
-        client.head_object(Bucket=bucket, Key=key)
+        client.put_object(
+            Bucket=bucket, Key=f"{PREFIX}/objects/{value}", Body=data,
+            ContentType=content_type, IfNoneMatch="*",
+        )
     except ClientError as error:
-        if error.response["Error"]["Code"] not in MISSING:
+        if error.response["Error"]["Code"] not in PRECONDITION_FAILED:
             raise
-        try:
-            client.put_object(Bucket=bucket, Key=key, Body=data, ContentType=content_type, IfNoneMatch="*")
-        except ClientError as conflict:
-            if conflict.response["Error"]["Code"] not in PRECONDITION_FAILED:
-                raise
-    return fingerprint
+    return value
 
 
-def publish(client, bucket, site, *, photo_exclusions=None):
-    previous = get_optional(client, bucket, POINTER)
-    current = json.loads(read_body(previous)) if previous else None
+def publish(client, bucket, site, *, photo_exclusions=None, previous=None, reused_paths=()):
+    previous = previous if previous is not None else current_release(client, bucket)
     buckets = {}
     files = sorted(path for path in site.rglob("*") if path.is_file() and path.name != "_routes.json")
 
-    def store_file(path):
+    def store_file(name, data, content_type):
+        value = fingerprint(data, content_type)
+        if previous.routes.get(name) == value:
+            return value
+        return immutable(client, bucket, data, content_type)
+
+    def index_file(path):
         name = path.relative_to(site).as_posix()
-        data = path.read_bytes()
         content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
         if content_type.startswith("text/") or content_type in ("application/javascript", "application/json"):
             content_type += "; charset=utf-8"
-        return name, immutable(client, bucket, data, content_type)
+        return name, store_file(name, path.read_bytes(), content_type)
 
     def store_routes(entry):
         prefix, routes = entry
-        return prefix, immutable(client, bucket, json_bytes(routes), "application/json")
+        data = json_bytes(routes)
+        existing = (previous.pointer or {}).get("routes", {}).get(prefix)
+        value = fingerprint(data, "application/json")
+        return prefix, value if existing == value else immutable(client, bucket, data, "application/json")
 
+    for name in reused_paths:
+        buckets.setdefault(digest(name.encode())[:2], {})[name] = previous.routes[name]
     with ThreadPoolExecutor(max_workers=24) as pool:
-        for name, key in pool.map(store_file, files):
+        for name, key in pool.map(index_file, files):
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
         if photo_exclusions is not None:
-            # This route is available to administrators through the private preview Worker.
             name = "_geo-photo-exclusions.json"
-            key = immutable(client, bucket, json_bytes(photo_exclusions), "application/json")
+            key = store_file(name, json_bytes(photo_exclusions), "application/json")
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
         routes = dict(pool.map(store_routes, buckets.items()))
 
     pointer = {"version": 1, "routes": routes}
-    if current == pointer:
+    if previous.pointer == pointer:
         print("Private GEO release is current.")
         return False
-    precondition = {"IfMatch": previous["ETag"]} if previous else {"IfNoneMatch": "*"}
+    precondition = {"IfMatch": previous.etag} if previous.etag else {"IfNoneMatch": "*"}
     client.put_object(
         Bucket=bucket, Key=POINTER, Body=json_bytes(pointer), ContentType="application/json",
         CacheControl="no-store", **precondition,
     )
-    print(f"Published {len(files) + (photo_exclusions is not None)} private GEO files.")
+    print(f"Published {len(files) + len(reused_paths) + (photo_exclusions is not None)} private GEO files.")
     return True

@@ -68,3 +68,9 @@ variable "pipeline_schedule" {
   description = "collect-draft 라운드를 여는 Scheduler cron(Asia/Seoul). null이면 스케줄을 만들지 않는다."
   default     = null
 }
+
+variable "geo_auto_publish_enabled" {
+  description = "Refresh the private GEO inventory after production collection jobs"
+  type        = bool
+  default     = false
+}

@@ -21,7 +21,12 @@ fun main(args: Array<String>) {
     val json = jacksonObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
     val source = if (sample) resource("sample/catalog.json") else Files.newInputStream(Path(args[offset]))
     val input = source.use { json.readValue<CatalogInput>(it) }
-    val catalog = CatalogProjector(sample, allowMissingPhotos = privateR2).project(input)
+    val catalog = CatalogProjector(
+        sample,
+        allowMissingPhotos = privateR2,
+        inspectionSnapshotsOnly = privateR2,
+    ).project(input)
+    require(privateR2 || input.reusedInspectionViews.isEmpty()) { "Reused report views require private R2 output" }
     val output = Path(args.last())
 
     if (privateR2) {
@@ -37,6 +42,6 @@ fun main(args: Array<String>) {
             require(Files.isRegularFile(asset, LinkOption.NOFOLLOW_LINKS)) { "Missing approved asset: $file" }
             Files.newInputStream(asset, LinkOption.NOFOLLOW_LINKS)
         }
-    }.write(catalog, output)
+    }.write(catalog, output, input.reusedInspectionViews)
     println("Generated ${catalog.listings.size} listing pages in ${output.toAbsolutePath().normalize()}")
 }

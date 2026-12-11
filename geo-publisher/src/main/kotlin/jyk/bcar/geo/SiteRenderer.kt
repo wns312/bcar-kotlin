@@ -7,6 +7,7 @@ import java.util.Locale
 internal class SiteRenderer(
     private val catalog: PublicCatalog,
     private val json: ObjectMapper,
+    private val hideUnavailableReports: Boolean = false,
 ) {
     private val templateNames = listOf("page", "home", "inventory", "card", "feature", "detail", "inspection-report")
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
@@ -285,6 +286,7 @@ internal class SiteRenderer(
             )
         }
         if (listing.inspectionReportPages.isEmpty()) {
+            if (hideUnavailableReports) return ""
             return render(
                 "inspection-report",
                 base,

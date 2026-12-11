@@ -1,6 +1,7 @@
 """Build the private GEO inventory from current vehicles and their archive references."""
 
 import argparse
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -15,15 +16,20 @@ import subprocess
 import tempfile
 from threading import local
 
-from geo_attach_inspection_archives import attach_archives, connect_storage, connect_tables, object_reader
+from geo_attach_inspection_archives import (
+    REPORT, SNAPSHOT, archive_files, attach_archives, connect_storage, connect_tables, object_reader,
+)
 from geo_photo_review import review_gallery
-from geo_preview_release import id_key, publish
+from geo_preview_release import MISSING, current_release, digest, id_key, json_bytes, publish, released_json
+from botocore.exceptions import ClientError
 
 ORIGIN = "https://inventory.bcar-geo-inventory-review.pages.dev/"
 PHOTO_TYPES = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
 HASH = re.compile(r"[0-9a-f]{64}")
 SOURCE_ID = re.compile(r"[0-9]+")
 VEHICLE_FIELDS = "carNumber,detailPageNum,isActive,company,title,price,#d"
+REPORT_CACHE = "_geo-report-views.json"
+RELEASE_INPUT = "_geo-release-input.json"
 
 
 def read_pages(method, **request):
@@ -72,19 +78,10 @@ def photo_list_hash(urls):
 def attached_photos(vehicle, references):
     plate = vehicle["carNumber"]
     source_id = "thebestcar:" + vehicle["detailPageNum"]
-    urls = vehicle["detail"].get("images") or []
-    if not urls or not all(isinstance(url, str) for url in urls):
-        return []
     pointer = references.get_item(
         Key={"listingId": "asset-current:" + source_id, "referenceId": hashlib.sha256(plate.encode()).hexdigest()},
         ConsistentRead=True,
     ).get("Item")
-    if pointer is not None and (
-        pointer.get("carNumber") != plate or pointer.get("photoListHash") != photo_list_hash(urls)
-    ):
-        return []
-    versions = pointer.get("versionsByOrder", {}) if pointer is not None else None
-    candidates = {}
     rows = read_pages(
         references.query,
         KeyConditionExpression="listingId = :listing",
@@ -94,6 +91,19 @@ def attached_photos(vehicle, references):
         ProjectionExpression="#order, sourceUrl, sha256, objectKey, contentType, collectedAt",
         ConsistentRead=True,
     )
+    return matching_photos(vehicle, pointer, rows)
+
+
+def matching_photos(vehicle, pointer, rows):
+    urls = vehicle["detail"].get("images") or []
+    if not urls or not all(isinstance(url, str) for url in urls):
+        return []
+    if pointer is not None and (
+        pointer.get("carNumber") != vehicle["carNumber"] or pointer.get("photoListHash") != photo_list_hash(urls)
+    ):
+        return []
+    versions = pointer.get("versionsByOrder", {}) if pointer is not None else None
+    candidates = {}
     for row in rows:
         order = exact_integer(row.get("order"))
         digest = row.get("sha256", "")
@@ -196,7 +206,7 @@ def prepare_catalog(
         if entry is None:
             return None
         attached = (
-            attach_archives({"listings": [entry]}, current_cars, current_references, read_object, assets)
+            attach_archives({"listings": [entry]}, current_cars, current_references, read_object, assets, snapshots_only=True)
             if include_reports else 0
         )
         return entry, attached
@@ -222,6 +232,119 @@ def prepare_catalog(
                 break
     catalog = {"site": {"baseUrl": ORIGIN, "analyticsEnabled": True, "consultationInbox": True}, "listings": listings}
     return catalog, reports
+
+
+def scan_live_inventory(cars_name, references_name, region):
+    def scan(name, segment, count, **request):
+        tables = connect_tables(region, cars_name, references_name)
+        table = tables[0 if name == cars_name else 1]
+        return list(read_pages(table.scan, Segment=segment, TotalSegments=count, ConsistentRead=True, **request))
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        cars = [pool.submit(
+            scan, cars_name, segment, 4,
+            ProjectionExpression=VEHICLE_FIELDS, FilterExpression="isActive = :on AND attribute_exists(#d)",
+            ExpressionAttributeNames={"#d": "detail"}, ExpressionAttributeValues={":on": True},
+        ) for segment in range(4)]
+        references = [pool.submit(
+            scan, references_name, segment, 8,
+            ProjectionExpression="listingId,referenceId,carNumber,photoListHash,versionsByOrder,sourceUrl,#t,#o,sha256,objectKey,contentType,collectedAt,sizeBytes",
+            FilterExpression="begins_with(listingId, :source) OR begins_with(listingId, :pointer)",
+            ExpressionAttributeNames={"#t": "type", "#o": "order"},
+            ExpressionAttributeValues={":source": "thebestcar:", ":pointer": "asset-current:thebestcar:"},
+        ) for segment in range(8)]
+        vehicles = {
+            ("thebestcar:" + row["detailPageNum"], row["carNumber"]): row
+            for page in cars for row in page.result()
+            if SOURCE_ID.fullmatch(row.get("detailPageNum") or "") and row.get("carNumber") and not row["carNumber"].startswith("_")
+        }
+        pointers, photos, reports = {}, defaultdict(list), defaultdict(list)
+        for page in references:
+            for row in page.result():
+                partition = row["listingId"]
+                key = partition.removeprefix("asset-current:"), row.get("carNumber")
+                vehicle = vehicles.get(key)
+                if vehicle is None:
+                    continue
+                if partition.startswith("asset-current:"):
+                    if row["referenceId"] == hashlib.sha256(vehicle["carNumber"].encode()).hexdigest():
+                        pointers[key] = row
+                elif row.get("type") == "VEHICLE_IMAGE":
+                    photos[key].append(row)
+                elif row.get("type") in (REPORT, SNAPSHOT) and row.get("sourceUrl") == vehicle["detail"].get("carCheckSrc"):
+                    reports[key].append(row)
+    return vehicles, pointers, photos, reports
+
+
+def prepare_release_inventory(options, read_object, assets, salt, previous, cached):
+    vehicles, pointers, photos, reports = scan_live_inventory(options.cars_table, options.reference_table, options.region)
+    root = Path(__file__).resolve().parent.parent
+    renderer_digest = digest(
+        (root / "geo-publisher/src/main/kotlin/jyk/bcar/geo/ArchivedInspectionPublisher.kt").read_bytes()
+        + (root / "tools/geo_attach_inspection_archives.py").read_bytes()
+    )
+    cache = {}
+    reused_paths = []
+    reused_ids = []
+    catalog = {"site": {"baseUrl": ORIGIN, "analyticsEnabled": True, "consultationInbox": True}, "listings": []}
+
+    def project(key):
+        vehicle = vehicles[key]
+        listing = listing_for(vehicle, matching_photos(vehicle, pointers.get(key), photos.get(key, ())), salt)
+        if listing is None:
+            return None
+        listing.pop("sourceVehicleNumber")
+        choices = reports.get(key, ())
+        if not any(row["type"] == SNAPSHOT for row in choices):
+            return listing, None, None, False, False
+        portable = [
+            [row["type"], row["contentType"], row["sha256"], row["objectKey"], str(row["sizeBytes"]), row["collectedAt"]]
+            for row in choices
+        ]
+        fingerprint = digest(json_bytes([renderer_digest, sorted(portable)]))
+        public_id = listing["publicId"]
+        view_path = f"reports/{public_id}/index.html"
+        prior = cached.get(public_id)
+        if prior and prior["fingerprint"] == fingerprint and view_path in previous.routes:
+            return listing, prior["archive"], fingerprint, True, False
+        try:
+            files = archive_files(key[0], choices, read_object, assets, snapshots_only=True)
+        except ValueError:
+            return listing, None, None, False, True
+        except ClientError as error:
+            if error.response["Error"]["Code"] not in MISSING:
+                raise
+            return listing, None, None, False, True
+        return listing, files, fingerprint, False, False
+
+    rejected = 0
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        for item in pool.map(project, vehicles):
+            if item is None:
+                continue
+            listing, archive, fingerprint, reuse, invalid = item
+            rejected += invalid
+            catalog["listings"].append(listing)
+            if archive:
+                public_id = listing["publicId"]
+                listing["inspectionArchive"] = archive
+                cache[public_id] = {"fingerprint": fingerprint, "archive": archive}
+                if reuse:
+                    reused_ids.append(public_id)
+                    reused_paths.append(f"reports/{public_id}/index.html")
+
+    catalog["listings"].sort(key=lambda listing: listing["publicId"])
+    catalog["reusedInspectionViews"] = reused_ids
+    print(f"GEO ZIP views: {len(cache)} verified, including {len(reused_ids)} reused, {rejected} archive errors.", flush=True)
+    return catalog, len(cache), cache, reused_paths
+
+
+def release_input(catalog, cache, photo_exclusions):
+    root = Path(__file__).resolve().parent.parent
+    renderer_files = sorted(path for path in (root / "geo-publisher/src/main").rglob("*") if path.is_file())
+    source_version = [digest(path.read_bytes()) for path in renderer_files]
+    published_input = {key: value for key, value in catalog.items() if key != "reusedInspectionViews"}
+    return {"sha256": digest(json_bytes([source_version, published_input, cache, photo_exclusions]))}
 
 
 def main():
@@ -258,24 +381,42 @@ def main():
         base = Path(work)
         assets = base / "assets"
         assets.mkdir(mode=0o700)
-        catalog, reports = prepare_catalog(
-            cars, references, object_reader(s3, bucket), assets, salt, options.source_listing, options.limit,
-            tables_for_worker=lambda: connect_tables(options.region, options.cars_table, options.reference_table),
-            include_reports=not options.ocr_only,
-        )
+        previous = current_release(s3, bucket) if options.publish else None
+        if previous is not None:
+            cached = released_json(s3, bucket, previous, REPORT_CACHE)
+            catalog, reports, cache, reused_paths = prepare_release_inventory(
+                options, object_reader(s3, bucket), assets, salt, previous, cached,
+            )
+        else:
+            catalog, reports = prepare_catalog(
+                cars, references, object_reader(s3, bucket), assets, salt, options.source_listing, options.limit,
+                tables_for_worker=lambda: connect_tables(options.region, options.cars_table, options.reference_table),
+                include_reports=not options.ocr_only,
+            )
         stats, exclusions = review_gallery(
             catalog["listings"], s3, bucket, limit=options.ocr_limit, persist=options.publish,
         )
         print(f"GEO photo review {json.dumps(stats, sort_keys=True)}", flush=True)
         if options.ocr_only:
             return
+        if options.publish:
+            photo_exclusions = {"listings": exclusions, "pending": stats["pending"]}
+            rendered_input = release_input(catalog, cache, photo_exclusions)
+            if rendered_input == released_json(s3, bucket, previous, RELEASE_INPUT):
+                print(f"Private GEO is current at {len(catalog['listings'])} listings and {reports} ZIP views.", flush=True)
+                return
         source = base / "catalog.json"
         source.write_text(json.dumps(catalog, ensure_ascii=False))
         output = options.output.resolve() if options.output else base / "site"
         arguments = f'--private-r2 "{source}" "{assets}" "{output}"'
         subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
         if options.publish:
-            publish(s3, bucket, output, photo_exclusions={"listings": exclusions, "pending": stats["pending"]})
+            (output / REPORT_CACHE).write_bytes(json_bytes(cache))
+            (output / RELEASE_INPUT).write_bytes(json_bytes(rendered_input))
+            publish(
+                s3, bucket, output, previous=previous, reused_paths=reused_paths,
+                photo_exclusions=photo_exclusions,
+            )
         print(f"Prepared {len(catalog['listings'])} active listings with archived photos and {reports} inspection reports.")
 
 
