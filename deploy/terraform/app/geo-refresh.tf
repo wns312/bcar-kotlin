@@ -128,13 +128,8 @@ resource "aws_iam_role_policy" "geo_trigger" {
       },
       {
         Effect   = "Allow"
-        Action   = ["codebuild:StartBuild", "codebuild:ListBuildsForProject"]
+        Action   = ["codebuild:StartBuild", "codebuild:ListBuildsForProject", "codebuild:BatchGetBuilds"]
         Resource = aws_codebuild_project.geo_refresh[0].arn
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["codebuild:BatchGetBuilds"]
-        Resource = "${replace(aws_codebuild_project.geo_refresh[0].arn, ":project/", ":build/")}:*"
       },
       {
         Effect   = "Allow"
