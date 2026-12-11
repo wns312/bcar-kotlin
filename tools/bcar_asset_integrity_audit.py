@@ -18,6 +18,7 @@ from zipfile import ZipFile, BadZipFile
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+from boto3.dynamodb.conditions import Key
 from bs4 import BeautifulSoup
 from PIL import Image
 from bcar_detail_schedule_audit import read_lines
@@ -190,7 +191,8 @@ def deep_check(s3, bucket, plate, photos, originals, snapshots):
 def main():
     session = boto3.Session(region_name=REGION)
     assert session.client("sts").get_caller_identity()["Account"] == "313736530215"
-    since = datetime.fromisoformat(os.environ["BCAR_R2_AUDIT_SINCE"])
+    timestamp, _, mode = os.environ["BCAR_R2_AUDIT_SINCE"].partition("|")
+    since = datetime.fromisoformat(timestamp)
     cohort = queue_cohort(session.client("batch"), session.client("logs"), since)
     dynamo = session.resource("dynamodb", config=Config(retries={"mode": "adaptive", "max_attempts": 8}))
     config = json.loads(session.client("secretsmanager").get_secret_value(SecretId="bcar-prod-asset-r2")["SecretString"])
@@ -201,10 +203,54 @@ def main():
     storage = session.client("s3", endpoint_url=endpoint, region_name="auto",
                              aws_access_key_id=config[prefix + "access-key-id"], aws_secret_access_key=config[prefix + "secret-access-key"],
                              config=Config(max_pool_connections=20, connect_timeout=8, read_timeout=15, s3={"addressing_style": "path"}))
+    if mode == "cohort":
+        audit_cohort(dynamo, storage, bucket, cohort)
+        return
     with ThreadPoolExecutor(max_workers=4) as pool:
         photos_index = pool.submit(inventory, storage, bucket, PREFIX[PHOTO])
         reports_index = pool.submit(inventory, storage, bucket, PREFIX[REPORT])
         audit(dynamo, storage, bucket, cohort, photos_index, reports_index)
+
+
+def audit_cohort(dynamo, storage, bucket, cohort):
+    cars, references = dynamo.Table(CAR_TABLE), dynamo.Table(REFERENCES)
+    expected = Counter()
+    selected = []
+    for plate, site in cohort:
+        row = cars.get_item(Key={"carNumber": plate}, ConsistentRead=True).get("Item", {})
+        detail = row.get("detail") or {}
+        if row.get("isActive") is not True or detail.get("sourceKey") != site:
+            continue
+        listing = "thebestcar:" + row["detailPageNum"]
+        pointer = references.get_item(Key={"listingId": "asset-current:" + listing,
+                                          "referenceId": sha256(plate.encode()).hexdigest()}, ConsistentRead=True).get("Item", {})
+        if pointer.get("photoListHash") != fingerprint(detail.get("images", [])):
+            pointer = {}
+        args = {"KeyConditionExpression": Key("listingId").eq(listing), "ConsistentRead": True}
+        refs = []
+        while True:
+            result = references.query(**args)
+            refs.extend(ref for ref in result["Items"] if ref.get("carNumber") == plate)
+            if not result.get("LastEvaluatedKey"):
+                break
+            args["ExclusiveStartKey"] = result["LastEvaluatedKey"]
+        urls = detail.get("images", [])
+        orders = {order for order, url in enumerate(urls) if source_photo(url)}
+        photos = [ref for ref in refs if ref.get("type") == PHOTO and valid(ref, PHOTO)
+                  and int(ref["order"]) in orders and ref["sourceUrl"] == urls[int(ref["order"])]
+                  and pointer.get("versionsByOrder", {}).get(str(ref["order"])) == ref["sha256"]]
+        report_url = detail.get("carCheckSrc")
+        originals = sorted((ref for ref in refs if ref.get("type") == REPORT and valid(ref, REPORT) and ref["sourceUrl"] == report_url),
+                           key=lambda ref: ref.get("collectedAt", ""), reverse=True)
+        snapshots = [ref for ref in refs if ref.get("type") == SNAPSHOT and valid(ref, SNAPSHOT) and ref["sourceUrl"] == report_url]
+        expected.update({"currently_matching_vehicles": 1, "photo_expected_slots": len(orders), "photo_matched_slots": len(photos),
+                         "report_expected_vehicles": int(source_report(report_url)), "report_ref_vehicles": int(bool(originals)),
+                         "snapshot_ref_vehicles": int(bool(snapshots))})
+        selected.append((plate, photos, originals, snapshots))
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for result in pool.map(lambda args: deep_check(storage, bucket, *args), selected):
+            expected.update(result)
+    emit("ASSET_0200_VERIFIED_FILES", dict(expected))
 
 
 def audit(dynamo, storage, bucket, cohort, photos_index, reports_index):
@@ -233,8 +279,9 @@ def audit(dynamo, storage, bucket, cohort, photos_index, reports_index):
         elif listing.startswith(("asset-photo-queue:", "asset-report-queue:", "asset-vehicle-queue:")):
             queues[listing] += 1
         elif row.get("scanComplete") is True:
-            for run in ("prod-active-20261205", "inspection-prod-20261207"):
-                if listing.startswith(f"asset-backfill:{run}"):
+            for run, partition in (("prod-active-20261205", "asset-backfill:shard:prod-active-20261205:"),
+                                   ("inspection-prod-20261207", "asset-backfill:inspection:shard:inspection-prod-20261207:")):
+                if listing.startswith(partition):
                     checkpoint[run] += 1
     photo_index, pe = photos_index.result()
     report_index, re_ = reports_index.result()
