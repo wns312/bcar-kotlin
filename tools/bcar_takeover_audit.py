@@ -43,7 +43,7 @@ SIGNALS = {
     "계약만기/인수금": r"계약\s*(?:만기|기간)|(?:만기|계약종료)\s*(?:시|후|일|인수)|인수금|잔존가(?:치|액)",
     "보증/선납/지원금": r"보증금|선납금|인도금|승계지원금",
     "현금판매/완납": r"현금\s*(?:판매|구매)|(?:완납|중도\s*상환|리스\s*종료)",
-    "승계불가": r"승계\s*(?:불가|안\s*됨|아님)",
+    "승계불가": r"승계\s*(?:불가|안\s*됨|아님|[xX]\b)",
 }
 PATTERNS = {label: re.compile(expr) for label, expr in SIGNALS.items()}
 MAX_BODY = 2 * 1024 * 1024
@@ -102,7 +102,8 @@ class PublicDetailReader:
             return {"state": "source_paused_or_unknown"}
         time.sleep(max(0, self.requested_at + 1.1 - time.monotonic()))
         self.requested_at = time.monotonic()
-        url = f"https://{HOSTS[site]}/car/carView.html?m_no={listing}"
+        scheme = "http" if site == "thebestcar" else "https"
+        url = f"{scheme}://{HOSTS[site]}/car/carView.html?m_no={listing}"
         try:
             with self.opener.open(Request(url, headers={"User-Agent": "BCAR listing text audit"}), timeout=8) as response:
                 data = response.read(MAX_BODY + 1)
@@ -117,8 +118,8 @@ class PublicDetailReader:
             if failure.code in (403, 429) or failure.headers.get("Retry-After"):
                 self.paused.add(site)
             return {"state": f"HTTP_{failure.code}"}
-        except (URLError, TimeoutError, OSError, LookupError, ValueError):
-            return {"state": "unavailable"}
+        except (URLError, TimeoutError, OSError, LookupError, ValueError) as failure:
+            return {"state": "unavailable", "error": type(getattr(failure, "reason", failure)).__name__}
         panel = page.select_one("#detail_box")
         if not panel:
             return {"state": "detail_unavailable"}
@@ -137,7 +138,7 @@ class PublicDetailReader:
 def inspect_text(page, panel):
     # These selectors identify the vehicle title, data panel, and seller description.
     sections = {
-        "title": ".detailtitle, .detail_top .left",
+        "title": ".detailtitle",
         "description": ".detailbox, .detail_description, .car_description, .carContBottom",
     }
     evidence = {}
@@ -148,7 +149,8 @@ def inspect_text(page, panel):
     detail_text = panel.get_text(" ", strip=True)
     full_text = page.get_text(" ", strip=True)
     # Report only controlled labels. No page text, URL, or listing identifiers leave the runner.
-    if "승계" in marks and (marks & {"리스", "장기렌트", "리스/렌트차량", "운용/금융리스"}) and "승계불가" not in marks:
+    if "승계불가" not in marks and ("승계" in evidence["title"] or (
+            "승계" in evidence["description"] and marks & {"리스", "장기렌트", "리스/렌트차량", "운용/금융리스"})):
         state = "vehicle_text_explicit_takeover"
     elif marks & {"리스", "장기렌트", "리스/렌트차량", "운용/금융리스"}:
         state = "vehicle_text_lease_or_rental"
@@ -175,8 +177,16 @@ def main():
     counts = Counter()
     for number, (plate, listing, site) in enumerate(records, 1):
         observation = reader.read(site, listing, plate)
-        counts[observation["state"]] += 1
-        print("TAKEOVER_AUDIT_ROW " + json.dumps({"number": number, "site": site, **observation}, ensure_ascii=False), flush=True)
+        state = observation["state"]
+        primary = None
+        if state not in ("vehicle_text_explicit_takeover", "HTTP_403", "HTTP_429", "source_paused_or_unknown"):
+            primary = reader.read("thebestcar", listing, plate)
+            primary_state = primary["state"]
+            if primary_state in ("vehicle_text_explicit_takeover", "vehicle_text_lease_or_rental"):
+                state = primary_state
+        counts[state] += 1
+        row = {"number": number, "site": site, "final_state": state, "assigned_site": observation, "primary": primary}
+        print("TAKEOVER_AUDIT_ROW " + json.dumps(row, ensure_ascii=False), flush=True)
     print("TAKEOVER_AUDIT_TOTAL " + json.dumps(counts), flush=True)
 
 
