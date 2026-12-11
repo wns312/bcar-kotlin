@@ -6,14 +6,17 @@ import hashlib
 import json
 import mimetypes
 import os
+from time import sleep
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError, EndpointConnectionError, ReadTimeoutError, SSLError
 
 PREFIX = "geo-preview/inventory"
 POINTER = f"{PREFIX}/current.json"
 ID_KEY = f"{PREFIX}/id-key"
 MISSING = {"404", "NotFound", "NoSuchKey"}
 PRECONDITION_FAILED = {"412", "PreconditionFailed"}
+PART_SIZE = 8 * 1024 * 1024
+TRANSIENT_CONNECTIONS = (ConnectionClosedError, EndpointConnectionError, ReadTimeoutError, SSLError)
 
 
 def digest(data):
@@ -92,13 +95,65 @@ def fingerprint(data, content_type):
     return digest(content_type.encode() + b"\0" + data)
 
 
+def retry_connection(operation):
+    for attempt in range(4):
+        try:
+            return operation()
+        except TRANSIENT_CONNECTIONS as error:
+            if attempt == 3 or (isinstance(error, SSLError) and "EOF" not in str(error)):
+                raise
+            sleep(2 ** attempt)
+
+
+def object_exists(client, bucket, key, size):
+    try:
+        response = retry_connection(lambda: client.head_object(Bucket=bucket, Key=key))
+    except ClientError as error:
+        if error.response["Error"]["Code"] not in MISSING:
+            raise
+        return False
+    if response["ContentLength"] != size:
+        raise ValueError("Private GEO object size differs from its content address")
+    return True
+
+
+def put_large_object(client, bucket, key, data, content_type):
+    if object_exists(client, bucket, key, len(data)):
+        return
+    upload = client.create_multipart_upload(Bucket=bucket, Key=key, ContentType=content_type)["UploadId"]
+    parts = []
+    completed = False
+    try:
+        for number, offset in enumerate(range(0, len(data), PART_SIZE), 1):
+            part = data[offset:offset + PART_SIZE]
+            result = retry_connection(lambda: client.upload_part(
+                Bucket=bucket, Key=key, UploadId=upload, PartNumber=number, Body=part,
+            ))
+            parts.append({"PartNumber": number, "ETag": result["ETag"]})
+        try:
+            client.complete_multipart_upload(
+                Bucket=bucket, Key=key, UploadId=upload, MultipartUpload={"Parts": parts},
+            )
+        except TRANSIENT_CONNECTIONS:
+            # Completion may have succeeded even if the response was interrupted.
+            if not object_exists(client, bucket, key, len(data)):
+                raise
+        completed = True
+    finally:
+        if not completed:
+            client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload)
+
+
 def immutable(client, bucket, data, content_type):
     value = fingerprint(data, content_type)
+    key = f"{PREFIX}/objects/{value}"
+    if len(data) > PART_SIZE:
+        put_large_object(client, bucket, key, data, content_type)
+        return value
     try:
-        client.put_object(
-            Bucket=bucket, Key=f"{PREFIX}/objects/{value}", Body=data,
-            ContentType=content_type, IfNoneMatch="*",
-        )
+        retry_connection(lambda: client.put_object(
+            Bucket=bucket, Key=key, Body=data, ContentType=content_type, IfNoneMatch="*",
+        ))
     except ClientError as error:
         if error.response["Error"]["Code"] not in PRECONDITION_FAILED:
             raise
@@ -121,7 +176,10 @@ def publish(client, bucket, site, *, photo_exclusions=None, previous=None, reuse
         content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
         if content_type.startswith("text/") or content_type in ("application/javascript", "application/json"):
             content_type += "; charset=utf-8"
-        return name, store_file(name, path.read_bytes(), content_type)
+        data = path.read_bytes()
+        if len(data) > PART_SIZE:
+            print(f"Uploading large GEO {path.name} ({len(data)} bytes) in parts.", flush=True)
+        return name, store_file(name, data, content_type)
 
     def store_routes(entry):
         prefix, routes = entry
