@@ -41,9 +41,14 @@ on:
         type: boolean
         default: false
 
+      geo_inventory_count:
+        description: "Count current private GEO listings and eligible active inventory"
+        type: boolean
+        default: false
+
 jobs:
   admin:
-    if: ${{ !inputs.geo_report_comparison }}
+    if: ${{ !inputs.geo_report_comparison && !inputs.geo_inventory_count }}
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     steps:
@@ -107,7 +112,7 @@ jobs:
         run: uv run tools/bcar_admin.py site-status --env ${{ inputs.environment }}
 
   geo-report-comparison:
-    if: inputs.geo_report_comparison && inputs.environment == 'prod'
+    if: inputs.geo_report_comparison && !inputs.geo_inventory_count && inputs.environment == 'prod'
     concurrency:
       group: bcar-private-geo-inventory
       cancel-in-progress: false
@@ -137,3 +142,26 @@ jobs:
           test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://inventory.bcar-geo-inventory-review.pages.dev/reports/compare/)" = "302"
           python -m pip install boto3==1.44.18 beautifulsoup4==4.13.4 Pillow==13.0.0
           python tools/geo_compare_inspection.py
+
+  geo-inventory-count:
+    if: inputs.geo_inventory_count && inputs.environment == 'prod'
+    environment: prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-northeast-2
+      - name: Read current GEO counts
+        run: |
+          test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
+          python -m pip install boto3==1.44.18 Pillow==13.0.0
+          python tools/geo_inventory_count.py
