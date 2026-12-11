@@ -5,9 +5,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, SSLError
+from unittest.mock import patch
 
-from geo_preview_release import POINTER, publish
+from geo_preview_release import POINTER, PREFIX, immutable, publish
 from geo_refresh_preview import prepare_catalog, photo_list_hash
 
 
@@ -87,6 +88,39 @@ class RefreshTest(unittest.TestCase):
             self.assertEqual([before[1]], prepare())
             photos.stale = True
             self.assertEqual([], prepare())
+
+    def test_large_upload_retries_a_part_and_reuses_an_existing_object(self):
+        class MultipartBucket(Bucket):
+            def __init__(self):
+                super().__init__()
+                self.parts = {}
+                self.attempts = 0
+
+            def head_object(self, Key, **options):
+                super().head_object(Key, **options)
+                return {"ContentLength": len(self.objects[Key])}
+
+            def create_multipart_upload(self, **_):
+                return {"UploadId": "upload"}
+
+            def upload_part(self, PartNumber, Body, **_):
+                self.attempts += 1
+                if self.attempts == 1:
+                    raise SSLError(endpoint_url="https://example.test", error="EOF")
+                self.parts[PartNumber] = Body
+                return {"ETag": str(PartNumber)}
+
+            def complete_multipart_upload(self, Key, MultipartUpload, **_):
+                self.objects[Key] = b"".join(self.parts[part["PartNumber"]] for part in MultipartUpload["Parts"])
+
+        bucket = MultipartBucket()
+        with patch("geo_preview_release.PART_SIZE", 4), patch("geo_preview_release.sleep"):
+            result = immutable(bucket, "private", b"test multipart bytes", "text/html")
+            self.assertEqual(b"test multipart bytes", bucket.objects[f"{PREFIX}/objects/{result}"])
+            attempts = bucket.attempts
+            self.assertEqual(6, attempts)
+            self.assertEqual(result, immutable(bucket, "private", b"test multipart bytes", "text/html"))
+            self.assertEqual(attempts, bucket.attempts)
 
     def test_publish_replaces_routes_and_leaves_the_last_pointer_on_failed_upload(self):
         bucket = Bucket()

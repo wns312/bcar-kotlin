@@ -9,6 +9,9 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.Comparator
 import java.util.HexFormat
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 
 internal class StaticPublisher(
     private val json: ObjectMapper,
@@ -47,7 +50,7 @@ internal class StaticPublisher(
             }
             writeText(stage, "index.html", renderer.home())
             writeText(stage, "cars/index.html", renderer.inventory("../"))
-            for (listing in catalog.listings) {
+            val writeListing = { listing: PublicListing ->
                 if (listing.id !in reusedInspectionViews) {
                     listing.inspectionArchive?.let { inspectionWriter.write(it, stage.resolve(listing.inspectionViewerPath)) }
                 }
@@ -58,6 +61,19 @@ internal class StaticPublisher(
                     require(HexFormat.of().formatHex(digest.digest()) == page.sha256) { "Inspection page integrity check failed" }
                 }
                 writeText(stage, "${listing.path}index.html", renderer.detail(listing))
+            }
+            if (privateR2) {
+                Executors.newFixedThreadPool(minOf(4, Runtime.getRuntime().availableProcessors())).use { pool ->
+                    pool.invokeAll(catalog.listings.map { listing -> Callable { writeListing(listing) } }).forEach { result ->
+                        try {
+                            result.get()
+                        } catch (failure: ExecutionException) {
+                            throw failure.cause ?: failure
+                        }
+                    }
+                }
+            } else {
+                catalog.listings.forEach(writeListing)
             }
             if (catalog.consultationInbox || catalog.analyticsEnabled) {
                 for (file in pagesAssets) {
