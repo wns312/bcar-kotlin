@@ -21,6 +21,7 @@ ASSIGNMENT = re.compile(r"Detail shard (\d+)/(\d+) assigned source (carmodoo:[a-
 RESULT = re.compile(r"Job 'collect-detail' completed: .*?\bdone=(\d+) remaining=(\d+) blocked=(true|false) .*?chainEnded=(true|false)")
 QUEUED = re.compile(r"ASSET_COLLECTION source=([a-z0-9:-]+) kind=(photos|inspection_report) stage=detail outcome=queued\b")
 BLOCKED_HTTP = re.compile(r"detail response HTTP (403|429)")
+FETCH_FAILURE = re.compile(r"Blocked after \d+ cars: .*?(timed out|was empty|HTTP \d{3}|failed \([A-Za-z0-9_]+\))")
 GROUP = "/aws/batch/bcar-prod"
 
 
@@ -57,6 +58,7 @@ def detail_observation(logs, job):
     result = None
     queued = Counter()
     codes = Counter()
+    outcomes = Counter()
     next_jobs = []
     for timestamp, message in events:
         for match in SUBMITTED.finditer(message):
@@ -73,11 +75,22 @@ def detail_observation(logs, job):
             queued[(match[1], match[2])] += 1
         if match := BLOCKED_HTTP.search(message):
             codes[match[1]] += 1
+        if match := FETCH_FAILURE.search(message):
+            outcomes[match[1]] += 1
+        elif "승계 매물 제외:" in message:
+            outcomes["takeover_excluded"] += 1
+        elif "월납입금 가격 제외:" in message:
+            outcomes["lease_price_excluded"] += 1
+        elif "Unparseable detail for" in message:
+            outcomes["unparseable"] += 1
+        elif "changed while collecting details" in message:
+            outcomes["changed_before_save"] += 1
     observation = {
         "shard_count": count, "shard": shard, "hop": hop, "site": site, "status": job["status"],
         "started": kst(job.get("startedAt")), "stopped": kst(job.get("stoppedAt")),
         "assigned": kst(assigned_at), "result": result,
         "queued": [[s, kind, total] for (s, kind), total in sorted(queued.items())], "blocked_http": dict(codes),
+        "outcomes": dict(outcomes),
     }
     return observation, next_jobs, job.get("startedAt"), job.get("stoppedAt")
 
