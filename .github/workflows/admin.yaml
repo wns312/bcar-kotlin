@@ -163,7 +163,7 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.AWS_REGION }}
-      - name: Read the production detail batches
+      - name: Recheck the scheduled lease exclusions
         env:
           BCAR_R2_AUDIT_SINCE: ${{ inputs.scheduled_r2_audit_since }}
-        run: uv run tools/bcar_detail_schedule_audit.py
+        run: uv run tools/bcar_takeover_audit.py
