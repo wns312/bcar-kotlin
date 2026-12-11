@@ -74,6 +74,7 @@ def pages(table, **args):
 
 def queue_cohort(batch, logs, since):
     found = defaultdict(dict)
+    report_queue_results = Counter()
     low, high = (int(t.timestamp() * 1000) for t in (since + timedelta(minutes=9), since + timedelta(hours=4)))
     for name in ("asset-incremental", "asset-report-incremental"):
         ids = [item["jobId"] for page in batch.get_paginator("list_jobs").paginate(
@@ -93,6 +94,11 @@ def queue_cohort(batch, logs, since):
                             previous = found[key].get(kind, (0, None))
                             if timestamp >= previous[0]:
                                 found[key][kind] = (timestamp, signal[2])
+                            if kind == "inspection_report":
+                                if match := re.search(r"snapshot incomplete \((source HTTP \d{3}|[A-Za-z]+Exception)\)", line):
+                                    report_queue_results[match[1]] += 1
+                                elif "snapshot bytes" in line:
+                                    report_queue_results["packaged_snapshot"] += 1
                         signal = None
     actual_counts = Counter(site for _, site in found)
     emit("ASSET_0200_COHORT", {
@@ -100,6 +106,7 @@ def queue_cohort(batch, logs, since):
         "candidate_vehicles": len(found), "photo_jobs_processed": sum(x.get("photos", (0, None))[1] == "processed" for x in found.values()),
         "report_jobs_processed": sum(x.get("inspection_report", (0, None))[1] == "processed" for x in found.values()),
         "both_processed": sum(all(x.get(k, (0, None))[1] == "processed" for k in ("photos", "inspection_report")) for x in found.values()),
+        "report_queue_results": dict(report_queue_results),
     })
     return found
 
@@ -206,13 +213,16 @@ def main():
     if mode == "cohort":
         audit_cohort(dynamo, storage, bucket, cohort)
         return
+    if mode == "formats":
+        audit_cohort(dynamo, storage, bucket, cohort, verify_bytes=False)
+        return
     with ThreadPoolExecutor(max_workers=4) as pool:
         photos_index = pool.submit(inventory, storage, bucket, PREFIX[PHOTO])
         reports_index = pool.submit(inventory, storage, bucket, PREFIX[REPORT])
         audit(dynamo, storage, bucket, cohort, photos_index, reports_index)
 
 
-def audit_cohort(dynamo, storage, bucket, cohort):
+def audit_cohort(dynamo, storage, bucket, cohort, *, verify_bytes=True):
     cars, references = dynamo.Table(CAR_TABLE), dynamo.Table(REFERENCES)
     expected = Counter()
     selected = []
@@ -246,10 +256,15 @@ def audit_cohort(dynamo, storage, bucket, cohort):
         expected.update({"currently_matching_vehicles": 1, "photo_expected_slots": len(orders), "photo_matched_slots": len(photos),
                          "report_expected_vehicles": int(source_report(report_url)), "report_ref_vehicles": int(bool(originals)),
                          "snapshot_ref_vehicles": int(bool(snapshots))})
+        if originals:
+            expected["original_" + originals[0]["contentType"]] += 1
+            if not snapshots:
+                expected["without_snapshot_" + originals[0]["contentType"]] += 1
         selected.append((plate, photos, originals, snapshots))
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        for result in pool.map(lambda args: deep_check(storage, bucket, *args), selected):
-            expected.update(result)
+    if verify_bytes:
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            for result in pool.map(lambda args: deep_check(storage, bucket, *args), selected):
+                expected.update(result)
     emit("ASSET_0200_VERIFIED_FILES", dict(expected))
 
 
