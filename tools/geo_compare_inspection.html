@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>성능·상태점검기록부 비교 | BCAR</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f2f5f8; color: #182b40; font: 16px/1.5 system-ui, sans-serif; }
+    a { color: #174d85; font-weight: 650; text-underline-offset: .25em; }
+    header { background: #142c45; color: #fff; }
+    header a { color: #fff; }
+    .bar { max-width: 96rem; margin: auto; padding: .9rem clamp(1rem, 3vw, 2.5rem); }
+    main { max-width: 96rem; margin: auto; padding: 1.5rem clamp(1rem, 3vw, 2.5rem) 2rem; }
+    h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.4rem); line-height: 1.18; }
+    .intro { margin: .5rem 0 1.2rem; color: #41556a; }
+    .reports { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    section { background: white; border: 1px solid #c9d6e2; border-radius: .75rem; overflow: hidden; }
+    .caption { padding: .85rem 1rem; display: flex; flex-wrap: wrap; gap: .35rem 1rem; justify-content: space-between; align-items: center; }
+    h2 { margin: 0; font-size: 1.15rem; }
+    .caption p { flex-basis: 100%; margin: 0; color: #41556a; }
+    iframe { width: 100%; height: 72vh; min-height: 25rem; display: block; border: 0; border-top: 1px solid #c9d6e2; }
+    @media (max-width: 48rem) { .reports { grid-template-columns: minmax(0, 1fr); } iframe { height: 64vh; } }
+  </style>
+</head>
+<body>
+  <header><nav class="bar" aria-label="GEO"><a href="/cars/{{id}}/">← BCAR 매물 상세</a></nav></header>
+  <main>
+    <h1>성능·상태점검기록부 비교</h1>
+    <p class="intro">{{vehicle}}의 같은 기록부를 두 방식으로 열었습니다.</p>
+    <div class="reports">
+      <section aria-labelledby="original">
+        <div class="caption">
+          <h2 id="original">원본 HTML</h2>
+          <a href="./original.html" target="_blank" rel="noopener" aria-label="원본 HTML 크게 보기 (새 탭)">크게 보기</a>
+          <p>HTML 안에 들어 있는 글자와 표를 볼 수 있어요.</p>
+        </div>
+        <iframe title="같은 기록부의 원본 HTML" src="./original.html" sandbox></iframe>
+      </section>
+      <section aria-labelledby="bundle">
+        <div class="caption">
+          <h2 id="bundle">열람용 ZIP</h2>
+          <a href="./zip.html" target="_blank" rel="noopener" aria-label="열람용 ZIP 화면 크게 보기 (새 탭)">크게 보기</a>
+          <p>함께 보관된 그림과 점검 표시도 볼 수 있어요.</p>
+        </div>
+        <iframe title="같은 기록부의 열람용 ZIP" src="./zip.html" sandbox="allow-scripts"></iframe>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

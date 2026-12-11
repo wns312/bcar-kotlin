@@ -36,8 +36,14 @@ on:
         required: false
         default: ""
 
+      geo_report_comparison:
+        description: "Publish one authorized inspection comparison in the private GEO preview"
+        type: boolean
+        default: false
+
 jobs:
   admin:
+    if: ${{ !inputs.geo_report_comparison }}
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     steps:
@@ -99,3 +105,35 @@ jobs:
 
       - name: site-status
         run: uv run tools/bcar_admin.py site-status --env ${{ inputs.environment }}
+
+  geo-report-comparison:
+    if: inputs.geo_report_comparison && inputs.environment == 'prod'
+    concurrency:
+      group: bcar-private-geo-inventory
+      cancel-in-progress: false
+    environment: prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-northeast-2
+      - name: Publish the private comparison
+        run: |
+          test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://inventory.bcar-geo-inventory-review.pages.dev/reports/compare/)" = "302"
+          python -m pip install boto3==1.44.18 beautifulsoup4==4.13.4
+          python tools/geo_compare_inspection.py
