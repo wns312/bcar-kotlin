@@ -135,5 +135,5 @@ jobs:
         run: |
           test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
           test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://inventory.bcar-geo-inventory-review.pages.dev/reports/compare/)" = "302"
-          python -m pip install boto3==1.44.18 beautifulsoup4==4.13.4
+          python -m pip install boto3==1.44.18 beautifulsoup4==4.13.4 Pillow==13.0.0
           python tools/geo_compare_inspection.py
