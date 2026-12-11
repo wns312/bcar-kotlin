@@ -26,6 +26,7 @@ import jyk.bcar.asset.DynamoDbAssetRequestGate
 import jyk.bcar.asset.DynamoDbAssetVehicleReader
 import jyk.bcar.asset.HttpAssetImageFetcher
 import jyk.bcar.asset.InspectionReportArchive
+import jyk.bcar.asset.InspectionReportRepair
 import jyk.bcar.asset.InspectionReportReuse
 import jyk.bcar.asset.InspectionSnapshotException
 import jyk.bcar.asset.R2AssetArchiveStorage
@@ -71,6 +72,7 @@ class AssetSyncConfiguration {
         val settings = Binder.get(environment).bind("bcar.asset", AssetSyncSettings::class.java).get()
         val probe = args.boolOption("asset-probe", default = false)
         val dryRun = args.boolOption("asset-dry-run", default = false)
+        val repair = args.boolOption("asset-repair", default = false)
         val incremental = args.boolOption("asset-incremental", default = false)
         val reports = args.boolOption("asset-inspection-report", default = false)
         val kind = if (reports) AssetCollectionKind.INSPECTION_REPORT else AssetCollectionKind.PHOTOS
@@ -94,6 +96,9 @@ class AssetSyncConfiguration {
             require(!probe && listingId == null && settings.images.isEmpty()) {
                 "Production asset sync accepts vehicle lookup, backfill, incremental collection or a vehicle queue"
             }
+        }
+        require(!repair || production && carNumber != null) {
+            "--asset-repair requires the production asset sync profile and one --car-number"
         }
         require(!incremental || production) { "Incremental asset collection requires the production asset sync profile" }
         require(production || (queueSeedId == null && queueWorkerId == null)) {
@@ -185,6 +190,7 @@ class AssetSyncConfiguration {
                         shard,
                         queueWorkerId,
                         sourcePage?.site,
+                        repair,
                     )
                     incremental || queueWorkerId != null ->
                         collectQueuedPhotos(settings, dynamo, carsTable, checkNotNull(requestGate), queueWorkerId, sourcePage?.site)
@@ -206,6 +212,7 @@ class AssetSyncConfiguration {
                         listingId,
                         dryRun,
                         requestGate,
+                        repair,
                     )
                     else -> archiveApprovedImages(settings, dynamo)
                 }
@@ -415,6 +422,7 @@ class AssetSyncConfiguration {
         shard: Int?,
         queueWorkerId: String?,
         site: CarmodooAssetSite?,
+        repair: Boolean,
     ): JobResult {
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
         val selected = if (incremental || backfillId != null) {
@@ -424,7 +432,7 @@ class AssetSyncConfiguration {
                 if (carNumber != null) reader.findActiveByCarNumber(carNumber) else reader.findActiveByListingId(checkNotNull(listingId)),
             ) { "No active vehicle matched the inspection report selection" }
         }
-        if (dryRun) {
+        if (dryRun && !repair) {
             if (backfillId != null) {
                 val page = reader.backfillPage(null, limit, shard)
                 val eligible = page.rows.count { it.vehicle?.inspectionSource()?.let(InspectionReportArchive::accepts) == true }
@@ -449,7 +457,31 @@ class AssetSyncConfiguration {
                 downloadConcurrency = if (backfillId != null || queueWorkerId != null) BACKFILL_DOWNLOAD_CONCURRENCY else 1,
             )
             if (selected != null) {
-                return@use archiveReport(collector, selected, skipMissing = false)
+                if (!repair) return@use archiveReport(collector, selected, skipMissing = false)
+                val source = selected.inspectionSource()?.takeIf(InspectionReportArchive::accepts)
+                    ?: return@use AssetLookupResult("no supported inspection report link")
+                val plan = withTimeout(90_000) {
+                    InspectionReportReuse(references::findInspectionHistory, storage::readInspection).inspect(source)
+                }
+                if (dryRun) {
+                    val gap = when (plan) {
+                        InspectionReportRepair.MissingOriginal -> "missing original"
+                        InspectionReportRepair.UnusableOriginal -> "ambiguous or unverifiable original"
+                        is InspectionReportRepair.Complete -> "report already complete"
+                        is InspectionReportRepair.MissingSnapshot -> "missing view ZIP"
+                    }
+                    return@use AssetLookupResult("inspection repair preview: $gap (dry run)")
+                }
+                if (reader.findActiveByCarNumber(selected.carNumber) != selected) {
+                    return@use AssetLookupResult("inspection repair skipped: active vehicle detail changed")
+                }
+                return@use archiveReport(
+                    collector,
+                    selected,
+                    skipMissing = true,
+                    finishOriginalOnSnapshotBadRequest = true,
+                    planRepair = { plan },
+                )
             }
             if (backfillId != null) {
                 val scope = sha256Hex(
@@ -481,9 +513,14 @@ class AssetSyncConfiguration {
                     vehicle,
                     skipMissing = true,
                     finishOriginalOnSnapshotBadRequest = queueWorkerId != null,
+                    planRepair = { source -> if (site == null) reuse?.inspect(source) else null },
                 ) { source ->
-                    reuse?.findComplete(source)
-                        ?: if (site == null) null else reuseCarmodooReport(source, active, observedAt, references, checkNotNull(reuse))
+                    if (site == null) {
+                        null
+                    } else {
+                        val archived = checkNotNull(reuse)
+                        archived.findComplete(source) ?: reuseCarmodooReport(source, active, observedAt, references, archived)
+                    }
                 }
             }.execute(limit = 10, stopAfter = queueWorkerId?.let { Instant.now().plus(Duration.ofMinutes(80)) })
         }
@@ -545,14 +582,28 @@ class AssetSyncConfiguration {
         vehicle: AssetVehicle,
         skipMissing: Boolean,
         finishOriginalOnSnapshotBadRequest: Boolean = false,
+        planRepair: suspend (AssetSource) -> InspectionReportRepair? = { null },
         findReusable: suspend (AssetSource) -> CollectedInspectionReport? = { null },
     ): AssetBackfillResult {
         val source = vehicle.inspectionSource()?.takeIf(InspectionReportArchive::accepts)
             ?: return AssetBackfillResult(skipMissing, "no supported inspection report link")
         return try {
-            val existing = withTimeout(90_000) { findReusable(source) }
+            val repair = withTimeout(90_000) { planRepair(source) }
+            if (repair == InspectionReportRepair.UnusableOriginal) {
+                return AssetBackfillResult(true, "inspection repair skipped: ambiguous or unverifiable original")
+            }
+            val existing = (repair as? InspectionReportRepair.Complete)?.report ?: withTimeout(90_000) { findReusable(source) }
             if (existing != null) return AssetBackfillResult(true, "reused inspection report from R2", reusedAssets = 1)
-            val report = withTimeout(90_000) { collector.collect(source) }
+            val report = withTimeout(90_000) {
+                if (repair is InspectionReportRepair.MissingSnapshot) {
+                    collector.rebuildSnapshot(repair.reference, repair.bytes)
+                } else {
+                    collector.collect(source)
+                }
+            }
+            if (repair is InspectionReportRepair.MissingSnapshot) {
+                return AssetBackfillResult(true, "rebuilt inspection view ZIP from R2 original", archivedAssets = 1, reusedAssets = 1)
+            }
             val original = report.original.asset
             val snapshot = report.snapshot
                 ?.asset
@@ -569,10 +620,9 @@ class AssetSyncConfiguration {
             val permanent = status in setOf(404, 410) ||
                 ex.cause is IllegalArgumentException ||
                 (finishOriginalOnSnapshotBadRequest && status == 400)
-            val reason = status?.let { "source HTTP $it" } ?: ex.cause?.javaClass?.simpleName
             AssetBackfillResult(
                 skipMissing && permanent,
-                "archived inspection report original (${ex.archivedOriginal.asset.sizeBytes} bytes), snapshot incomplete ($reason)",
+                "archived inspection report original (${ex.archivedOriginal.asset.sizeBytes} bytes), snapshot incomplete (${ex.reason})",
                 status,
                 originalOnlyAssets = 1,
             )
@@ -581,7 +631,7 @@ class AssetSyncConfiguration {
         } catch (ex: AssetSourceHttpException) {
             AssetBackfillResult(skipMissing && ex.status in setOf(404, 410), "inspection source HTTP ${ex.status}", ex.status)
         } catch (_: IllegalArgumentException) {
-            AssetBackfillResult(skipMissing, "inspection report failed source validation")
+            AssetBackfillResult(skipMissing, "inspection report failed validation")
         } catch (ex: Exception) {
             AssetBackfillResult(false, "inspection collection failed (${ex.javaClass.simpleName})")
         }
@@ -682,11 +732,13 @@ class AssetSyncConfiguration {
         listingId: String?,
         dryRun: Boolean,
         requestGate: DynamoDbAssetRequestGate?,
+        repair: Boolean,
     ): JobResult {
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
         val vehicle = requireNotNull(
             if (carNumber != null) reader.findActiveByCarNumber(carNumber) else reader.findActiveByListingId(checkNotNull(listingId)),
         ) { "No active vehicle matched the asset selection" }
+        if (repair) return repairPhotos(settings, dynamo, reader, vehicle, checkNotNull(requestGate), dryRun)
         if (dryRun) {
             val count = vehicle.imageUrls.count(String::isNotBlank)
             return AssetLookupResult("selected one vehicle with $count stored image URLs (dry run)")
@@ -705,6 +757,48 @@ class AssetSyncConfiguration {
             requestGate = requestGate,
         )
         return archive(settings, dynamo, requests, fetcher, vehicle)
+    }
+
+    private suspend fun repairPhotos(
+        settings: AssetSyncSettings,
+        dynamo: DynamoDbClient,
+        reader: DynamoDbAssetVehicleReader,
+        vehicle: AssetVehicle,
+        requestGate: DynamoDbAssetRequestGate,
+        dryRun: Boolean,
+    ): JobResult = r2Client(settings.r2).use { s3 ->
+        val observedAt = Instant.now()
+        val source = requireNotNull(settings.vehicleSource) { "Configure the approved bcar.asset.vehicle-source" }
+        val imageRequests = vehicle.imageRequests(source.baseUri)
+        val approved = imageRequests.map(AssetImageRequest::source).toSet()
+        val fetcher = HttpAssetImageFetcher(
+            source.allowedImageHosts,
+            { photo, _ -> photo in approved },
+            upgradeHttp = true,
+            requestGate = requestGate,
+        )
+        val requests = imageRequests.filter(fetcher::accepts)
+        val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
+        val storage = R2AssetArchiveStorage(s3, settings.r2.bucket)
+        val reusable = references.findReusablePhotos(vehicle, requests.map(AssetImageRequest::source)).filterValues { storage.hasPhoto(it) }
+        if (dryRun) {
+            return@use AssetLookupResult("photo repair preview: ${requests.size - reusable.size} gaps, ${reusable.size} reusable (dry run)")
+        }
+        if (requests.size == reusable.size) return@use AssetLookupResult("all eligible photos already archived")
+        val collector = AssetBackfillJob(
+            fetcher,
+            ArchiveAsset({ it in approved }, storage, references),
+            { requests },
+            currentPhotos = { photos ->
+                if (photos.versionsByOrder.isNotEmpty() && reader.findActiveByCarNumber(vehicle.carNumber) == vehicle) {
+                    references.saveCurrent(photos)
+                }
+            },
+            clock = Clock.fixed(observedAt, ZoneOffset.UTC),
+            refreshVehicle = { reader.findActiveByCarNumber(it.carNumber)?.takeIf(vehicle::equals) },
+            reusablePhotos = { _, _ -> reusable },
+        )
+        collector.execute(AssetBackfillPage(listOf(AssetBackfillRow(vehicle.carNumber, vehicle)), hasMore = false)) { _, _ -> }
     }
 
     private suspend fun archiveApprovedImages(settings: AssetSyncSettings, dynamo: DynamoDbClient): JobResult {
@@ -768,7 +862,9 @@ class AssetSyncConfiguration {
         val page = assetIdentifier("asset-source-page")
         val limit = assetIdentifier("asset-source-limit")
         if (source == null && page == null && limit == null) return null
-        val site = requireNotNull(CarmodooAssetSite.entries.find { it.slug == source }) { "Choose a supported Carmodoo source" }
+        val site = requireNotNull(CarmodooAssetSite.entries.find { it.slug == source && it != CarmodooAssetSite.GYEONGGICAR }) {
+            "Choose an enabled Carmodoo source"
+        }
         return SourceQueuePage(
             site,
             requireNotNull(page?.toIntOrNull()?.takeIf { it in 1..1000 && (!site.homeFeed || it == 1) }) { "Invalid Carmodoo source page" },

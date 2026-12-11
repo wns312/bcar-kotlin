@@ -19,7 +19,6 @@ class CarmodooDetailCarSource internal constructor(
 
         // Keep shard ownership stable across jobs and retries.
         private val sites = listOf(
-            CarmodooAssetSite.GYEONGGICAR,
             CarmodooAssetSite.NO1_KCAR,
             CarmodooAssetSite.JYM,
             CarmodooAssetSite.POCARI,

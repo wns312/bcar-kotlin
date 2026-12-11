@@ -27,7 +27,18 @@ data class CollectedInspectionReport(
 class InspectionSnapshotException(
     val archivedOriginal: AssetReference,
     cause: Exception,
-) : IllegalStateException("Inspection report original saved; offline snapshot failed", cause)
+) : IllegalStateException("Inspection report original saved; offline snapshot failed", cause) {
+    val reason: String
+        get() = when (val failure = cause) {
+            is AssetSourceHttpException -> "source HTTP ${failure.status}"
+            is SnapshotResourceException -> failure.reason
+            else -> failure?.javaClass?.simpleName ?: "unknown"
+        }
+}
+
+private class SnapshotResourceException(
+    val reason: String,
+) : IllegalArgumentException(reason)
 
 /** Archives the file from the provider's print link and, for HTML, its original dependencies. */
 class InspectionReportArchive internal constructor(
@@ -73,7 +84,24 @@ class InspectionReportArchive internal constructor(
     }
 
     private suspend fun archiveHtml(source: AssetSource, original: DownloadedAsset, mediaType: String): CollectedInspectionReport {
-        val document = Jsoup.parse(original.bytes.inputStream(), original.charset().name(), original.uri.toASCIIString())
+        val document = validatedDocument(source, original, original.charset().name())
+        val reference = archive.execute(source, original.bytes, mediaType, original.uri.toASCIIString())
+        return archiveSnapshot(reference, original, document)
+    }
+
+    suspend fun rebuildSnapshot(reference: AssetReference, bytes: ByteArray): CollectedInspectionReport {
+        require(accepts(reference.source) && reference.asset.contentType in HTML_TYPES)
+        require(bytes.size.toLong() == reference.asset.sizeBytes && sha256Hex(bytes) == reference.asset.sha256)
+        val uri = URI.create(reference.fetchedUrl ?: reference.source.sourceUrl)
+        require(isPrintPage(uri)) { "Invalid archived inspection print URL" }
+        val original = DownloadedAsset(uri, bytes, reference.asset.contentType)
+        // Historic references retain MIME without the HTTP charset. Jsoup can detect BOMs and HTML charset metadata.
+        val document = validatedDocument(reference.source, original, charset = null)
+        return archiveSnapshot(reference, original, document)
+    }
+
+    private fun validatedDocument(source: AssetSource, original: DownloadedAsset, charset: String?): Document {
+        val document = Jsoup.parse(original.bytes.inputStream(), charset, original.uri.toASCIIString())
         val plate = document.select("th").firstOrNull { REGISTRATION_FIELD.matches(it.text().compact()) }?.nextElementSibling()
         require(
             document.text().compact().contains("별지제82호") &&
@@ -81,14 +109,20 @@ class InspectionReportArchive internal constructor(
                 plate.text().compact() == source.carNumber?.compact(),
         ) { "Inspection report form or vehicle does not match" }
 
-        val fetchedUrl = original.uri.toASCIIString()
-        val originalReference = archive.execute(source, original.bytes, mediaType, fetchedUrl)
+        return document
+    }
+
+    private suspend fun archiveSnapshot(
+        originalReference: AssetReference,
+        original: DownloadedAsset,
+        document: Document,
+    ): CollectedInspectionReport {
         val snapshot = try {
             archive.execute(
-                source.copy(type = AssetType.PERFORMANCE_REPORT_SNAPSHOT),
+                originalReference.source.copy(type = AssetType.PERFORMANCE_REPORT_SNAPSHOT),
                 packageHtml(original, document),
                 "application/zip",
-                fetchedUrl,
+                original.uri.toASCIIString(),
             )
         } catch (ex: CancellationException) {
             throw ex
@@ -170,7 +204,7 @@ class InspectionReportArchive internal constructor(
 
         suspend fun prefetch(requests: List<ResourceRequest>) {
             val pending = requests.distinctBy(ResourceRequest::uri).filter { it.uri !in resources && it.uri !in prefetched }
-            require(resources.size + prefetched.size + pending.size <= MAX_RESOURCES) { "Too many inspection report resources" }
+            if (resources.size + prefetched.size + pending.size > MAX_RESOURCES) throw SnapshotResourceException("resource_count_limit")
             for (group in pending.chunked(downloadConcurrency)) {
                 val downloaded = coroutineScope {
                     group
@@ -184,7 +218,7 @@ class InspectionReportArchive internal constructor(
                 }
                 for ((uri, asset) in downloaded) {
                     totalBytes += asset.bytes.size
-                    require(totalBytes <= MAX_RESOURCE_BYTES) { "Inspection report resources exceed the byte limit" }
+                    if (totalBytes > MAX_RESOURCE_BYTES) throw SnapshotResourceException("resource_bytes_limit")
                     prefetched[uri] = asset
                 }
             }
@@ -200,7 +234,7 @@ class InspectionReportArchive internal constructor(
         }
 
         suspend fun inlineCss(base: URI, css: String): String {
-            require(!CSS_IMPORT.containsMatchIn(css)) { "Inspection stylesheet has an external import" }
+            if (CSS_IMPORT.containsMatchIn(css)) throw SnapshotResourceException("unsupported_css_import")
             val images = CSS_IMAGE
                 .findAll(css)
                 .map { match ->
@@ -274,10 +308,14 @@ class InspectionReportArchive internal constructor(
         val reference: String,
         val kind: ReportResource,
     ) {
-        val uri = base.resolve(reference).normalize()
+        val uri: URI = try {
+            base.resolve(reference).normalize()
+        } catch (_: IllegalArgumentException) {
+            throw SnapshotResourceException("invalid_resource_url")
+        }
 
         init {
-            require(kind.permits(uri)) { "Inspection report contains an unsupported resource" }
+            if (!kind.permits(uri)) throw SnapshotResourceException("unsupported_resource_url")
         }
     }
 
@@ -298,19 +336,23 @@ class InspectionReportArchive internal constructor(
         }
 
         suspend fun validate(asset: DownloadedAsset) {
-            require(asset.bytes.isNotEmpty())
+            if (asset.bytes.isEmpty()) throw SnapshotResourceException("empty_resource")
             val type = asset.mediaType()
-            when (this) {
-                IMAGE -> withContext(Dispatchers.Default) { require(assetImageContentType(asset.bytes) == type) }
-                SCRIPT -> require(type in setOf("text/javascript", "application/javascript", "application/x-javascript"))
-                STYLE -> require(type == "text/css")
+            val valid = when (this) {
+                IMAGE -> withContext(Dispatchers.Default) {
+                    type in setOf("image/jpeg", "image/png") && assetImageContentType(asset.bytes) == type
+                }
+                SCRIPT -> type in setOf("text/javascript", "application/javascript", "application/x-javascript")
+                STYLE -> type == "text/css"
             }
+            if (!valid) throw SnapshotResourceException("invalid_resource_type")
         }
     }
 
     companion object {
         private const val PROVIDER_HOST = "ck.carmodoo.com"
         private val PROVIDER = URI("https://$PROVIDER_HOST")
+        private val HTML_TYPES = setOf("text/html", "application/xhtml+xml")
         private const val MAX_FILE_BYTES = 5 * 1024 * 1024
         private const val MAX_RESOURCE_BYTES = 16 * 1024 * 1024
         private const val MAX_RESOURCES = 40

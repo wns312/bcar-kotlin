@@ -15,7 +15,7 @@ dynamodb:
   cars-table: bcar-dev-cars
 
 batch:
-  detail-shards: 8
+  detail-shards: 7
   detail-max-hops: 300
   jobs:
     assign-cars:
