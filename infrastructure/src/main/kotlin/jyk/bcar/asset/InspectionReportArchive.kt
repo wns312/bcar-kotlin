@@ -36,7 +36,9 @@ class InspectionSnapshotException(
         }
 }
 
-private class SnapshotResourceException(val reason: String) : IllegalArgumentException(reason)
+private class SnapshotResourceException(
+    val reason: String,
+) : IllegalArgumentException(reason)
 
 /** Archives the file from the provider's print link and, for HTML, its original dependencies. */
 class InspectionReportArchive internal constructor(

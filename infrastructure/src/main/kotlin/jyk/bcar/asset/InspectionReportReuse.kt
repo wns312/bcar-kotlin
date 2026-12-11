@@ -8,9 +8,14 @@ sealed interface InspectionReportRepair {
 
     data object UnusableOriginal : InspectionReportRepair
 
-    data class Complete(val report: CollectedInspectionReport) : InspectionReportRepair
+    data class Complete(
+        val report: CollectedInspectionReport,
+    ) : InspectionReportRepair
 
-    data class MissingSnapshot(val reference: AssetReference, val bytes: ByteArray) : InspectionReportRepair
+    data class MissingSnapshot(
+        val reference: AssetReference,
+        val bytes: ByteArray,
+    ) : InspectionReportRepair
 }
 
 /** Reuse only an unambiguous original for the current vehicle and report URL. */
