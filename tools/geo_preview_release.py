@@ -1,18 +1,22 @@
 """Publish a complete, private GEO release through a single R2 pointer."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import hashlib
 import json
 import mimetypes
 import os
+from time import sleep
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError, EndpointConnectionError, ReadTimeoutError, SSLError
 
 PREFIX = "geo-preview/inventory"
 POINTER = f"{PREFIX}/current.json"
 ID_KEY = f"{PREFIX}/id-key"
 MISSING = {"404", "NotFound", "NoSuchKey"}
 PRECONDITION_FAILED = {"412", "PreconditionFailed"}
+PART_SIZE = 8 * 1024 * 1024
+TRANSIENT_CONNECTIONS = (ConnectionClosedError, EndpointConnectionError, ReadTimeoutError, SSLError)
 
 
 def digest(data):
@@ -57,58 +61,152 @@ def id_key(client, bucket):
     return value
 
 
-def immutable(client, bucket, data, content_type):
-    fingerprint = digest(content_type.encode() + b"\0" + data)
-    key = f"{PREFIX}/objects/{fingerprint}"
+@dataclass(frozen=True)
+class Release:
+    pointer: dict | None
+    etag: str | None
+    routes: dict
+
+
+def current_release(client, bucket):
+    response = get_optional(client, bucket, POINTER)
+    if response is None:
+        return Release(None, None, {})
+    pointer = json.loads(read_body(response))
+    if pointer.get("version") != 1 or not isinstance(pointer.get("routes"), dict):
+        raise ValueError("Invalid private GEO release")
+
+    def read_index(digest):
+        return json.loads(read_body(client.get_object(Bucket=bucket, Key=f"{PREFIX}/objects/{digest}")))
+
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        routes = dict(item for index in pool.map(read_index, pointer["routes"].values()) for item in index.items())
+    return Release(pointer, response["ETag"], routes)
+
+
+def released_json(client, bucket, release, path):
+    digest = release.routes.get(path)
+    if digest is None:
+        return {}
+    return json.loads(read_body(client.get_object(Bucket=bucket, Key=f"{PREFIX}/objects/{digest}")))
+
+
+def fingerprint(data, content_type):
+    return digest(content_type.encode() + b"\0" + data)
+
+
+def retry_connection(operation):
+    for attempt in range(4):
+        try:
+            return operation()
+        except TRANSIENT_CONNECTIONS as error:
+            if attempt == 3 or (isinstance(error, SSLError) and "EOF" not in str(error)):
+                raise
+            sleep(2 ** attempt)
+
+
+def object_exists(client, bucket, key, size):
     try:
-        client.head_object(Bucket=bucket, Key=key)
+        response = retry_connection(lambda: client.head_object(Bucket=bucket, Key=key))
     except ClientError as error:
         if error.response["Error"]["Code"] not in MISSING:
             raise
+        return False
+    if response["ContentLength"] != size:
+        raise ValueError("Private GEO object size differs from its content address")
+    return True
+
+
+def put_large_object(client, bucket, key, data, content_type):
+    if object_exists(client, bucket, key, len(data)):
+        return
+    upload = client.create_multipart_upload(Bucket=bucket, Key=key, ContentType=content_type)["UploadId"]
+    parts = []
+    completed = False
+    try:
+        for number, offset in enumerate(range(0, len(data), PART_SIZE), 1):
+            part = data[offset:offset + PART_SIZE]
+            result = retry_connection(lambda: client.upload_part(
+                Bucket=bucket, Key=key, UploadId=upload, PartNumber=number, Body=part,
+            ))
+            parts.append({"PartNumber": number, "ETag": result["ETag"]})
         try:
-            client.put_object(Bucket=bucket, Key=key, Body=data, ContentType=content_type, IfNoneMatch="*")
-        except ClientError as conflict:
-            if conflict.response["Error"]["Code"] not in PRECONDITION_FAILED:
+            client.complete_multipart_upload(
+                Bucket=bucket, Key=key, UploadId=upload, MultipartUpload={"Parts": parts},
+            )
+        except TRANSIENT_CONNECTIONS:
+            # Completion may have succeeded even if the response was interrupted.
+            if not object_exists(client, bucket, key, len(data)):
                 raise
-    return fingerprint
+        completed = True
+    finally:
+        if not completed:
+            client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload)
 
 
-def publish(client, bucket, site, *, photo_exclusions=None):
-    previous = get_optional(client, bucket, POINTER)
-    current = json.loads(read_body(previous)) if previous else None
+def immutable(client, bucket, data, content_type):
+    value = fingerprint(data, content_type)
+    key = f"{PREFIX}/objects/{value}"
+    if len(data) > PART_SIZE:
+        put_large_object(client, bucket, key, data, content_type)
+        return value
+    try:
+        retry_connection(lambda: client.put_object(
+            Bucket=bucket, Key=key, Body=data, ContentType=content_type, IfNoneMatch="*",
+        ))
+    except ClientError as error:
+        if error.response["Error"]["Code"] not in PRECONDITION_FAILED:
+            raise
+    return value
+
+
+def publish(client, bucket, site, *, photo_exclusions=None, previous=None, reused_paths=()):
+    previous = previous if previous is not None else current_release(client, bucket)
     buckets = {}
     files = sorted(path for path in site.rglob("*") if path.is_file() and path.name != "_routes.json")
 
-    def store_file(path):
+    def store_file(name, data, content_type):
+        value = fingerprint(data, content_type)
+        if previous.routes.get(name) == value:
+            return value
+        return immutable(client, bucket, data, content_type)
+
+    def index_file(path):
         name = path.relative_to(site).as_posix()
-        data = path.read_bytes()
         content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
         if content_type.startswith("text/") or content_type in ("application/javascript", "application/json"):
             content_type += "; charset=utf-8"
-        return name, immutable(client, bucket, data, content_type)
+        data = path.read_bytes()
+        if len(data) > PART_SIZE:
+            print(f"Uploading large GEO {path.name} ({len(data)} bytes) in parts.", flush=True)
+        return name, store_file(name, data, content_type)
 
     def store_routes(entry):
         prefix, routes = entry
-        return prefix, immutable(client, bucket, json_bytes(routes), "application/json")
+        data = json_bytes(routes)
+        existing = (previous.pointer or {}).get("routes", {}).get(prefix)
+        value = fingerprint(data, "application/json")
+        return prefix, value if existing == value else immutable(client, bucket, data, "application/json")
 
+    for name in reused_paths:
+        buckets.setdefault(digest(name.encode())[:2], {})[name] = previous.routes[name]
     with ThreadPoolExecutor(max_workers=24) as pool:
-        for name, key in pool.map(store_file, files):
+        for name, key in pool.map(index_file, files):
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
         if photo_exclusions is not None:
-            # This route is available to administrators through the private preview Worker.
             name = "_geo-photo-exclusions.json"
-            key = immutable(client, bucket, json_bytes(photo_exclusions), "application/json")
+            key = store_file(name, json_bytes(photo_exclusions), "application/json")
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
         routes = dict(pool.map(store_routes, buckets.items()))
 
     pointer = {"version": 1, "routes": routes}
-    if current == pointer:
+    if previous.pointer == pointer:
         print("Private GEO release is current.")
         return False
-    precondition = {"IfMatch": previous["ETag"]} if previous else {"IfNoneMatch": "*"}
+    precondition = {"IfMatch": previous.etag} if previous.etag else {"IfNoneMatch": "*"}
     client.put_object(
         Bucket=bucket, Key=POINTER, Body=json_bytes(pointer), ContentType="application/json",
         CacheControl="no-store", **precondition,
     )
-    print(f"Published {len(files) + (photo_exclusions is not None)} private GEO files.")
+    print(f"Published {len(files) + len(reused_paths) + (photo_exclusions is not None)} private GEO files.")
     return True
