@@ -1,62 +1,71 @@
-"""Verify the deployed private GEO release serves only paired report ZIPs."""
+"""Read the remaining recovery queue and active private GEO counts."""
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
-import hmac
+from datetime import datetime, timezone
 import json
 import re
 
-from geo_attach_inspection_archives import REPORT, SNAPSHOT, connect_storage, matching_references
-from geo_preview_release import ID_KEY, POINTER, PREFIX, read_body
-from geo_refresh_preview import eligible_rows
+import boto3
+from boto3.dynamodb.conditions import Key
 
-region = "ap-northeast-2"
-cars, references, s3, bucket = connect_storage(region, "bcar-prod-cars", "bcar-prod-asset-references", "bcar-prod-asset-r2")
-pointer = json.loads(read_body(s3.get_object(Bucket=bucket, Key=POINTER)))
-assert pointer["version"] == 1
+from geo_attach_inspection_archives import connect_storage
+from geo_preview_release import POINTER, PREFIX, read_body
+
+REGION = "ap-northeast-2"
+RUN = "prod-asset-repair-20261211"
+PROJECT = "bcar-prod-geo-refresh"
+EXECUTION = f"arn:aws:states:{REGION}:313736530215:execution:bcar-prod-asset-backfill:{RUN}"
+NOW = datetime.now(timezone.utc)
 
 
-def get(key):
-    return read_body(s3.get_object(Bucket=bucket, Key=f"{PREFIX}/objects/{key}"))
+def recovery():
+    refs = boto3.resource("dynamodb", region_name=REGION).Table("bcar-prod-asset-references")
+    state = boto3.client("stepfunctions", region_name=REGION).describe_execution(executionArn=EXECUTION)
+    queues = {}
+    for kind in ("photos", "inspection_report"):
+        options = {
+            "KeyConditionExpression": Key("listingId").eq(f"asset-vehicle-queue:{kind}:{RUN}"),
+            "ProjectionExpression": "leaseUntil,retryAfter",
+            "ConsistentRead": True,
+        }
+        counts = Counter()
+        while True:
+            response = refs.query(**options)
+            for row in response.get("Items", []):
+                stamp = int(NOW.timestamp() * 1000)
+                lease = row.get("leaseUntil", 0) > stamp
+                pending = row.get("retryAfter", 0) > stamp
+                counts["leased" if lease else "retry_wait" if pending else "ready"] += 1
+            cursor = response.get("LastEvaluatedKey")
+            if not cursor:
+                break
+            options["ExclusiveStartKey"] = cursor
+        queues[kind] = dict(counts)
+    return {"status": state["status"], "queues": queues}
 
 
-with ThreadPoolExecutor(max_workers=24) as pool:
-    routes = {path: key for data in pool.map(get, pointer["routes"].values()) for path, key in json.loads(data).items()}
-    reports = json.loads(get(routes["_geo-report-views.json"]))
-    listing_paths = {match[1]: path for path in routes if (match := re.fullmatch(r"cars/(v[0-9a-f]{21})/index\.html", path))}
-    viewer_paths = {match[1]: path for path in routes if (match := re.fullmatch(r"reports/(v[0-9a-f]{21})/index\.html", path))}
-    assert set(viewer_paths) == set(reports) <= set(listing_paths)
-    assert all(row["archive"]["snapshot"]["contentType"] == "application/zip" for row in reports.values())
-    assert len(viewer_paths) < len(listing_paths)
-    archived_id = next(iter(viewer_paths))
-    without_zip_ids = sorted(set(listing_paths) - set(viewer_paths))
-    salt = read_body(s3.get_object(Bucket=bucket, Key=ID_KEY))
-    html_only_id = None
-    for vehicle in eligible_rows(cars, ()):
-        plate, listing_number = vehicle["carNumber"], vehicle["detailPageNum"]
-        identity = f"{plate}\0{listing_number}".encode()
-        public_id = "v" + hmac.new(salt, identity, hashlib.sha256).hexdigest()[:21]
-        if public_id not in listing_paths or public_id in viewer_paths:
-            continue
-        source = vehicle["detail"].get("carCheckSrc")
-        if not source:
-            continue
-        records = list(matching_references(references, f"thebestcar:{listing_number}", plate, source))
-        if any(r["type"] == REPORT and r["contentType"] in ("text/html", "application/xhtml+xml") for r in records) and not any(r["type"] == SNAPSHOT for r in records):
-            html_only_id = public_id
-            break
-    assert html_only_id is not None
-    ids = list(dict.fromkeys([html_only_id, without_zip_ids[0], without_zip_ids[len(without_zip_ids) // 2], without_zip_ids[-1]]))
-    for page in pool.map(get, [routes[listing_paths[id]] for id in ids]):
-        assert b'id="inspection-report"' not in page
-        assert b'#inspection-report' not in page
-        assert b'/reports/' not in page
-        assert "기록부 크게 보기".encode() not in page
-    with_zip, viewer = pool.map(get, [routes[listing_paths[archived_id]], routes[viewer_paths[archived_id]]])
-    assert b'<iframe class="inspection-viewer"' in with_zip
-    assert "기록부 크게 보기".encode() in with_zip
-    assert b'<iframe ' in viewer and b'srcdoc=' in viewer
-    print("GEO_LIVE_MENU " + json.dumps({
-        "listings": len(listing_paths), "report_zips": len(viewer_paths), "checked_without_zip": len(ids),
-        "html_only_checked": True, "archive_link_checked": True,
-    }))
+def publication():
+    _, _, r2, bucket = connect_storage(REGION, "bcar-prod-cars", "bcar-prod-asset-references", "bcar-prod-asset-r2")
+    head = json.loads(read_body(r2.get_object(Bucket=bucket, Key=POINTER)))
+    def get_index(digest):
+        return json.loads(read_body(r2.get_object(Bucket=bucket, Key=f"{PREFIX}/objects/{digest}")))
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        paths = {path for index in pool.map(get_index, head["routes"].values()) for path in index}
+    listings = sum(bool(re.fullmatch(r"cars/v[a-f0-9]{21}/index\.html", path)) for path in paths)
+    reports = sum(bool(re.fullmatch(r"reports/v[a-f0-9]{21}/index\.html", path)) for path in paths)
+    codebuild = boto3.client("codebuild", region_name=REGION)
+    ids = codebuild.list_builds_for_project(projectName=PROJECT)["ids"][:8]
+    builds = sorted(codebuild.batch_get_builds(ids=ids)["builds"], key=lambda job: job["startTime"], reverse=True)
+    last_success = next((job for job in builds if job["buildStatus"] == "SUCCEEDED"), None)
+    return {
+        "listings": listings, "zip_views": reports, "without_zip_view": listings - reports,
+        "latest_build": builds[0]["buildStatus"],
+        "latest_success": last_success["endTime"].isoformat() if last_success else None,
+        "latest_success_automatic": bool(last_success and "geo-refresh-trigger" in last_success.get("initiator", "")),
+    }
+
+
+with ThreadPoolExecutor(max_workers=2) as pool:
+    data = {"at": NOW.isoformat(), **dict(zip(("recovery", "geo"), pool.map(lambda function: function(), (recovery, publication))))}
+print("BCAR_REMAINING " + json.dumps(data, sort_keys=True))
