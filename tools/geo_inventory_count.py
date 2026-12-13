@@ -9,17 +9,18 @@ from time import monotonic, sleep
 import boto3
 from bs4 import BeautifulSoup
 from boto3.dynamodb.conditions import Key
-import re
 from geo_attach_inspection_archives import (
     REPORT, SNAPSHOT, connect_storage, matching_references, object_reader, read_verified, snapshot_matches,
 )
-from geo_refresh_preview import attached_photos, eligible_rows, latest_vehicle, read_pages
+from geo_preview_release import ID_KEY, PREFIX, current_release, read_body
+from geo_refresh_preview import attached_photos, eligible_rows, latest_vehicle, listing_for, read_pages
 
 region = "ap-northeast-2"
 cars, refs, s3, bucket = connect_storage(region, "bcar-prod-cars", "bcar-prod-asset-references", "bcar-prod-asset-r2")
 batch = boto3.client("batch", region_name=region)
 logs = boto3.client("logs", region_name=region)
 read_data = object_reader(s3, bucket)
+id_salt = read_body(s3.get_object(Bucket=bucket, Key=ID_KEY))
 
 def history(car):
     source_id = "thebestcar:" + car["detailPageNum"]
@@ -44,9 +45,12 @@ def candidate(car):
         labels.add("space")
     if any(image.lower().endswith(".gif") for image in images):
         labels.add("gif")
-    if not labels or not attached_photos(car, refs) or latest_vehicle(cars, car) is None:
+    if not labels:
         return None
-    return car, original["sha256"], labels
+    latest = latest_vehicle(cars, car)
+    if not latest or (listing := listing_for(latest, attached_photos(latest, refs), id_salt)) is None:
+        return None
+    return car, original["sha256"], labels, listing["publicId"]
 
 picks = []
 candidates = eligible_rows(cars, ())
@@ -98,11 +102,13 @@ while monotonic() < deadline:
 
 counts = Counter(job["status"] for job in jobs)
 verified = Counter()
+published_candidates = set()
 for job in jobs:
-    car, digest, labels = submitted[job["jobId"]]
+    car, digest, labels, public_id = submitted[job["jobId"]]
     for row in history(car):
         if row["type"] == SNAPSHOT and snapshot_matches(read_verified(row, read_data), digest):
             verified.update({"rebuilt": 1, **{key: 1 for key in labels}})
+            published_candidates.add(public_id)
             break
     stream = job.get("container", {}).get("logStreamName")
     if stream:
@@ -123,3 +129,32 @@ for number, count in photo_cars.items():
 print("PHOTO_PILOT_PROGRESS " + json.dumps({"queue_before":len(previous), "queue_after":len(rows_now), "new_photo_references":photo_new}), flush=True)
 if verified["rebuilt"] == 0:
     raise SystemExit("No ZIP verified")
+
+
+states = boto3.client("stepfunctions", region_name=region)
+machine = "arn:aws:states:ap-northeast-2:313736530215:stateMachine:bcar-prod-asset-backfill"
+run = "prod-geo-zip-repair-20261213"
+definition = json.loads(states.describe_state_machine(stateMachineArn=machine)["definition"])
+if not any("snapshotRepair" in choice["Condition"] for choice in definition["States"]["ValidateQueueInput"]["Choices"]):
+    raise SystemExit("Snapshot-only state machine definition is missing")
+execution = states.start_execution(stateMachineArn=machine, name=run,
+    input=json.dumps({"mode": "vehicle-queue", "assetKind": "inspection-report", "snapshotRepair": True, "runId": run, "maxConcurrency": 2}))
+print("ZIP_RECOVERY_STARTED " + execution["executionArn"], flush=True)
+
+deadline = monotonic() + 700
+while monotonic() < deadline:
+    release = current_release(s3, bucket)
+    views = 0
+    for public_id in published_candidates:
+        report_path = f"reports/{public_id}/index.html"
+        car_page = release.routes.get(f"cars/{public_id}/index.html")
+        if car_page and report_path in release.routes:
+            html = read_body(s3.get_object(Bucket=bucket, Key=f"{PREFIX}/objects/{car_page}"))
+            if report_path.removesuffix("index.html").encode() in html:
+                views += 1
+    if views:
+        print("ZIP_GEO_PUBLISHED " + json.dumps({"published":views,"pilot_zip_count":len(published_candidates)}), flush=True)
+        break
+    sleep(30)
+else:
+    print("ZIP_GEO_PUBLISHED " + json.dumps({"published":0,"pilot_zip_count":len(published_candidates)}), flush=True)
