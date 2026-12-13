@@ -50,7 +50,7 @@ def batch_counts(pattern):
             continue
         token = None
         while True:
-            request = {"logGroupName":"/aws/batch/job", "logStreamName":stream, "startFromHead":True}
+            request = {"logGroupName":"/aws/batch/bcar-prod", "logStreamName":stream, "startFromHead":True}
             if token:
                 request["nextToken"] = token
             try:
