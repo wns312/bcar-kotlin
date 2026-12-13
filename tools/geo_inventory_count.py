@@ -1,142 +1,98 @@
-"""Inspect the remaining photo payloads at the approved source, without exposing identifiers."""
+"""Run a bounded production ZIP-only pilot and verify the resulting private objects."""
 
 from collections import Counter
-from io import BytesIO
-import hashlib
-import re
+from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 import json
-import time
-from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
-from urllib.parse import urljoin, urlsplit
-from datetime import datetime, timezone
+from time import monotonic, sleep
 
-from boto3.dynamodb.conditions import Key
-from botocore.exceptions import ClientError
-from PIL import Image
+import boto3
+from bs4 import BeautifulSoup
+from geo_attach_inspection_archives import (
+    REPORT, SNAPSHOT, connect_storage, matching_references, object_reader, read_verified, snapshot_matches,
+)
+from geo_refresh_preview import attached_photos, eligible_rows, latest_vehicle
 
-from geo_attach_inspection_archives import connect_storage
-from geo_refresh_preview import attached_photos, read_pages
+region = "ap-northeast-2"
+cars, refs, s3, bucket = connect_storage(region, "bcar-prod-cars", "bcar-prod-asset-references", "bcar-prod-asset-r2")
+batch = boto3.client("batch", region_name=region)
+logs = boto3.client("logs", region_name=region)
+read_data = object_reader(s3, bucket)
 
-cars, refs, s3, bucket = connect_storage("ap-northeast-2", "bcar-prod-cars", "bcar-prod-asset-references", "bcar-prod-asset-r2")
-gate = {"listingId": "asset-request-gate:thebestcar", "referenceId": "source"}
-host = "image.carmodoo.com"
-base = "https://thebestcar.kr/car/carView.html"
-limit = 10 * 1024 * 1024
+def history(car):
+    source_id = "thebestcar:" + car["detailPageNum"]
+    link = car["detail"].get("carCheckSrc") or ""
+    return list(matching_references(refs, source_id, car["carNumber"], link))
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+def candidate(car):
+    link = car["detail"].get("carCheckSrc") or ""
+    if not link.startswith("https://ck.carmodoo.com/carCheck/carmodooPrint.do?"):
         return None
+    rows = history(car)
+    originals = [row for row in rows if row["type"] == REPORT]
+    if len(originals) != 1 or originals[0]["contentType"] not in {"text/html", "application/xhtml+xml"}:
+        return None
+    if any(row["type"] == SNAPSHOT for row in rows):
+        return None
+    original = originals[0]
+    dom = BeautifulSoup(read_verified(original, read_data), "html.parser")
+    images = [image.get("src", "").rstrip() for image in dom.select("img[src]")]
+    labels = set()
+    if any(" " in image for image in images):
+        labels.add("space")
+    if any(image.lower().endswith(".gif") for image in images):
+        labels.add("gif")
+    if not labels or not attached_photos(car, refs) or latest_vehicle(cars, car) is None:
+        return None
+    return car, original["sha256"], labels
 
-client = build_opener(NoRedirect())
-counts = Counter()
+picks = []
+candidates = eligible_rows(cars, ())
+with ThreadPoolExecutor(max_workers=10) as pool:
+    while len(picks) < 6 and (group := list(islice(candidates, 100))):
+        for item in pool.map(candidate, group):
+            if item is not None:
+                picks.append(item)
+                if len(picks) == 6:
+                    break
+if len(picks) != 6:
+    raise SystemExit("Insufficient verified pilot candidates")
 
-def acquire():
-    while True:
-        now = int(time.time() * 1000)
-        try:
-            refs.update_item(Key=gate, UpdateExpression="SET nextRequestAt = :now + if_not_exists(requestIntervalMs, :default)",
-                ConditionExpression="attribute_not_exists(pausedStatus) AND (attribute_not_exists(nextRequestAt) OR nextRequestAt <= :now) AND (attribute_not_exists(requestIntervalMs) OR requestIntervalMs BETWEEN :min AND :max)",
-                ExpressionAttributeValues={":now": now, ":default": 1000, ":min": 250, ":max": 10000})
-            return True
-        except ClientError as e:
-            if e.response["Error"]["Code"] != "ConditionalCheckFailedException":
-                raise
-            state = refs.get_item(Key=gate, ConsistentRead=True).get("Item", {})
-            if "pausedStatus" in state:
-                counts[f"gate_paused_{state['pausedStatus']}"] += 1
-                return False
-            if not 250 <= state.get("requestIntervalMs", 1000) <= 10000:
-                counts["gate_invalid"] += 1
-                return False
-            time.sleep(max(.05, (int(state.get("nextRequestAt", now)) - now) / 1000 + .05))
-
-def probe(url):
-    for _ in range(4):
-        parts = urlsplit(url)
-        if parts.hostname != host or parts.scheme not in ("http", "https") or parts.username or parts.password or parts.port not in (None, 80 if parts.scheme == "http" else 443):
-            counts["excluded_host"] += 1
-            return True
-        canonical = f"https://{host}{parts.path or '/'}" + (f"?{parts.query}" if parts.query else "")
-        if not acquire():
-            return False
-        try:
-            with client.open(Request(canonical, headers={"User-Agent": "ReactorNetty/1.2.10"}), timeout=15) as response:
-                body = response.read(limit + 1)
-        except HTTPError as error:
-            if error.code in (403, 429):
-                refs.update_item(Key=gate,
-                    UpdateExpression="SET pausedStatus = if_not_exists(pausedStatus, :status), pausedAt = if_not_exists(pausedAt, :now)",
-                    ExpressionAttributeValues={":status": error.code, ":now": datetime.now(timezone.utc).isoformat()})
-                counts[f"http_{error.code}"] += 1
-                return False
-            if error.code in (301, 302, 303, 307, 308) and error.headers.get("Location"):
-                url = urljoin(canonical, error.headers["Location"])
-                continue
-            counts[f"http_{error.code}"] += 1
-            return True
-        except (URLError, TimeoutError, UnicodeError, ValueError):
-            counts["request_error"] += 1
-            return True
-
-        if not body:
-            counts["empty"] += 1
-        elif len(body) > limit:
-            counts["too_large"] += 1
-        else:
-            try:
-                with Image.open(BytesIO(body)) as image:
-                    kind = image.format.lower()
-                    if kind not in ("jpeg", "png", "gif", "webp", "bmp", "tiff"):
-                        kind = "other"
-                    if image.width * image.height > 20_000_000:
-                        counts[f"{kind}_too_many_pixels"] += 1
-                    else:
-                        try:
-                            image.load()
-                            counts[f"{kind}_valid"] += 1
-                        except OSError:
-                            counts[f"{kind}_invalid_pixels"] += 1
-            except (OSError, Image.DecompressionBombError):
-                prefix = body[:4096].lower()
-                if body.startswith(b"\xff\xd8"):
-                    key = "jpeg_invalid_header"
-                elif b"<html" in prefix or b"<!doctype" in prefix:
-                    key = "html"
-                elif all(32 <= byte < 127 or byte in (10, 13, 9) for byte in body[:512]):
-                    key = "text"
-                    phrases = ("not found", "no image", "no photo", "missing", "does not exist", "doesn't exist", "404", "path", "invalid", "error", "access denied", "forbidden", "403", "429", "login", "no such key", "nosuchkey", "no file", "deleted", "data:image", "image/", "base64", "unauthorized", "not exist", "failed")
-                    words = set(re.findall(rb"[a-z]{2,}", prefix))
-                    safe = set(b"file image photo missing no exists exist not found bad invalid request error access denied forbidden failed data jpg jpeg png true false null unavailable resource been uploaded is cannot display sorry requested has deleted the or temporary unsupported html blocked denied exceeded ratelimit required".split())
-                    safe.update(b"xml asp aspx string version encoding gif svg url method http https html title body script function status code response denied access login forbidden description contents length server windows message error exception application runtime directory upload occur occurred framework remote invalid references custom settings administrator authentication requested authorized authorization security required directory object aborted".split())
-                    print("PHOTO_TEXT_SHAPE " + json.dumps({"length":len(body), "sha256":hashlib.sha256(body).hexdigest(),
-                        "phrases":[phrase for phrase in phrases if phrase.encode() in prefix],
-                        "known_tokens":[word.decode() for word in re.findall(rb"[a-z]{2,}", prefix[:160]) if word in safe],
-                        "format": re.sub(rb"[a-z0-9]+", lambda match: match.group() if match.group() in safe else b"*", prefix[:90]).decode("ascii"),
-                        "status": response.status,
-                        "content_type_class": "image" if response.headers.get("Content-Type", "").startswith("image/") else "other",
-                        "restricted": bool(words.intersection({b"captcha",b"login",b"blocked",b"unauthorized"})),
-                        "starts_with_angle":prefix.startswith(b"<")}), flush=True)
-                else:
-                    key = "other"
-                counts[key] += 1
-        return True
-    counts["too_many_redirects"] += 1
-    return True
-
-rows = list(read_pages(refs.query, KeyConditionExpression=Key("listingId").eq("asset-vehicle-queue:photos:prod-asset-repair-20261211"), ConsistentRead=True))
-for row in rows:
-    car = cars.get_item(Key={"carNumber": row.get("carNumber") or row["referenceId"]}, ConsistentRead=True).get("Item")
-    if not car or not car.get("isActive") or not car.get("detail"):
-        continue
-    archived = set()
-    for order, ref in attached_photos(car, refs):
-        try:
-            s3.head_object(Bucket=bucket, Key=ref["objectKey"])
-            archived.add(order)
-        except ClientError as error:
-            if error.response["Error"]["Code"] not in ("404", "NotFound", "NoSuchKey"):
-                raise
-    if counts["text"] >= 8 or not all(counts["text"] >= 8 or probe(urljoin(base, url)) for index, url in enumerate(car["detail"].get("images", [])) if index not in archived):
+submitted = {}
+for index, pick in enumerate(picks, start=1):
+    car = pick[0]
+    job_id = batch.submit_job(jobName=f"geo-zip-20261213-pilot-{index}", jobQueue="bcar-prod-queue",
+        jobDefinition="bcar-prod-asset-sync-job", containerOverrides={"command": [
+            "--job=asset-sync", "--next=false", "--asset-inspection-report=true", "--asset-repair=true",
+            "--asset-snapshot-repair=true", "--car-number=" + car["carNumber"]
+        ]})["jobId"]
+    submitted[job_id] = pick
+print("ZIP_PILOT_SUBMITTED " + json.dumps(list(submitted)), flush=True)
+deadline = monotonic() + 470
+jobs = []
+while monotonic() < deadline:
+    jobs = batch.describe_jobs(jobs=list(submitted))["jobs"]
+    if len(jobs) == len(submitted) and all(job["status"] in {"SUCCEEDED", "FAILED"} for job in jobs):
         break
-print("PHOTO_PAYLOAD_AUDIT " + json.dumps({"queue": len(rows), "counts": dict(counts)}, sort_keys=True), flush=True)
+    sleep(9)
+
+counts = Counter(job["status"] for job in jobs)
+verified = Counter()
+for job in jobs:
+    car, digest, labels = submitted[job["jobId"]]
+    for row in history(car):
+        if row["type"] == SNAPSHOT and snapshot_matches(read_verified(row, read_data), digest):
+            verified.update({"rebuilt": 1, **{key: 1 for key in labels}})
+            break
+    stream = job.get("container", {}).get("logStreamName")
+    if stream:
+        for event in logs.get_log_events(logGroupName="/aws/batch/job", logStreamName=stream, limit=500)["events"]:
+            line = event["message"]
+            for known in ("snapshot incomplete (source HTTP 404)", "snapshot incomplete (source HTTP 400)", "unsupported_resource_url",
+                "invalid_resource_url", "invalid_resource_type", "inspection report failed validation", "rebuilt inspection view ZIP from R2 original"):
+                if known in line:
+                    counts[known] += 1
+
+print("ZIP_PILOT_RESULT " + json.dumps({"jobs": dict(counts), "verified": dict(verified)}, sort_keys=True), flush=True)
+if verified["rebuilt"] == 0:
+    raise SystemExit("No ZIP verified")
