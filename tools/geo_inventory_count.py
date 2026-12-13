@@ -82,7 +82,10 @@ ids = build.list_builds_for_project(projectName="bcar-prod-geo-refresh")["ids"][
 builds = sorted(build.batch_get_builds(ids=ids)["builds"], key=lambda job:job["startTime"], reverse=True)
 latest_success = next((item for item in builds if item["buildStatus"] == "SUCCEEDED"), None)
 data = {"photo":summary(photo_run, "photos"), "zip":summary(zip_run, "inspection_report"),
-        "photo_direct":batch_counts("geo-photos-20261213-repair"), "zip_workers":batch_counts("bcar-prod-asset-backfill-prod-geo-zip-repair-20261213-*"),
+        "photo_worker":batch_counts("geo-photos-20261213-repair"),
+        "photo_targeted":batch_counts("geo-photos-20261213-direct-*"),
+        "zip_pilot":batch_counts("geo-zip-20261213-pilot-*"),
+        "zip_workers":batch_counts("bcar-prod-asset-backfill-prod-geo-zip-repair-20261213-*"),
         "GEO":{"listings":listing_count, "zip_views":report_count, "latest_build":builds[0]["buildStatus"],
                "latest_success":latest_success["endTime"].isoformat() if latest_success else None}}
 print("RECOVERY_PROGRESS " + json.dumps(data, sort_keys=True), flush=True)
