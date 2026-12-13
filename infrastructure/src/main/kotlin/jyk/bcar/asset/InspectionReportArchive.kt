@@ -138,6 +138,8 @@ class InspectionReportArchive internal constructor(
             val css = snapshot.inlineCss(original.uri, style.data())
             style.empty().appendChild(DataNode(css))
         }
+        // Empty image attributes are placeholders on the print page, so there is no attachment to fetch.
+        document.select("img[src]").filter { it.attr("src").isBlank() }.forEach { it.removeAttr("src") }
         val elements = document.select("script[src], link[rel=stylesheet][href], img[src]")
         if (downloadConcurrency > 1) {
             snapshot.prefetch(
@@ -210,7 +212,7 @@ class InspectionReportArchive internal constructor(
                     group
                         .map { request ->
                             async {
-                                val asset = download(request.base, request.reference, request.kind::permits)
+                                val asset = download(request.base, request.uri.toASCIIString(), request.kind::permits)
                                 request.kind.validate(asset)
                                 request.uri to asset
                             }
@@ -309,7 +311,7 @@ class InspectionReportArchive internal constructor(
         val kind: ReportResource,
     ) {
         val uri: URI = try {
-            base.resolve(reference).normalize()
+            base.resolve(reference.trim().replace(" ", "%20")).normalize()
         } catch (_: IllegalArgumentException) {
             throw SnapshotResourceException("invalid_resource_url")
         }
@@ -328,8 +330,12 @@ class InspectionReportArchive internal constructor(
         fun permits(uri: URI): Boolean {
             if (!isProvider(uri) || uri.path.split('/').any { it == "." || it == ".." }) return false
             return when (this) {
-                IMAGE -> (uri.path.startsWith("/images/") || uri.path.startsWith("/data/__check/")) &&
-                    uri.path.substringAfterLast('.').lowercase() in setOf("png", "jpg", "jpeg")
+                IMAGE -> {
+                    val extension = uri.path.substringAfterLast('.').lowercase()
+                    val attachment = uri.path.startsWith("/data/__check/")
+                    (uri.path.startsWith("/images/") || attachment) &&
+                        (extension in setOf("png", "jpg", "jpeg") || attachment && extension == "gif")
+                }
                 SCRIPT -> uri.path.startsWith("/js/") && uri.path.endsWith(".js")
                 STYLE -> uri.path.startsWith("/css/") && uri.path.endsWith(".css")
             }
@@ -340,7 +346,9 @@ class InspectionReportArchive internal constructor(
             val type = asset.mediaType()
             val valid = when (this) {
                 IMAGE -> withContext(Dispatchers.Default) {
-                    type in setOf("image/jpeg", "image/png") && assetImageContentType(asset.bytes) == type
+                    val gif = asset.uri.path.startsWith("/data/__check/") && asset.uri.path.endsWith(".gif", ignoreCase = true)
+                    (type in setOf("image/jpeg", "image/png") || gif && type == "image/gif") &&
+                        assetImageContentType(asset.bytes, allowGif = gif) == type
                 }
                 SCRIPT -> type in setOf("text/javascript", "application/javascript", "application/x-javascript")
                 STYLE -> type == "text/css"

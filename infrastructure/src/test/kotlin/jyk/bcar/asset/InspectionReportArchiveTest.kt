@@ -166,6 +166,56 @@ class InspectionReportArchiveTest {
     }
 
     @Test
+    fun archivesGifAttachmentsWithSpacesAndLeavesBlankImagePlaceholdersOffline() = runTest {
+        val html = original.decodeToString()
+            .replace("/data/__check/report.png", "/data/__check/report photo.gif")
+            .replace("<img src=", "<img src=\" \" srcset=\"https://other.example/placeholder.gif\"><img src=")
+            .encodeToByteArray()
+        val gif = Base64.getDecoder().decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+        var zipBytes = byteArrayOf()
+        val requested = mutableListOf<URI>()
+        val collector = InspectionReportArchive(
+            { base, url, permitted ->
+                val uri = base.resolve(url)
+                assertTrue(permitted(uri))
+                requested += uri
+                when (uri.rawPath) {
+                    "/css/print.css" -> DownloadedAsset(uri, "body {}".encodeToByteArray(), "text/css")
+                    "/data/__check/report%20photo.gif" -> DownloadedAsset(uri, gif, "image/gif")
+                    "/js/report.js" -> DownloadedAsset(uri, "void 0;".encodeToByteArray(), "text/javascript")
+                    else -> error("Unexpected resource request")
+                }
+            },
+            ArchiveAsset(
+                InspectionReportArchive::canRetain,
+                object : AssetArchiveStorage {
+                    override suspend fun putIfAbsent(asset: ArchivedAsset, bytes: ByteArray) {
+                        zipBytes = bytes
+                    }
+                },
+                object : AssetReferenceRepository {
+                    override suspend fun saveIfAbsent(reference: AssetReference): AssetReference = reference
+                },
+                keyPrefix = "inspection/sha256",
+            ),
+            downloadConcurrency = 3,
+        )
+
+        val report = collector.rebuildSnapshot(archivedOriginal(html), html)
+
+        assertEquals("application/zip", report.snapshot?.asset?.contentType)
+        assertEquals(3, requested.size)
+        ZipInputStream(zipBytes.inputStream()).use { zip ->
+            assertEquals("original.html", zip.nextEntry.name)
+            assertContentEquals(html, zip.readBytes())
+            assertEquals("view.html", zip.nextEntry.name)
+            val view = zip.readBytes().decodeToString()
+            assertTrue("data:image/gif;base64," in view)
+            assertTrue("other.example" !in view)
+        }
+    }
+
+    @Test
     fun leavesAnOriginalOnlyWhenTheSnapshotDependenciesAreUnsupportedOrMissing() = runTest {
         val saved = mutableListOf<AssetReference>()
         val collector = snapshotCollector(saved) { throw AssetSourceHttpException(404, null) }
@@ -174,6 +224,11 @@ class InspectionReportArchiveTest {
         val invalid = assertFailsWith<InspectionSnapshotException> { collector.rebuildSnapshot(unsafeReference, unsafe) }
         assertEquals("unsupported_resource_url", invalid.reason)
         assertEquals(unsafeReference, invalid.archivedOriginal)
+        for (url in listOf("//other.example/data/__check/report photo.gif", "/data/__check/%2e%2e/report photo.gif", "/images/check/report.gif")) {
+            val disallowed = original.decodeToString().replace("/data/__check/report.png", url).encodeToByteArray()
+            val error = assertFailsWith<InspectionSnapshotException> { collector.rebuildSnapshot(archivedOriginal(disallowed), disallowed) }
+            assertEquals("unsupported_resource_url", error.reason)
+        }
         val missing = assertFailsWith<InspectionSnapshotException> { collector.rebuildSnapshot(archivedOriginal(original), original) }
         assertEquals("source HTTP 404", missing.reason)
         assertTrue(saved.isEmpty())

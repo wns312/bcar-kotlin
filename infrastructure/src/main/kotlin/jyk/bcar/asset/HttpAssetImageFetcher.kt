@@ -95,7 +95,10 @@ private fun isMissingPhotoPage(bytes: ByteArray): Boolean {
 
 private const val MAX_PIXELS = 20_000_000L
 
-internal fun assetImageContentType(bytes: ByteArray): String = MemoryCacheImageInputStream(bytes.inputStream()).use { input ->
+internal fun assetImageContentType(
+    bytes: ByteArray,
+    allowGif: Boolean = false,
+): String = MemoryCacheImageInputStream(bytes.inputStream()).use { input ->
     val readers = ImageIO.getImageReaders(input)
     require(readers.hasNext()) { "Unsupported asset image" }
     val reader = readers.next()
@@ -103,7 +106,8 @@ internal fun assetImageContentType(bytes: ByteArray): String = MemoryCacheImageI
         val contentType = when (reader.formatName.lowercase()) {
             "jpeg" -> "image/jpeg"
             "png" -> "image/png"
-            else -> error("Unsupported asset image format")
+            "gif" -> if (allowGif) "image/gif" else throw IllegalArgumentException("Unsupported asset image format")
+            else -> throw IllegalArgumentException("Unsupported asset image format")
         }
         reader.setInput(input, true, true)
         val pixels = reader.getWidth(0).toLong() * reader.getHeight(0)

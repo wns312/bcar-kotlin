@@ -71,8 +71,15 @@ class InspectionReportReuse(
         false
     }
 
-    private companion object {
-        val STANDALONE_TYPES = setOf("application/pdf", "image/jpeg", "image/png")
-        val HTML_TYPES = setOf("text/html", "application/xhtml+xml")
+    companion object {
+        private val STANDALONE_TYPES = setOf("application/pdf", "image/jpeg", "image/png")
+        private val HTML_TYPES = setOf("text/html", "application/xhtml+xml")
+
+        fun hasOriginalWithoutSnapshot(source: AssetSource, references: List<AssetReference>): Boolean {
+            val original = references.filter { it.source == source }.singleOrNull() ?: return false
+            val snapshot = source.copy(type = AssetType.PERFORMANCE_REPORT_SNAPSHOT)
+            return original.asset.contentType in HTML_TYPES &&
+                references.none { it.source == snapshot && it.asset.contentType == "application/zip" }
+        }
     }
 }
