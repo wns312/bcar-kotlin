@@ -73,6 +73,7 @@ class AssetSyncConfiguration {
         val probe = args.boolOption("asset-probe", default = false)
         val dryRun = args.boolOption("asset-dry-run", default = false)
         val repair = args.boolOption("asset-repair", default = false)
+        val snapshotRepair = args.boolOption("asset-snapshot-repair", default = false)
         val incremental = args.boolOption("asset-incremental", default = false)
         val reports = args.boolOption("asset-inspection-report", default = false)
         val kind = if (reports) AssetCollectionKind.INSPECTION_REPORT else AssetCollectionKind.PHOTOS
@@ -99,6 +100,12 @@ class AssetSyncConfiguration {
         }
         require(!repair || production && carNumber != null) {
             "--asset-repair requires the production asset sync profile and one --car-number"
+        }
+        if (snapshotRepair) {
+            val inspectionRepair = reports && (queueWorkerId != null || repair)
+            require(production && sourcePage == null && (queueSeedId != null || inspectionRepair)) {
+                "--asset-snapshot-repair requires an active queue seed, an inspection queue worker, or a single inspection repair"
+            }
         }
         require(!incremental || production) { "Incremental asset collection requires the production asset sync profile" }
         require(production || (queueSeedId == null && queueWorkerId == null)) {
@@ -167,7 +174,8 @@ class AssetSyncConfiguration {
                 val carsTable = dynamoDbProperties.carsTable
                 if (queueWorkerId != null) {
                     require(
-                        queueSeedCheckpoint(dynamo, settings, queueWorkerId).isComplete(queueSeedScope(settings, carsTable, sourcePage)),
+                        queueSeedCheckpoint(dynamo, settings, queueWorkerId)
+                            .isComplete(queueSeedScope(settings, carsTable, sourcePage, snapshotRepair)),
                     ) {
                         "Seed the active vehicle queue before starting its workers"
                     }
@@ -175,7 +183,7 @@ class AssetSyncConfiguration {
                 when {
                     probe -> runProbe(settings, dynamo)
                     queueSeedId != null && sourcePage != null -> seedCarmodooQueue(settings, dynamo, carsTable, queueSeedId, sourcePage)
-                    queueSeedId != null -> seedActiveQueue(settings, dynamo, carsTable, queueSeedId)
+                    queueSeedId != null -> seedActiveQueue(settings, dynamo, carsTable, queueSeedId, snapshotRepair)
                     reports -> collectInspectionReports(
                         settings,
                         dynamo,
@@ -191,6 +199,7 @@ class AssetSyncConfiguration {
                         queueWorkerId,
                         sourcePage?.site,
                         repair,
+                        snapshotRepair,
                     )
                     incremental || queueWorkerId != null ->
                         collectQueuedPhotos(settings, dynamo, carsTable, checkNotNull(requestGate), queueWorkerId, sourcePage?.site)
@@ -223,13 +232,19 @@ class AssetSyncConfiguration {
     private fun queueSeedCheckpoint(dynamo: DynamoDbClient, settings: AssetSyncSettings, runId: String) =
         DynamoDbAssetBackfillCheckpoint(dynamo, settings.referenceTable, "queued:$runId", leaseDuration = Duration.ofMinutes(95))
 
-    private fun queueSeedScope(settings: AssetSyncSettings, carsTable: String, source: SourceQueuePage? = null): String =
+    private fun queueSeedScope(
+        settings: AssetSyncSettings,
+        carsTable: String,
+        source: SourceQueuePage? = null,
+        snapshotRepair: Boolean = false,
+    ): String =
         sha256Hex(
             (
                 listOf(carsTable, settings.r2.endpoint, settings.r2.bucket) + listOfNotNull(
                     source?.let {
                         "${it.site.slug}:${it.page}:${it.limit}"
                     },
+                    "stored-inspection-html".takeIf { snapshotRepair },
                 )
             ).joinToString("\n").encodeToByteArray(),
         )
@@ -239,10 +254,14 @@ class AssetSyncConfiguration {
         dynamo: DynamoDbClient,
         carsTable: String,
         runId: String,
-    ): JobResult = queueSeedCheckpoint(dynamo, settings, runId).use(queueSeedScope(settings, carsTable)) { after, complete, advance ->
+        snapshotRepair: Boolean,
+    ): JobResult = queueSeedCheckpoint(dynamo, settings, runId).use(
+        queueSeedScope(settings, carsTable, snapshotRepair = snapshotRepair),
+    ) { after, complete, advance ->
         if (complete) return@use AssetLookupResult("active vehicle queue already seeded")
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
         val photos = DynamoDbAssetCollectionQueue(dynamo, settings.referenceTable, backfillRunId = runId)
+        val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
         val reports = DynamoDbAssetCollectionQueue(
             dynamo,
             settings.referenceTable,
@@ -256,8 +275,12 @@ class AssetSyncConfiguration {
             val page = reader.backfillPage(cursor, 100)
             for (row in page.rows) {
                 val vehicle = row.vehicle ?: continue
-                if (vehicle.imageUrls.any(String::isNotBlank) && photos.seed(vehicle)) photoCount++
-                if (vehicle.inspectionSource()?.let(InspectionReportArchive::accepts) == true && reports.seed(vehicle)) reportCount++
+                if (!snapshotRepair && vehicle.imageUrls.any(String::isNotBlank) && photos.seed(vehicle)) photoCount++
+                val source = vehicle.inspectionSource()?.takeIf(InspectionReportArchive::accepts) ?: continue
+                if (snapshotRepair && !InspectionReportReuse.hasOriginalWithoutSnapshot(source, references.findInspectionHistory(source))) {
+                    continue
+                }
+                if (reports.seed(vehicle)) reportCount++
             }
             if (!page.hasMore) {
                 advance(null, true)
@@ -423,6 +446,7 @@ class AssetSyncConfiguration {
         queueWorkerId: String?,
         site: CarmodooAssetSite?,
         repair: Boolean,
+        snapshotRepair: Boolean,
     ): JobResult {
         val reader = DynamoDbAssetVehicleReader(dynamo, carsTable)
         val selected = if (incremental || backfillId != null) {
@@ -480,6 +504,7 @@ class AssetSyncConfiguration {
                     selected,
                     skipMissing = true,
                     finishOriginalOnSnapshotBadRequest = true,
+                    snapshotRepair = snapshotRepair,
                     planRepair = { plan },
                 )
             }
@@ -513,6 +538,7 @@ class AssetSyncConfiguration {
                     vehicle,
                     skipMissing = true,
                     finishOriginalOnSnapshotBadRequest = queueWorkerId != null,
+                    snapshotRepair = snapshotRepair,
                     planRepair = { source -> if (site == null) reuse?.inspect(source) else null },
                 ) { source ->
                     if (site == null) {
@@ -582,6 +608,7 @@ class AssetSyncConfiguration {
         vehicle: AssetVehicle,
         skipMissing: Boolean,
         finishOriginalOnSnapshotBadRequest: Boolean = false,
+        snapshotRepair: Boolean = false,
         planRepair: suspend (AssetSource) -> InspectionReportRepair? = { null },
         findReusable: suspend (AssetSource) -> CollectedInspectionReport? = { null },
     ): AssetBackfillResult {
@@ -594,6 +621,9 @@ class AssetSyncConfiguration {
             }
             val existing = (repair as? InspectionReportRepair.Complete)?.report ?: withTimeout(90_000) { findReusable(source) }
             if (existing != null) return AssetBackfillResult(true, "reused inspection report from R2", reusedAssets = 1)
+            if (snapshotRepair && repair !is InspectionReportRepair.MissingSnapshot) {
+                return AssetBackfillResult(true, "inspection ZIP repair skipped: no verified archived HTML")
+            }
             val report = withTimeout(90_000) {
                 if (repair is InspectionReportRepair.MissingSnapshot) {
                     collector.rebuildSnapshot(repair.reference, repair.bytes)

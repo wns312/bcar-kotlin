@@ -27,6 +27,10 @@
           "Next": "InvalidInput"
         },
         {
+          "Condition": "{% $exists($states.input.snapshotRepair) and $not($states.input.snapshotRepair = true and $states.input.assetKind = 'inspection-report' and $not($exists($states.input.source))) %}",
+          "Next": "InvalidInput"
+        },
+        {
           "Condition": "{% $exists($states.input.source) and $not($states.input.source in ['suwoncar','no1-kcar','jym','mideum','pocari','insaeng','gojunyong','eutteum','hangisa']) %}",
           "Next": "InvalidInput"
         },
@@ -44,6 +48,7 @@
     "ValidateInput": {
       "Type": "Choice",
       "Choices": [
+        { "Condition": "{% $exists($states.input.snapshotRepair) %}", "Next": "InvalidInput" },
         {
           "Condition": "{% $not($type($states.input.runId) = 'string' and $contains($states.input.runId, /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/)) %}",
           "Next": "InvalidInput"
@@ -112,7 +117,7 @@
     },
     "PrepareVehicleQueue": {
       "Type": "Pass",
-      "Output": "{% $merge([$states.input, {'sourceArgs': $exists($states.input.source) ? ['--asset-queue-source=' & $states.input.source, '--asset-source-page=' & $string($states.input.page), '--asset-source-limit=' & $string($states.input.limit)] : []}]) %}",
+      "Output": "{% $merge([$states.input, {'sourceArgs': $states.input.snapshotRepair = true ? ['--asset-snapshot-repair=true'] : ($exists($states.input.source) ? ['--asset-queue-source=' & $states.input.source, '--asset-source-page=' & $string($states.input.page), '--asset-source-limit=' & $string($states.input.limit)] : [])}]) %}",
       "Next": "SeedVehicleQueue"
     },
     "SeedVehicleQueue": {

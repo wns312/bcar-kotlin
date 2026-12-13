@@ -8,8 +8,10 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class InspectionReportReuseTest {
     private val source = AssetSource("source:123", "https://report.example/print", AssetType.PERFORMANCE_REPORT, 0, "test")
@@ -63,6 +65,18 @@ class InspectionReportReuseTest {
         val pdf = reference(source, "application/pdf", pdfBytes)
         val complete = InspectionReportReuse({ listOf(pdf) }, { pdfBytes }).inspect(source)
         assertEquals(InspectionReportRepair.Complete(CollectedInspectionReport(pdf)), complete)
+    }
+
+    @Test
+    fun queuesOnlyCurrentUnambiguousHtmlReferencesWithoutAnExistingZipReference() {
+        val zip = reference(snapshotSource, "application/zip", snapshot(original))
+        val pdf = reference(source, "application/pdf", "%PDF-1.7".encodeToByteArray())
+        val unrelatedZip = zip.copy(source = snapshotSource.copy(carNumber = "another"))
+        assertTrue(InspectionReportReuse.hasOriginalWithoutSnapshot(source, listOf(raw)))
+        assertTrue(InspectionReportReuse.hasOriginalWithoutSnapshot(source, listOf(raw, unrelatedZip)))
+        for (references in listOf(emptyList(), listOf(pdf), listOf(raw, zip), listOf(raw, pdf))) {
+            assertFalse(InspectionReportReuse.hasOriginalWithoutSnapshot(source, references))
+        }
     }
 
     private fun reference(ref: AssetSource, type: String, bytes: ByteArray): AssetReference {

@@ -228,6 +228,9 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 
 ### 승인 후 선별 복구
 
+- 2026-12-13에 ZIP이 없는 보관 HTML 117건을 점검해 카모두 GIF 첨부, 파일명의 공백, 빈 이미지 자리 표시를 확인했다. ZIP을 만들 때 원본 HTML 바이트를 그대로 보존하고, 기존 허용 주소의 첨부만 검증해 포함한다.
+- 원본 인쇄 페이지를 다시 요청하지 않고 ZIP만 복구할 때는 운영 자산 백필에 `mode=vehicle-queue`, `assetKind=inspection-report`, `snapshotRepair=true`, 새 `runId`, `maxConcurrency`를 전달한다. 현재 매물에 대응하는 HTML 원본이 하나이고 ZIP 참조가 없는 건만 대기열에 넣는다. 작업자는 R2 원본의 체크섬과 차량 정보를 검증한 뒤 같은 원본으로 ZIP을 생성한다.
+
 - 운영 자산 Batch 정의에서 선정한 활성 차량 한 대에 `--job=asset-sync --next=false --asset-repair=true --car-number=<차량번호> --asset-dry-run=true`를 사용한다. 기록부는 `--asset-inspection-report=true`를 추가한다. 사진 Batch에는 기존 운영 설정과 동일하게 `--bcar.asset.vehicle-source.base-uri=https://thebestcar.kr/car/carView.html`와 `--bcar.asset.vehicle-source.allowed-image-hosts[0]=image.carmodoo.com`을 전달한다. 드라이런은 현재 매물과 저장본을 읽고 누락이나 재사용 여부만 출력한다.
 - 처리 승인을 받은 차량은 같은 인자에서 드라이런을 해제한다. 사진은 현재 매물과 맞는 검증된 R2 참조를 재사용하고 허용 URL 중 빠진 순서만 요청한다. 이미 보관이 완료된 차량은 원천에 요청하지 않는다. 404·410, 빈 응답 및 사진 대신 반환된 HTML은 미복구로 집계한다. 차량 상세가 바뀌면 이전 상세의 사진 목록을 현재 버전으로 기록하지 않는다.
 - 기록부는 현재 차량·매물·주소에서 원본이 유일하고 R2 바이트를 검증할 수 있을 때 재사용한다. ZIP에 같은 원본이 들어 있으면 그대로 사용한다. 원본만 남은 경우 새 인쇄 페이지 요청 없이 허용된 부속 파일로 ZIP을 만들고 원본 참조와 보관 시각을 유지한다. ZIP에 든 부속 파일은 복구 시점에 확인한 바이트다. 부속 파일 유실·검증 오류가 있으면 원본만 유지한다. 원본이 실제로 없는 경우에만 현재 공식 인쇄 주소를 사용하고, 버전이 모호하거나 원본의 무결성을 확인할 수 없으면 건너뛴다.

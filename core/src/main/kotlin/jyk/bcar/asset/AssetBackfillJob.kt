@@ -169,7 +169,7 @@ private class AssetBackfillCounts {
     fun result(state: String, success: Boolean = true, sourceStatus: Int? = null): AssetBackfillResult {
         val emptyResponses = if (empty > 0) "$empty empty at source, " else ""
         val reusedPhotos = if (reused > 0) "$reused reused photos, " else ""
-        val invalidPhotos = if (invalidPhotoPages > 0) "$invalidPhotoPages HTML responses at photo URLs, " else ""
+        val invalidPhotos = if (invalidPhotoPages > 0) "$invalidPhotoPages non-photo responses at photo URLs, " else ""
         return AssetBackfillResult(
             success = success,
             message = "backfill: scanned $vehicles rows, archived $archived images ($archivedBytes bytes), " +
