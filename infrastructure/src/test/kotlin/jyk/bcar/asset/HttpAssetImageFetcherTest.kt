@@ -142,6 +142,17 @@ class HttpAssetImageFetcherTest {
     }
 
     @Test
+    fun `skips the exact no-image marker only at the approved Carmodoo photo host`() = runBlocking {
+        respond("/marker") { send(200, "image\n".encodeToByteArray()) }
+        respond("/other") { send(200, "image pending\n".encodeToByteArray()) }
+        val carmodoo = URI("https://image.carmodoo.com/")
+        val fetcher = fetcher(allowedHosts = setOf("image.carmodoo.com", "source.example"))
+        assertEquals(404, assertFailsWith<AssetSourceHttpException> { fetcher.fetch(source("/marker"), carmodoo) }.status)
+        assertFailsWith<IllegalArgumentException> { fetcher.fetch(source("/marker"), base) }
+        assertFailsWith<IllegalArgumentException> { fetcher.fetch(source("/other"), carmodoo) }
+    }
+
+    @Test
     fun `distinguishes HTML placeholders at Carmodoo photo URLs from access errors`() = runBlocking {
         respond("/placeholder") {
             responseHeaders.set("Content-Type", "image/jpeg")

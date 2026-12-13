@@ -56,11 +56,14 @@ class HttpAssetImageFetcher internal constructor(
         require(source.type == AssetType.VEHICLE_IMAGE) { "Only vehicle images are supported" }
         val downloaded = downloader.fetch(baseUri, source.sourceUrl) { canFetch(source, it) }
         if (downloaded.bytes.isEmpty()) throw AssetSourceEmptyBodyException()
-        if (isMissingPhotoPage(downloaded.bytes)) throw AssetSourceHttpException(404, null)
+        val carmodooHost = downloaded.uri.host == "image.carmodoo.com"
+        if (isMissingPhotoPage(downloaded.bytes) || carmodooHost && downloaded.bytes.contentEquals(MISSING_PHOTO_MARKER)) {
+            throw AssetSourceHttpException(404, null)
+        }
         val contentType = try {
             withContext(Dispatchers.Default) { assetImageContentType(downloaded.bytes) }
         } catch (error: IllegalArgumentException) {
-            if (downloaded.uri.host == "image.carmodoo.com" && isNonPhotoPage(downloaded.bytes)) {
+            if (carmodooHost && (isNonPhotoPage(downloaded.bytes) || isPhotoErrorFragment(downloaded.bytes))) {
                 throw AssetSourceNonPhotoPageException()
             }
             throw error
@@ -70,6 +73,12 @@ class HttpAssetImageFetcher internal constructor(
 
     fun accepts(request: AssetImageRequest): Boolean = downloader.accepts(request.baseUri, request.source.sourceUrl)
 }
+
+// The photo host also responds with this literal text when the image is unavailable.
+private val MISSING_PHOTO_MARKER = "image\n".encodeToByteArray()
+
+// The photo host returns this fixed 89-byte error fragment as an image on some missing slots.
+private const val PHOTO_ERROR_FRAGMENT_HASH = "e049859d632e7a49c67128ccf24cd937c6b4d0bba67b2c22ce7f43ec24e04626"
 
 private val MISSING_PHOTO_TITLE = Regex("<title>\\s*404\\s*-", RegexOption.IGNORE_CASE)
 private val MISSING_PHOTO_HEADING = Regex("<h2>\\s*404\\s*-", RegexOption.IGNORE_CASE)
@@ -83,6 +92,8 @@ private fun isNonPhotoPage(bytes: ByteArray): Boolean {
     val prefix = bytes.decodeToString(endIndex = minOf(bytes.size, 4096)).removePrefix("\uFEFF").trimStart()
     return HTML_DOCUMENT_START.containsMatchIn(prefix) && !HTML_ACCESS_ERROR.containsMatchIn(prefix)
 }
+
+private fun isPhotoErrorFragment(bytes: ByteArray): Boolean = bytes.size == 89 && sha256Hex(bytes) == PHOTO_ERROR_FRAGMENT_HASH
 
 private fun isMissingPhotoPage(bytes: ByteArray): Boolean {
     // The photo host can serve an IIS missing-file page with an HTTP 200 and an image MIME type.

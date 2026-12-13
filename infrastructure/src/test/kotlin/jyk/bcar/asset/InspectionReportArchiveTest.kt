@@ -167,7 +167,8 @@ class InspectionReportArchiveTest {
 
     @Test
     fun archivesGifAttachmentsWithSpacesAndLeavesBlankImagePlaceholdersOffline() = runTest {
-        val html = original.decodeToString()
+        val html = original
+            .decodeToString()
             .replace("/data/__check/report.png", "/data/__check/report photo.gif")
             .replace("<img src=", "<img src=\" \" srcset=\"https://other.example/placeholder.gif\"><img src=")
             .encodeToByteArray()
@@ -224,7 +225,12 @@ class InspectionReportArchiveTest {
         val invalid = assertFailsWith<InspectionSnapshotException> { collector.rebuildSnapshot(unsafeReference, unsafe) }
         assertEquals("unsupported_resource_url", invalid.reason)
         assertEquals(unsafeReference, invalid.archivedOriginal)
-        for (url in listOf("//other.example/data/__check/report photo.gif", "/data/__check/%2e%2e/report photo.gif", "/images/check/report.gif")) {
+        val disallowedUrls = listOf(
+            "//other.example/data/__check/report photo.gif",
+            "/data/__check/%2e%2e/report photo.gif",
+            "/images/check/report.gif",
+        )
+        for (url in disallowedUrls) {
             val disallowed = original.decodeToString().replace("/data/__check/report.png", url).encodeToByteArray()
             val error = assertFailsWith<InspectionSnapshotException> { collector.rebuildSnapshot(archivedOriginal(disallowed), disallowed) }
             assertEquals("unsupported_resource_url", error.reason)

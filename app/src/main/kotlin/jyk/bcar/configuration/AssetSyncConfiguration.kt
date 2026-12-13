@@ -101,11 +101,11 @@ class AssetSyncConfiguration {
         require(!repair || production && carNumber != null) {
             "--asset-repair requires the production asset sync profile and one --car-number"
         }
-        require(
-            !snapshotRepair || production && sourcePage == null &&
-                (queueSeedId != null || reports && (queueWorkerId != null || repair)),
-        ) {
-            "--asset-snapshot-repair requires an active queue seed, an inspection queue worker, or a single inspection repair"
+        if (snapshotRepair) {
+            val inspectionRepair = reports && (queueWorkerId != null || repair)
+            require(production && sourcePage == null && (queueSeedId != null || inspectionRepair)) {
+                "--asset-snapshot-repair requires an active queue seed, an inspection queue worker, or a single inspection repair"
+            }
         }
         require(!incremental || production) { "Incremental asset collection requires the production asset sync profile" }
         require(production || (queueSeedId == null && queueWorkerId == null)) {
