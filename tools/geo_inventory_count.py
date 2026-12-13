@@ -39,11 +39,17 @@ def summary(run, kind):
 
 def batch_counts(pattern):
     paginator = batch.get_paginator("list_jobs")
-    rows = [item for page in paginator.paginate(jobQueue="bcar-prod-queue", filters=[{"name":"JOB_NAME", "values":[pattern]}], PaginationConfig={"MaxItems":8}) for item in page["jobSummaryList"]]
+    rows = [item for page in paginator.paginate(jobQueue="bcar-prod-queue", filters=[{"name":"JOB_NAME", "values":[pattern]}]) for item in page["jobSummaryList"]]
     if not rows:
         return {}
     results = {"jobs": Counter(), "photo_log": Counter(), "zip_log": Counter()}
-    for job in batch.describe_jobs(jobs=[item["jobId"] for item in rows])["jobs"]:
+    job_ids = [item["jobId"] for item in rows]
+    jobs = [
+        job
+        for start in range(0, len(job_ids), 100)
+        for job in batch.describe_jobs(jobs=job_ids[start:start + 100])["jobs"]
+    ]
+    for job in jobs:
         results["jobs"][job["status"]] += 1
         stream = job.get("container", {}).get("logStreamName")
         if not stream:
