@@ -108,9 +108,13 @@ def probe(url):
                     phrases = ("not found", "no image", "no photo", "missing", "does not exist", "doesn't exist", "404", "path", "invalid", "error", "access denied", "forbidden", "403", "429", "login", "no such key", "nosuchkey", "no file", "deleted", "data:image", "image/", "base64", "unauthorized", "not exist", "failed")
                     words = set(re.findall(rb"[a-z]{2,}", prefix))
                     safe = set(b"file image photo missing no exists exist not found bad invalid request error access denied forbidden failed data jpg jpeg png true false null unavailable resource been uploaded is cannot display sorry requested has deleted the or temporary unsupported html blocked denied exceeded ratelimit required".split())
+                    safe.update(b"xml asp aspx string version encoding gif svg url method http https html title body script function status code response denied access login forbidden description contents length server windows message error exception application runtime directory upload occur occurred framework remote invalid references custom settings administrator authentication requested authorized authorization security required directory object aborted".split())
                     print("PHOTO_TEXT_SHAPE " + json.dumps({"length":len(body), "sha256":hashlib.sha256(body).hexdigest(),
                         "phrases":[phrase for phrase in phrases if phrase.encode() in prefix],
                         "known_tokens":[word.decode() for word in re.findall(rb"[a-z]{2,}", prefix[:160]) if word in safe],
+                        "format": re.sub(rb"[a-z0-9]+", lambda match: match.group() if match.group() in safe else b"*", prefix[:90]).decode("ascii"),
+                        "status": response.status,
+                        "content_type_class": "image" if response.headers.get("Content-Type", "").startswith("image/") else "other",
                         "restricted": bool(words.intersection({b"captcha",b"login",b"blocked",b"unauthorized"})),
                         "starts_with_angle":prefix.startswith(b"<")}), flush=True)
                 else:
