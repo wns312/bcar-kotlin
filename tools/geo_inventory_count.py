@@ -8,10 +8,12 @@ from time import monotonic, sleep
 
 import boto3
 from bs4 import BeautifulSoup
+from boto3.dynamodb.conditions import Key
+import re
 from geo_attach_inspection_archives import (
     REPORT, SNAPSHOT, connect_storage, matching_references, object_reader, read_verified, snapshot_matches,
 )
-from geo_refresh_preview import attached_photos, eligible_rows, latest_vehicle
+from geo_refresh_preview import attached_photos, eligible_rows, latest_vehicle, read_pages
 
 region = "ap-northeast-2"
 cars, refs, s3, bucket = connect_storage(region, "bcar-prod-cars", "bcar-prod-asset-references", "bcar-prod-asset-r2")
@@ -58,6 +60,24 @@ with ThreadPoolExecutor(max_workers=10) as pool:
 if len(picks) != 6:
     raise SystemExit("Insufficient verified pilot candidates")
 
+photos_run = "prod-asset-repair-20261211"
+photos_key = "asset-vehicle-queue:photos:" + photos_run
+previous = list(read_pages(refs.query, KeyConditionExpression=Key("listingId").eq(photos_key), ConsistentRead=True))
+photo_cars = {
+    number: len(attached_photos(car, refs))
+    for row in previous
+    if (number := row.get("carNumber") or row.get("referenceId"))
+    if (car := cars.get_item(Key={"carNumber":number}, ConsistentRead=True).get("Item")) and car.get("detail")
+}
+if previous:
+    photo_id = batch.submit_job(jobName="geo-photos-20261213-repair", jobQueue="bcar-prod-queue",
+        jobDefinition="bcar-prod-asset-shard-job", containerOverrides={"command": [
+            "--job=asset-sync", "--next=false", "--asset-queue-worker=" + photos_run,
+            "--bcar.asset.vehicle-source.base-uri=https://thebestcar.kr/car/carView.html",
+            "--bcar.asset.vehicle-source.allowed-image-hosts[0]=image.carmodoo.com"
+        ]})["jobId"]
+    print("PHOTO_RECOVERY_SUBMITTED " + photo_id, flush=True)
+
 submitted = {}
 for index, pick in enumerate(picks, start=1):
     car = pick[0]
@@ -94,5 +114,12 @@ for job in jobs:
                     counts[known] += 1
 
 print("ZIP_PILOT_RESULT " + json.dumps({"jobs": dict(counts), "verified": dict(verified)}, sort_keys=True), flush=True)
+rows_now = list(read_pages(refs.query, KeyConditionExpression=Key("listingId").eq(photos_key), ConsistentRead=True))
+photo_new = 0
+for number, count in photo_cars.items():
+    car = cars.get_item(Key={"carNumber":number}, ConsistentRead=True).get("Item")
+    if car and car.get("detail"):
+        photo_new += max(0, len(attached_photos(car, refs)) - count)
+print("PHOTO_PILOT_PROGRESS " + json.dumps({"queue_before":len(previous), "queue_after":len(rows_now), "new_photo_references":photo_new}), flush=True)
 if verified["rebuilt"] == 0:
     raise SystemExit("No ZIP verified")
