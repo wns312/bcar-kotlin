@@ -9,6 +9,7 @@ from time import monotonic, sleep
 import boto3
 from bs4 import BeautifulSoup
 from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 from geo_attach_inspection_archives import (
     REPORT, SNAPSHOT, connect_storage, matching_references, object_reader, read_verified, snapshot_matches,
 )
@@ -64,11 +65,24 @@ with ThreadPoolExecutor(max_workers=10) as pool:
 if len(picks) != 6:
     raise SystemExit("Insufficient verified pilot candidates")
 
+def verified_photo_count(car):
+    found = 0
+    for _, row in attached_photos(car, refs):
+        try:
+            stored = s3.head_object(Bucket=bucket, Key=row["objectKey"])
+        except ClientError as error:
+            if error.response["Error"]["Code"] not in {"404", "NotFound", "NoSuchKey"}:
+                raise
+            continue
+        if stored["ContentLength"] == int(row["sizeBytes"]) and stored["Metadata"].get("sha256") == row["sha256"]:
+            found += 1
+    return found
+
 photos_run = "prod-asset-repair-20261211"
 photos_key = "asset-vehicle-queue:photos:" + photos_run
 previous = list(read_pages(refs.query, KeyConditionExpression=Key("listingId").eq(photos_key), ConsistentRead=True))
 photo_cars = {
-    number: len(attached_photos(car, refs))
+    number: verified_photo_count(car)
     for row in previous
     if (number := row.get("carNumber") or row.get("referenceId"))
     if (car := cars.get_item(Key={"carNumber":number}, ConsistentRead=True).get("Item")) and car.get("detail")
@@ -125,8 +139,8 @@ photo_new = 0
 for number, count in photo_cars.items():
     car = cars.get_item(Key={"carNumber":number}, ConsistentRead=True).get("Item")
     if car and car.get("detail"):
-        photo_new += max(0, len(attached_photos(car, refs)) - count)
-print("PHOTO_PILOT_PROGRESS " + json.dumps({"queue_before":len(previous), "queue_after":len(rows_now), "new_photo_references":photo_new}), flush=True)
+        photo_new += max(0, verified_photo_count(car) - count)
+print("PHOTO_PILOT_PROGRESS " + json.dumps({"queue_before":len(previous), "queue_after":len(rows_now), "verified_new_photos":photo_new}), flush=True)
 if verified["rebuilt"] == 0:
     raise SystemExit("No ZIP verified")
 
