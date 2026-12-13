@@ -163,5 +163,5 @@ jobs:
       - name: Read current GEO counts
         run: |
           test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
-          python -m pip install boto3==1.44.18 Pillow==13.0.0
+          python -m pip install boto3==1.44.18 Pillow==13.0.0 beautifulsoup4==4.13.4
           python tools/geo_inventory_count.py
