@@ -118,7 +118,7 @@ jobs:
       cancel-in-progress: false
     environment: prod
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 18
     permissions:
       contents: read
     steps:
@@ -147,7 +147,7 @@ jobs:
     if: inputs.geo_inventory_count && inputs.environment == 'prod'
     environment: prod
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 18
     permissions:
       contents: read
     steps:

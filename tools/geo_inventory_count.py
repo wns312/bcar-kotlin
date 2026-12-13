@@ -1,88 +1,79 @@
-"""Report operational progress and private GEO counts without listing IDs."""
+"""Recover only missing approved pictures for the existing five deferred rows."""
 
 from collections import Counter
-from datetime import datetime, timezone
+from hashlib import sha256
 import json
-import re
+from time import monotonic, sleep, time
 
 import boto3
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
-from geo_attach_inspection_archives import connect_storage
-from geo_preview_release import current_release
-from geo_refresh_preview import read_pages
+from geo_attach_inspection_archives import connect_storage, object_reader
+from geo_refresh_preview import attached_photos, read_pages
 
 region = "ap-northeast-2"
-account = "313736530215"
-photo_run = "prod-asset-repair-20261211"
-zip_run = "prod-geo-zip-repair-20261213"
-cars, refs, r2, bucket = connect_storage(region, "bcar-prod-cars", "bcar-prod-asset-references", "bcar-prod-asset-r2")
-state = boto3.client("stepfunctions", region_name=region)
+cars, refs, s3, bucket = connect_storage(region, "bcar-prod-cars", "bcar-prod-asset-references", "bcar-prod-asset-r2")
+read_data = object_reader(s3, bucket)
 batch = boto3.client("batch", region_name=region)
-logs = boto3.client("logs", region_name=region)
-build = boto3.client("codebuild", region_name=region)
-now = int(datetime.now(timezone.utc).timestamp() * 1000)
+ecr = boto3.client("ecr", region_name=region)
 
-def summary(run, kind):
-    arn = f"arn:aws:states:{region}:{account}:execution:bcar-prod-asset-backfill:{run}"
-    try:
-        info = state.describe_execution(executionArn=arn)["status"]
-    except ClientError as error:
-        if error.response["Error"]["Code"] != "ExecutionDoesNotExist":
-            raise
-        info = "NOT_STARTED"
-    key = f"asset-vehicle-queue:{kind}:{run}"
-    rows = read_pages(refs.query, KeyConditionExpression=Key("listingId").eq(key), ProjectionExpression="retryAfter,leaseUntil", ConsistentRead=True)
-    pending = Counter("leased" if row.get("leaseUntil", 0) > now else "retrying" if row.get("retryAfter", 0) > now else "ready" for row in rows)
-    return {"execution":info, "queue":dict(pending)}
-
-def batch_counts(pattern):
-    paginator = batch.get_paginator("list_jobs")
-    rows = [item for page in paginator.paginate(jobQueue="bcar-prod-queue", filters=[{"name":"JOB_NAME", "values":[pattern]}], PaginationConfig={"MaxItems":8}) for item in page["jobSummaryList"]]
-    if not rows:
-        return {}
-    results = {"jobs": Counter(), "photo_log": Counter(), "zip_log": Counter()}
-    for job in batch.describe_jobs(jobs=[item["jobId"] for item in rows])["jobs"]:
-        results["jobs"][job["status"]] += 1
-        stream = job.get("container", {}).get("logStreamName")
-        if not stream:
+def photo_refs(car):
+    checked = set()
+    for order, row in attached_photos(car, refs):
+        try:
+            data = read_data(row["objectKey"])
+        except ClientError as error:
+            if error.response["Error"]["Code"] not in {"404", "NotFound", "NoSuchKey"}:
+                raise
             continue
-        token = None
-        while True:
-            request = {"logGroupName":"/aws/batch/job", "logStreamName":stream, "startFromHead":True}
-            if token:
-                request["nextToken"] = token
-            try:
-                page = logs.get_log_events(**request)
-            except logs.exceptions.ResourceNotFoundException:
-                break
-            for event in page["events"]:
-                entry = event["message"]
-                if match := re.search(r"scanned \d+ rows, archived (\d+) images .*?, (\d+) missing at source, (\d+) URLs outside the allowlist", entry):
-                    for field, amount in zip(("saved", "missing", "excluded"), match.groups()):
-                        results["photo_log"][field] += int(amount)
-                if match := re.search(r"(\d+) non-photo responses at photo URLs", entry):
-                    results["photo_log"]["non_photo"] += int(match.group(1))
-                if "rebuilt inspection view ZIP from R2 original" in entry:
-                    results["zip_log"]["rebuilt"] += 1
-                for reason in ("source HTTP 404", "source HTTP 400", "unsupported_resource_url", "invalid_resource_url", "invalid_resource_type"):
-                    if f"snapshot incomplete ({reason})" in entry:
-                        results["zip_log"][reason] += 1
-            next_token = page.get("nextForwardToken")
-            if next_token == token:
-                break
-            token = next_token
-    return {name:dict(counts) for name, counts in results.items() if counts}
+        if sha256(data).hexdigest() == row["sha256"]:
+            checked.add((order, row["sha256"]))
+    return checked
 
-release = current_release(r2, bucket)
-report_count = sum(bool(re.fullmatch(r"reports/v[a-f0-9]{21}/index\.html", url)) for url in release.routes)
-listing_count = sum(bool(re.fullmatch(r"cars/v[a-f0-9]{21}/index\.html", url)) for url in release.routes)
-ids = build.list_builds_for_project(projectName="bcar-prod-geo-refresh")["ids"][:5]
-builds = sorted(build.batch_get_builds(ids=ids)["builds"], key=lambda job:job["startTime"], reverse=True)
-latest_success = next((item for item in builds if item["buildStatus"] == "SUCCEEDED"), None)
-data = {"photo":summary(photo_run, "photos"), "zip":summary(zip_run, "inspection_report"),
-        "photo_direct":batch_counts("geo-photos-20261213-repair"), "zip_workers":batch_counts("bcar-prod-asset-backfill-prod-geo-zip-repair-20261213-*"),
-        "GEO":{"listings":listing_count, "zip_views":report_count, "latest_build":builds[0]["buildStatus"],
-               "latest_success":latest_success["endTime"].isoformat() if latest_success else None}}
-print("RECOVERY_PROGRESS " + json.dumps(data, sort_keys=True), flush=True)
+deadline = monotonic() + 510
+while monotonic() < deadline:
+    tags = ecr.describe_images(repositoryName="bcar-prod", imageIds=[{"imageTag":"latest"}])["imageDetails"][0]["imageTags"]
+    if "4d849da9b7106e346aa5779fafe1c1bf8532c90f" in tags:
+        break
+    sleep(10)
+else:
+    raise SystemExit("Repair image not active")
+
+queue = "asset-vehicle-queue:photos:prod-asset-repair-20261211"
+rows = list(read_pages(refs.query, KeyConditionExpression=Key("listingId").eq(queue), ConsistentRead=True))
+if len(rows) > 5:
+    raise SystemExit("Queue is larger than the approved remaining group")
+jobs = {}
+for row in rows:
+    now = int(time() * 1000)
+    if row.get("leaseUntil", 0) > now or row.get("retryAfter", 0) < now + 180_000:
+        continue
+    number = row.get("carNumber") or row["referenceId"]
+    car = cars.get_item(Key={"carNumber":number}, ConsistentRead=True).get("Item")
+    if not car or not car.get("isActive") or not car.get("detail"):
+        continue
+    before = photo_refs(car)
+    job = batch.submit_job(jobName=f"geo-photos-20261213-direct-{len(jobs) + 1}", jobQueue="bcar-prod-queue",
+        jobDefinition="bcar-prod-asset-sync-job", containerOverrides={"command": [
+            "--job=asset-sync", "--next=false", "--asset-repair=true",
+            "--bcar.asset.vehicle-source.base-uri=https://thebestcar.kr/car/carView.html",
+            "--bcar.asset.vehicle-source.allowed-image-hosts[0]=image.carmodoo.com",
+            "--car-number=" + number]})
+    jobs[job["jobId"]] = number, car["detailPageNum"], before
+print("PHOTO_DIRECT_SUBMITTED " + json.dumps({"queue":len(rows),"jobs":len(jobs)}), flush=True)
+
+deadline = monotonic() + 430
+while jobs and monotonic() < deadline:
+    statuses = Counter(job["status"] for job in batch.describe_jobs(jobs=list(jobs))["jobs"])
+    if statuses["SUCCEEDED"] + statuses["FAILED"] == len(jobs):
+        break
+    sleep(8)
+else:
+    statuses = Counter(job["status"] for job in batch.describe_jobs(jobs=list(jobs))["jobs"]) if jobs else Counter()
+added = 0
+for number, listing, before in jobs.values():
+    car = cars.get_item(Key={"carNumber":number}, ConsistentRead=True).get("Item")
+    if car and car.get("detail") and car.get("detailPageNum") == listing:
+        added += len(photo_refs(car) - before)
+print("PHOTO_DIRECT_RESULT " + json.dumps({"statuses":dict(statuses), "new_verified_photos":added}, sort_keys=True), flush=True)
