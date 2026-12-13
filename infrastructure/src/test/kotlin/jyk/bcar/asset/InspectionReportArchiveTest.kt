@@ -219,7 +219,10 @@ class InspectionReportArchiveTest {
     @Test
     fun leavesAnOriginalOnlyWhenTheSnapshotDependenciesAreUnsupportedOrMissing() = runTest {
         val saved = mutableListOf<AssetReference>()
-        val collector = snapshotCollector(saved) { throw AssetSourceHttpException(404, null) }
+        val collector = snapshotCollector(saved) { uri ->
+            if (uri.path != "/css/print.css") throw AssetSourceHttpException(404, null)
+            DownloadedAsset(uri, "body {}".encodeToByteArray(), "text/css")
+        }
         val unsafe = original.decodeToString().replace("/css/print.css", "https://other.example/print.css").encodeToByteArray()
         val unsafeReference = archivedOriginal(unsafe)
         val invalid = assertFailsWith<InspectionSnapshotException> { collector.rebuildSnapshot(unsafeReference, unsafe) }
