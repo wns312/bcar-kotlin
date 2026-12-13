@@ -2,6 +2,8 @@
 
 from collections import Counter
 from io import BytesIO
+import hashlib
+import re
 import json
 import time
 from urllib.error import HTTPError, URLError
@@ -103,6 +105,14 @@ def probe(url):
                     key = "html"
                 elif all(32 <= byte < 127 or byte in (10, 13, 9) for byte in body[:512]):
                     key = "text"
+                    phrases = ("not found", "no image", "no photo", "missing", "does not exist", "doesn't exist", "404", "path", "invalid", "error", "access denied", "forbidden", "403", "429", "login", "no such key", "nosuchkey", "no file", "deleted", "data:image", "image/", "base64", "unauthorized", "not exist", "failed")
+                    words = set(re.findall(rb"[a-z]{2,}", prefix))
+                    safe = set(b"file image photo missing no exists exist not found bad invalid request error access denied forbidden failed data jpg jpeg png true false null unavailable resource been uploaded is cannot display sorry requested has deleted the or temporary unsupported html blocked denied exceeded ratelimit required".split())
+                    print("PHOTO_TEXT_SHAPE " + json.dumps({"length":len(body), "sha256":hashlib.sha256(body).hexdigest(),
+                        "phrases":[phrase for phrase in phrases if phrase.encode() in prefix],
+                        "known_tokens":[word.decode() for word in re.findall(rb"[a-z]{2,}", prefix[:160]) if word in safe],
+                        "restricted": bool(words.intersection({b"captcha",b"login",b"blocked",b"unauthorized"})),
+                        "starts_with_angle":prefix.startswith(b"<")}), flush=True)
                 else:
                     key = "other"
                 counts[key] += 1
@@ -123,6 +133,6 @@ for row in rows:
         except ClientError as error:
             if error.response["Error"]["Code"] not in ("404", "NotFound", "NoSuchKey"):
                 raise
-    if not all(probe(urljoin(base, url)) for index, url in enumerate(car["detail"].get("images", [])) if index not in archived):
+    if counts["text"] >= 8 or not all(counts["text"] >= 8 or probe(urljoin(base, url)) for index, url in enumerate(car["detail"].get("images", [])) if index not in archived):
         break
 print("PHOTO_PAYLOAD_AUDIT " + json.dumps({"queue": len(rows), "counts": dict(counts)}, sort_keys=True), flush=True)
