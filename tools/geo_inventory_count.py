@@ -89,6 +89,20 @@ photo_cars = {
     if (number := row.get("carNumber") or row.get("referenceId"))
     if (car := cars.get_item(Key={"carNumber":number}, ConsistentRead=True).get("Item")) and car.get("detail")
 }
+ecr = boto3.client("ecr", region_name=region)
+states = boto3.client("stepfunctions", region_name=region)
+machine = "arn:aws:states:ap-northeast-2:313736530215:stateMachine:bcar-prod-asset-backfill"
+expected_image_tag = "4d849da9b7106e346aa5779fafe1c1bf8532c90f"
+deadline = monotonic() + 450
+while monotonic() < deadline:
+    tags = ecr.describe_images(repositoryName="bcar-prod", imageIds=[{"imageTag":"latest"}])["imageDetails"][0]["imageTags"]
+    definition = json.loads(states.describe_state_machine(stateMachineArn=machine)["definition"])
+    if expected_image_tag in tags and any("snapshotRepair" in choice["Condition"] for choice in definition["States"]["ValidateQueueInput"]["Choices"]):
+        break
+    sleep(12)
+else:
+    raise SystemExit("Production image and state machine did not become ready")
+
 if previous:
     photo_id = batch.submit_job(jobName="geo-photos-20261213-repair", jobQueue="bcar-prod-queue",
         jobDefinition="bcar-prod-asset-shard-job", containerOverrides={"command": [
@@ -147,12 +161,7 @@ if verified["rebuilt"] == 0:
     raise SystemExit("No ZIP verified")
 
 
-states = boto3.client("stepfunctions", region_name=region)
-machine = "arn:aws:states:ap-northeast-2:313736530215:stateMachine:bcar-prod-asset-backfill"
 run = "prod-geo-zip-repair-20261213"
-definition = json.loads(states.describe_state_machine(stateMachineArn=machine)["definition"])
-if not any("snapshotRepair" in choice["Condition"] for choice in definition["States"]["ValidateQueueInput"]["Choices"]):
-    raise SystemExit("Snapshot-only state machine definition is missing")
 execution = states.start_execution(stateMachineArn=machine, name=run,
     input=json.dumps({"mode": "vehicle-queue", "assetKind": "inspection-report", "snapshotRepair": True, "runId": run, "maxConcurrency": 2}))
 print("ZIP_RECOVERY_STARTED " + execution["executionArn"], flush=True)
