@@ -3,6 +3,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
+from hashlib import sha256
 import json
 from time import monotonic, sleep
 
@@ -74,8 +75,9 @@ def verified_photo_count(car):
             if error.response["Error"]["Code"] not in {"404", "NotFound", "NoSuchKey"}:
                 raise
             continue
-        if stored["ContentLength"] == int(row["sizeBytes"]) and stored["Metadata"].get("sha256") == row["sha256"]:
-            found += 1
+        if stored["ContentLength"] > 0 and stored["Metadata"].get("sha256") == row["sha256"]:
+            if sha256(read_data(row["objectKey"])).hexdigest() == row["sha256"]:
+                found += 1
     return found
 
 photos_run = "prod-asset-repair-20261211"
