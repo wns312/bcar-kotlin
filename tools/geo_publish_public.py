@@ -15,6 +15,7 @@ from PIL import Image
 from geo_attach_inspection_archives import (
     REPORT, SNAPSHOT, connect_storage, object_reader, read_verified, snapshot_matches,
 )
+from geo_approval_candidates import SOURCE, approved_group_members, listing_source
 from geo_preview_release import MISSING, current_release, digest, get_optional, id_key, json_bytes, publish, read_body, released_json
 from geo_refresh_preview import HASH, RELEASE_INPUT, listing_for, matching_photos, public_listing_id, release_input, scan_live_inventory
 
@@ -33,7 +34,7 @@ def is_hash(value):
 def read_approvals(client, bucket):
     response = get_optional(client, bucket, APPROVALS)
     if response is None:
-        return {}, None
+        return {}, {}, None
     data = json.loads(read_body(response))
     if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("listings"), dict):
         raise ValueError("Invalid public approval manifest")
@@ -43,6 +44,9 @@ def read_approvals(client, bucket):
         photos = approval.get("photos")
         if not isinstance(photos, list) or not all(is_hash(photo) for photo in photos):
             raise ValueError("Public approval must identify the approved photos by SHA-256")
+        source = approval.get("source")
+        if source is not None and (not isinstance(source, str) or not SOURCE.fullmatch(source)):
+            raise ValueError("Invalid source for a public listing approval")
         report = approval.get("inspection")
         if report is not None:
             if not isinstance(report, dict) or not all(is_hash(report.get(field)) for field in ("originalSha256", "zipSha256")):
@@ -54,7 +58,10 @@ def read_approvals(client, bucket):
                 or len(set(pages)) != len(pages)
             ):
                 raise ValueError("Invalid reviewed inspection pages")
-    return data["listings"], response["ETag"]
+    groups = data.get("groups", {})
+    if not isinstance(groups, dict) or any(not SOURCE.fullmatch(source) or not is_hash(value) for source, value in groups.items()):
+        raise ValueError("Invalid source approval snapshots")
+    return data["listings"], groups, response["ETag"]
 
 
 def approved_report(rows, approval, read_object, assets, source_id):
@@ -102,15 +109,18 @@ def approved_report(rows, approval, read_object, assets, source_id):
     }
 
 
-def prepare_catalog(inventory, approvals, read_object, assets, salt):
+def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None):
     vehicles, pointers, photos, reports = inventory
+    groups = groups or {}
 
     def project(key):
         vehicle = vehicles[key]
         if vehicle.get("isActive") is not True:
             return None
-        approval = approvals.get(public_listing_id(vehicle, salt))
-        if approval is None:
+        source = listing_source(vehicle)
+        public_id = public_listing_id(vehicle, salt)
+        approval = approvals.get(public_id, groups.get(source, {}).get(public_id))
+        if approval is None or approval.get("source", source) != source:
             return None
         authorized = set(approval["photos"])
         matched = matching_photos(vehicle, pointers.get(key), photos.get(key, ()))
@@ -142,11 +152,13 @@ def main():
     _, _, client, bucket = connect_storage(
         options.region, options.cars_table, options.reference_table, options.r2_secret, for_writes=True,
     )
-    approvals, revision = read_approvals(client, bucket)
+    approvals, groups, revision = read_approvals(client, bucket)
+    read_object = object_reader(client, bucket)
+    group_members = approved_group_members(groups, read_object)
     previous = current_release(client, bucket, prefix=PREFIX)
 
     def check_approvals():
-        _, current = read_approvals(client, bucket)
+        _, _, current = read_approvals(client, bucket)
         if current != revision:
             raise ValueError("Public approvals changed during this build. Run it again with the current manifest.")
 
@@ -154,8 +166,11 @@ def main():
         root = Path(directory)
         assets = root / "assets"
         assets.mkdir(mode=0o700)
-        inventory = scan_live_inventory(options.cars_table, options.reference_table, options.region) if approvals else ({}, {}, {}, {})
-        catalog = prepare_catalog(inventory, approvals, object_reader(client, bucket), assets, id_key(client, bucket))
+        inventory = (
+            scan_live_inventory(options.cars_table, options.reference_table, options.region)
+            if approvals or group_members else ({}, {}, {}, {})
+        )
+        catalog = prepare_catalog(inventory, approvals, read_object, assets, id_key(client, bucket), group_members)
         rendered_input = release_input(catalog, {}, {})
         if rendered_input == released_json(client, bucket, previous, RELEASE_INPUT, prefix=PREFIX):
             print("BCAR Motors release is current.")

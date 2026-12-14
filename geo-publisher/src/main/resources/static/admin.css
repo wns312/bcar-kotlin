@@ -46,4 +46,9 @@ td:first-child, th:first-child { text-align: left; }
   background: #fff1e7;
 }
 #photo-exclusions-more { margin-top: 12px; }
+.approval-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+#approval-actions { margin-top: 12px; }
+#approval-actions label { display: flex; align-items: center; gap: 8px; }
+#approval-actions input[type="checkbox"], #approval-candidates input[type="checkbox"] { min-height: 0; }
+#approval-candidates td:nth-child(2), #approval-candidates th:nth-child(2) { text-align: left; }
 [hidden] { display: none !important; }

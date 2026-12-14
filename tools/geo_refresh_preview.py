@@ -19,6 +19,7 @@ from threading import local
 from geo_attach_inspection_archives import (
     REPORT, SNAPSHOT, archive_files, attach_archives, connect_storage, connect_tables, object_reader,
 )
+from geo_approval_candidates import listing_source, prepare_candidates
 from geo_photo_review import review_gallery
 from geo_preview_release import MISSING, current_release, digest, id_key, json_bytes, publish, released_json
 from botocore.exceptions import ClientError
@@ -297,6 +298,7 @@ def prepare_release_inventory(options, read_object, assets, salt, previous, cach
         if listing is None:
             return None
         listing.pop("sourceVehicleNumber")
+        listing["approvalSource"] = listing_source(vehicle)
         choices = reports.get(key, ())
         if not any(row["type"] == SNAPSHOT for row in choices):
             return listing, None, None, False, False
@@ -405,7 +407,10 @@ def main():
         if options.publish:
             photo_exclusions = {"listings": exclusions, "pending": stats["pending"]}
             rendered_input = release_input(catalog, cache, photo_exclusions)
-            if rendered_input == released_json(s3, bucket, previous, RELEASE_INPUT):
+            previous_review = (previous.pointer or {}).get("approvalReview")
+            approval_review = prepare_candidates(s3, bucket, catalog["listings"], previous_review or {})
+            print(f"Public approval review has {sum(group['count'] for group in approval_review.values())} candidates.", flush=True)
+            if approval_review == previous_review and rendered_input == released_json(s3, bucket, previous, RELEASE_INPUT):
                 print(f"Private GEO is current at {len(catalog['listings'])} listings and {reports} ZIP views.", flush=True)
                 return
         source = base / "catalog.json"
@@ -418,7 +423,7 @@ def main():
             (output / RELEASE_INPUT).write_bytes(json_bytes(rendered_input))
             publish(
                 s3, bucket, output, previous=previous, reused_paths=reused_paths,
-                photo_exclusions=photo_exclusions,
+                photo_exclusions=photo_exclusions, approval_review=approval_review,
             )
         print(f"Prepared {len(catalog['listings'])} active listings with archived photos and {reports} inspection reports.")
 

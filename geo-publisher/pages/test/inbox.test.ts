@@ -138,6 +138,35 @@ test("production routes use only the approved release and restrict admin access"
     assert.equal((await production.dispatchFetch(host + "/api/admin/consultations")).status, 401);
     const adminHeaders = { "Cf-Access-Jwt-Assertion": await jwt() };
     assert.equal(await (await production.dispatchFetch(host + "/admin/", { headers: adminHeaders })).text(), "consultation inbox");
+    const source = "thebestcar";
+    const approvalPath = host + "/api/admin/approvals";
+    assert.equal((await production.dispatchFetch(approvalPath)).status, 401);
+    const review = async (value: unknown) => {
+      const contents = JSON.stringify(value);
+      const hash = digest(contents);
+      await bucket.put(`geo-public/review/objects/${hash}`, contents);
+      return hash;
+    };
+    const candidateId = "v" + "a".repeat(21);
+    const candidatePage = await review([{ id: candidateId, name: "예시 모닝", priceManwon: 700, photos: [approved] }]);
+    const revision = await review({source, count: 1, pages: [candidatePage]});
+    await bucket.put("geo-preview/inventory/current.json", JSON.stringify({version: 1, approvalReview: {[source]: {revision, count: 1}}}));
+    const approval = async (fields: Record<string, unknown>) => production.dispatchFetch(approvalPath, {
+      method: "POST", headers: { ...adminHeaders, Origin: host, "Content-Type": "application/json" },
+      body: JSON.stringify({source, revision, action: "approve", scope: "source", confirmed: true, ...fields}),
+    });
+    assert.equal(await bucket.get("geo-public/approvals.json"), null);
+    const candidates = await production.dispatchFetch(approvalPath, { headers: adminHeaders });
+    assert.equal((await candidates.json() as { candidates: { id: string; approved: boolean }[] }).candidates[0].approved, false);
+    assert.equal((await approval({confirmed: false})).status, 400);
+    assert.equal((await approval({revision: hidden})).status, 409);
+    assert.equal((await approval({scope: "listings", page: 0, ids: ["v" + "b".repeat(21)]})).status, 409);
+    assert.equal((await approval({})).status, 200);
+    const saved = await bucket.get("geo-public/approvals.json");
+    assert.equal((await saved!.json() as {groups: Record<string, string>}).groups[source], revision);
+    assert.equal((await approval({action: "revoke", scope: "listings", page: 0, ids: [candidateId]})).status, 200);
+    const revoked = await production.dispatchFetch(approvalPath, { headers: adminHeaders });
+    assert.equal((await revoked.json() as {candidates: {approved: boolean}[]}).candidates[0].approved, false);
     const sent = await production.dispatchFetch(host + "/api/consultations", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Origin": host, "Idempotency-Key": crypto.randomUUID() },

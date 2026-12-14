@@ -227,10 +227,134 @@
     }
   }
 
+  function setupApprovals() {
+    const review = $('#approval-review');
+    const source = $('#approval-source');
+    const status = $('#approval-feedback');
+    const table = $('#approval-candidates');
+    const body = table.tBodies[0];
+    const pagination = $('#approval-pagination');
+    const previous = $('#approval-prev');
+    const next = $('#approval-next');
+    const form = $('#approval-actions');
+    const confirmed = $('#approval-confirm');
+    const buttons = [...form.querySelectorAll('button')];
+    const sourceNames = {
+      thebestcar: '더베스트카', 'carmodoo:no1-kcar': 'No.1 K-CAR', 'carmodoo:jym': '진영민',
+      'carmodoo:mideum': '믿음', 'carmodoo:pocari': '포카리', 'carmodoo:insaeng': '인생',
+      'carmodoo:gojunyong': '고준용', 'carmodoo:eutteum': '으뜸', 'carmodoo:hangisa': '한기사',
+      'carmodoo:suwoncar': '수원카', 'carmodoo:gyeonggicar': '경기카',
+    };
+    const number = new Intl.NumberFormat('ko-KR');
+    let data;
+    let busy = false;
+
+    const selected = () => [...body.querySelectorAll('input:checked')].map(input => input.value);
+    const controls = () => {
+      source.disabled = busy || !data?.groups.length;
+      previous.disabled = busy || !data?.page;
+      next.disabled = busy || !data || data.page + 1 >= data.pages;
+      const ids = selected();
+      for (const button of buttons) {
+        const scope = button.dataset.scope;
+        const action = button.dataset.action;
+        button.disabled = busy || !data?.source || (scope === 'listings' && !ids.length)
+          || (action === 'approve' && !confirmed.checked);
+      }
+    };
+
+    function render(result) {
+      data = result;
+      review.hidden = false;
+      source.replaceChildren(...data.groups.map(group => {
+        const label = sourceNames[group.source] ?? group.source;
+        const option = element('option', `${label} · ${number.format(group.count)}대`);
+        option.value = group.source;
+        return option;
+      }));
+      if (data.source) source.value = data.source;
+      const group = data.groups.find(item => item.source === data.source);
+      const approval = group?.approval === 'current' ? '전체 승인됨' : group?.approval === 'previous' ? '이전 목록 승인됨' : '전체 승인 대기';
+      status.textContent = group ? `${number.format(group.count)}대 · ${approval}` : '다음 GEO 갱신에서 검토할 매물이 준비됩니다.';
+      table.hidden = pagination.hidden = form.hidden = !group;
+      $('#approval-page').textContent = `${data.page + 1} / ${data.pages}`;
+      body.replaceChildren(...data.candidates.map(item => {
+        const row = document.createElement('tr');
+        const id = document.createElement('input');
+        id.type = 'checkbox';
+        id.value = item.id;
+        id.setAttribute('aria-label', `${item.name} ${item.id} 선택`);
+        const selection = document.createElement('td');
+        selection.append(id);
+        const name = element('td', '');
+        const link = element('a', item.name);
+        link.href = 'https://inventory.bcar-geo-inventory-review.pages.dev/cars/' + encodeURIComponent(item.id) + '/';
+        link.target = '_blank';
+        link.rel = 'noopener';
+        name.append(link);
+        const approved = item.approved === null ? '이전 승인 대조' : item.approved ? '승인됨' : '검토 대기';
+        row.append(selection, name, element('td', number.format(item.priceManwon) + '만원'),
+          element('td', number.format(item.photoCount) + '장'), element('td', approved));
+        return row;
+      }));
+      confirmed.checked = false;
+    }
+
+    async function load(key, page = 0) {
+      busy = true;
+      controls();
+      const query = new URLSearchParams({page: String(page)});
+      if (key) query.set('source', key);
+      try {
+        render(await api('approvals?' + query));
+      } catch (code) {
+        if (code !== 404) {
+          review.hidden = false;
+          status.textContent = feedback(code);
+        }
+      } finally {
+        busy = false;
+        controls();
+      }
+    }
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (busy || !data?.source || !event.submitter) return;
+      const { scope, action } = event.submitter.dataset;
+      const ids = selected();
+      busy = true;
+      controls();
+      try {
+        const result = await api('approvals', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({source: data.source, revision: data.revision, page: data.page, ids, scope, action, confirmed: confirmed.checked}),
+        });
+        await load(data.source, data.page);
+        status.textContent = `${number.format(result.count)}대 ${action === 'approve' ? '승인' : '승인 철회'}를 기록했습니다. 다음 운영 갱신에 반영됩니다.`;
+      } catch (code) {
+        if (code === 409) {
+          await load(data.source);
+          status.textContent = '검토 목록이 갱신됐습니다. 현재 목록을 다시 확인해 주세요.';
+        } else status.textContent = feedback(code);
+      } finally {
+        busy = false;
+        controls();
+      }
+    });
+    source.addEventListener('change', () => load(source.value));
+    previous.addEventListener('click', () => load(data.source, data.page - 1));
+    next.addEventListener('click', () => load(data.source, data.page + 1));
+    form.addEventListener('change', controls);
+    body.addEventListener('change', controls);
+    load();
+  }
+
   inboxForm.addEventListener('submit', (event) => { event.preventDefault(); loadInbox(); });
   more.addEventListener('click', () => loadInbox(true));
   reportForm.addEventListener('submit', (event) => { event.preventDefault(); loadReport(); });
   loadInbox();
   loadReport();
   loadPhotoExclusions();
+  setupApprovals();
 })();

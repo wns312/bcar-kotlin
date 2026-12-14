@@ -7,6 +7,7 @@ from pathlib import Path
 from PIL import Image
 
 from geo_attach_inspection_archives import REPORT, SNAPSHOT
+from geo_approval_candidates import approved_group_members, prepare_candidates
 from geo_preview_release import POINTER, current_release, digest, publish
 from geo_publish_public import PREFIX, approved_report, prepare_catalog
 from geo_refresh_preview import public_listing_id
@@ -14,6 +15,39 @@ from test_geo_refresh_preview import Bucket, car
 
 
 class PublicLaunchTest(unittest.TestCase):
+    def test_source_approval_uses_the_reviewed_snapshot_and_pins_the_photos(self):
+        bucket = Bucket()
+        salt = b"x" * 32
+        vehicle = car("example", "333")
+        key = ("thebestcar:333", vehicle["carNumber"])
+        listing = {
+            "publicId": public_listing_id(vehicle, salt),
+            "manufacturer": "기아", "model": "모닝", "priceManwon": 700,
+            "photos": [{"file": "1" * 64 + ".jpg"}], "approvalSource": "thebestcar",
+        }
+        groups = prepare_candidates(bucket, "private", [listing], {})
+        self.assertEqual(1, groups["thebestcar"]["count"])
+        reviewed = groups["thebestcar"]["revision"]
+        read = bucket.objects.__getitem__
+        grants = approved_group_members({"thebestcar": reviewed}, read)
+        current = {"order": 0, "sourceUrl": "/photo.jpg", "contentType": "image/jpeg", "collectedAt": "2026-12-14T00:00:00Z"}
+
+        def inventory(value):
+            photo = dict(current, sha256=value, objectKey=f"assets/sha256/{value[:2]}/{value}")
+            return ({key: vehicle}, {}, {key: [photo]}, {})
+
+        with tempfile.TemporaryDirectory() as directory:
+            assets = Path(directory)
+            self.assertEqual(1, len(prepare_catalog(inventory("1" * 64), {}, read, assets, salt, grants)["listings"]))
+            listing["photos"] = [{"file": "2" * 64 + ".jpg"}]
+            prepare_candidates(bucket, "private", [listing], groups)
+            self.assertEqual([], prepare_catalog(inventory("2" * 64), {}, read, assets, salt, grants)["listings"])
+            self.assertEqual(grants, approved_group_members({"thebestcar": reviewed}, read))
+            revoked = {listing["publicId"]: {"source": "thebestcar", "photos": []}}
+            self.assertEqual([], prepare_catalog(inventory("1" * 64), revoked, read, assets, salt, grants)["listings"])
+            vehicle["detail"]["sourceKey"] = "carmodoo:no1-kcar"
+            self.assertEqual([], prepare_catalog(inventory("1" * 64), {}, read, assets, salt, grants)["listings"])
+
     def test_only_active_listings_with_approved_current_photos_are_projected(self):
         salt = b"x" * 32
         first = car("example-one", "111")
