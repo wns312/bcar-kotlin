@@ -130,9 +130,8 @@ def handler(event, _context):
         completed_id = detail["build-id"].split(":build/")[-1]
         client, bucket = approval_storage()
         return reconcile_approvals(client, bucket, project, completed_id)
-    if event.get("source") == "bcar.approvals":
-        client, bucket = approval_storage()
-        return reconcile_approvals(client, bucket, os.environ["APPROVAL_PROJECT"])
+    if event.get("source") not in ("aws.batch", "aws.events"):
+        return
 
     table = os.environ["REFERENCE_TABLE"]
     project = os.environ["BUILD_PROJECT"]

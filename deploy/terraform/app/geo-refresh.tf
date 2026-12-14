@@ -212,17 +212,23 @@ resource "aws_cloudwatch_event_rule" "geo_reconcile" {
 }
 
 resource "aws_cloudwatch_event_rule" "geo_approvals" {
-  count               = local.geo_refresh ? 1 : 0
-  name                = "${local.geo_name}-approvals"
-  schedule_expression = "rate(1 minute)"
-  tags                = local.tags
+  count = local.geo_refresh ? 1 : 0
+  name  = "${local.geo_name}-approvals"
+  event_pattern = jsonencode({
+    source        = ["aws.codebuild"]
+    "detail-type" = ["CodeBuild Build State Change"]
+    detail = {
+      "project-name" = [aws_codebuild_project.geo_refresh["approval"].name]
+      "build-status" = ["SUCCEEDED", "FAILED", "FAULT", "STOPPED", "TIMED_OUT"]
+    }
+  })
+  tags = local.tags
 }
 
 resource "aws_cloudwatch_event_target" "geo_approvals" {
   count = local.geo_refresh ? 1 : 0
   rule  = aws_cloudwatch_event_rule.geo_approvals[0].name
   arn   = aws_lambda_function.geo_trigger[0].arn
-  input = jsonencode({ source = "bcar.approvals" })
 }
 
 resource "aws_lambda_permission" "geo_approvals" {

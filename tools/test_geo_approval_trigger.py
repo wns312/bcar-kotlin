@@ -1,5 +1,5 @@
-import importlib.util
 import hashlib
+import importlib.util
 import json
 import os
 import unittest
@@ -102,3 +102,14 @@ class ApprovalTriggerTest(unittest.TestCase):
             self.bucket.objects["geo-public/inventory/current.json"] = b'{"approvalRevision":"current"}'
             self.assertEqual("current", trigger.handler(event, None))
             self.builds.start_build.assert_called_once()
+
+    def test_unrelated_events_and_old_timer_do_not_start_approval_work(self):
+        with patch.dict(os.environ, APPROVAL_PROJECT="approval-project"), patch.object(
+            trigger, "approval_storage",
+        ) as storage:
+            trigger.handler({"source": "bcar.approvals"}, None)
+            for project, status in [("collection", "SUCCEEDED"), ("approval-project", "IN_PROGRESS")]:
+                trigger.handler({
+                    "source": "aws.codebuild", "detail": {"project-name": project, "build-status": status},
+                }, None)
+            storage.assert_not_called()

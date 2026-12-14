@@ -26,7 +26,7 @@ test("one wake-up per batch, only for writes to the exact approval manifest", as
   assert.equal(options.method, "POST");
   assert.equal(options.body, undefined);
   assert.equal(options.headers.Authorization, "Bearer test");
-  assert.equal(options.redirect, "error");
+  assert.equal(options.redirect, "manual");
 });
 
 test("failed delivery is rejected so Cloudflare Queues will redeliver it", async t => {

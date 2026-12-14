@@ -16,7 +16,7 @@ export default {
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { Authorization: `Bearer ${env.APPROVAL_TOKEN}` },
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(18000),
     });
     if (response.status !== 204) {
