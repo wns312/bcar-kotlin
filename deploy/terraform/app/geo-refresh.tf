@@ -165,10 +165,11 @@ resource "aws_lambda_function" "geo_trigger" {
 
   environment {
     variables = {
-      REFERENCE_TABLE  = aws_dynamodb_table.asset_references[0].name
-      BUILD_PROJECT    = aws_codebuild_project.geo_refresh["collection"].name
-      APPROVAL_PROJECT = aws_codebuild_project.geo_refresh["approval"].name
-      R2_SECRET        = aws_secretsmanager_secret.asset_r2[0].arn
+      REFERENCE_TABLE      = aws_dynamodb_table.asset_references[0].name
+      BUILD_PROJECT        = aws_codebuild_project.geo_refresh["collection"].name
+      APPROVAL_PROJECT     = aws_codebuild_project.geo_refresh["approval"].name
+      R2_SECRET            = aws_secretsmanager_secret.asset_r2[0].arn
+      APPROVAL_AUTH_SHA256 = var.geo_approval_authorization_sha256
     }
   }
 

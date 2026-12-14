@@ -1,0 +1,18 @@
+{
+  "name": "bcar-geo-approval-events",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-06",
+  "workers_dev": false,
+  "preview_urls": false,
+  "queues": {
+    "consumers": [{
+      "queue": "bcar-geo-approvals",
+      "max_batch_size": 10,
+      "max_batch_timeout": 1,
+      "max_concurrency": 1,
+      "max_retries": 30,
+      "retry_delay": 30,
+      "dead_letter_queue": "bcar-geo-approvals-failed"
+    }]
+  }
+}
