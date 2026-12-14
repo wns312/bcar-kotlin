@@ -39,3 +39,12 @@ export async function verifyAdmin(request: Request, env: Env): Promise<string> {
   }
   return email;
 }
+
+export function protectAdminPage(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "private, no-store");
+  headers.set("X-Robots-Tag", "noindex, nofollow");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+  return new Response(response.body, { status: response.status, headers });
+}

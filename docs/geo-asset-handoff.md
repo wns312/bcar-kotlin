@@ -249,3 +249,10 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 5. **승인 후 고객용 경로를 연다.** 운영 주소, 승인 범위, 검증 결과와 배포 버전을 기록하고 공개 승인을 받는다. 공개 직후 로그인 없이 고객용 페이지와 상담을 다시 확인한다. 비공개 자료 노출이나 상담 접수 실패가 발견되면 운영 주소의 공개 접근을 다시 제한하고 해당 URL과 CDN 캐시를 점검한 뒤 재개 여부를 결정한다.
 
 정식 공개의 완료 기준은 운영 주소에서 승인된 매물을 비로그인으로 열 수 있고, 다음 수집 완료 후 자동 갱신과 상담 접수가 확인되는 것이다. 색인 차단은 검색 등록 단계까지 적용한다. 검색 등록 단계에서 고객용 목록·상세의 색인을 허용하고 운영 도메인의 사이트맵을 Google Search Console, 네이버 서치어드바이저, Bing Webmaster Tools에 제출한다.
+
+### BCAR Motors 운영 배포
+
+- 운영 Pages 프로젝트 `bcarmotors`는 `https://bcarmotors.com`을 사용한다. `GEO_PUBLIC_BUCKET`은 비공개 R2의 `geo-public/inventory/` 릴리스를 읽고, 상담용 `GEO_DB`는 운영 D1 `bcar-motors-inbox`에 연결한다. 초기 검증에서는 `GEO_PUBLIC_LIVE=false`와 Cloudflare Access를 적용한다. 관리자 화면과 API는 기존 GEO 관리자 계정으로 확인한다.
+- 승인 목록은 비공개 R2의 `geo-public/approvals.json`에 `version: 1`과 공개 매물 ID를 키로 쓰는 `listings` 객체로 관리한다. 각 매물에는 승인된 현재 사진의 SHA-256을 `photos`에 넣는다. 승인 범위에 기록부를 포함할 때는 `inspection`에 `originalSha256`, `zipSha256`, 공개 심사를 마친 `pages` 파일명을 기록한다. 각 열람 이미지는 `geo-public/report-pages/`에 SHA-256을 파일명으로 하는 JPG 또는 PNG로 저장한다.
+- 승인 목록이 비어 있으면 매물 0대인 운영본을 게시한다. 현재 활성 목록과 승인 범위를 대조한 뒤 새 릴리스를 한 번에 게시한다. 승인 철회나 판매 종료로 목록에서 빠진 상세·사진 경로는 다음 릴리스에서 제거된다. 사진의 보관 해시가 바뀌거나 기록부 원본·ZIP이 승인된 버전과 달라지면 해당 자료를 검토 대상으로 돌린다.
+- 수집 완료 후 기존 CodeBuild가 운영본과 검토본을 갱신한다. 승인 변경을 바로 반영하려면 `Refresh BCAR Motors inventory` 워크플로를 실행한다. Pages Functions는 저장소에 고정된 Wrangler로 번들하고, 운영 프로젝트의 모든 경로에서 실행되도록 배포한다. Pages 연결 뒤 `bcarmotors.com`의 인증과 HTTPS, 승인된 관리자 접수를 확인한다.

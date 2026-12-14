@@ -1,12 +1,28 @@
-import { verifyAdmin } from "../src/access.ts";
-import { RequestError, serve } from "../src/http.ts";
+import { protectAdminPage, verifyAdmin } from "../src/access.ts";
+import { error, isSiteOrigin, RequestError, serve } from "../src/http.ts";
 import type { Env } from "../src/http.ts";
-import { fromPreview } from "../src/preview.ts";
+import { fromPreview, fromPublic } from "../src/preview.ts";
 
 const readableFiles = new Set(["/", "/styles.css", "/app.js", "/robots.txt", "/sitemap.xml"]);
 const readableSections = /^\/(cars|reports|photos|assets)(?:\/|$)/;
 
+async function serveProduction(request: Request, env: Env, next: () => Promise<Response>): Promise<Response> {
+  if (!isSiteOrigin(request, env)) return error(404, "not_found");
+  const path = new URL(request.url).pathname;
+  const adminPage = path === "/admin" || path.startsWith("/admin/") || path === "/admin.js" || path === "/admin.css";
+  if (env.GEO_PUBLIC_LIVE !== "true" || adminPage) await verifyAdmin(request, env);
+  if (path.startsWith("/api/")) return next();
+  if (request.method !== "GET" && request.method !== "HEAD") return error(405, "method_not_allowed");
+  if (!adminPage && !readableFiles.has(path) && !readableSections.test(path)) return error(404, "not_found");
+  const asset = await fromPublic(env.GEO_PUBLIC_BUCKET, path, request.method === "HEAD");
+  if (!asset) return error(503, "inventory_unavailable");
+  return adminPage ? protectAdminPage(asset) : asset;
+}
+
 export const onRequest: PagesFunction<Env> = ({ request, env, next }) => {
+  if (env.GEO_PUBLIC_BUCKET) {
+    return serve(() => serveProduction(request, env, next));
+  }
   if (!env.GEO_PREVIEW_BUCKET) return next();
   return serve(async () => {
     const admins = (env.ACCESS_ADMIN_EMAILS ?? "").split(",").map(value => value.trim().toLowerCase());

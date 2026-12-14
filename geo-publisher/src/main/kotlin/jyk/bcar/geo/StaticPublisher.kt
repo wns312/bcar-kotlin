@@ -16,6 +16,7 @@ import java.util.concurrent.Executors
 internal class StaticPublisher(
     private val json: ObjectMapper,
     private val privateR2: Boolean = false,
+    private val publicR2: Boolean = false,
     private val openAsset: (String) -> InputStream,
 ) {
     fun write(catalog: PublicCatalog, output: Path, reusedInspectionViews: Set<String> = emptySet()) {
@@ -34,7 +35,7 @@ internal class StaticPublisher(
         val stage = Files.createTempDirectory(parent, ".geo-catalog-")
 
         try {
-            val renderer = SiteRenderer(catalog, json, hideUnavailableReports = privateR2)
+            val renderer = SiteRenderer(catalog, json, hideUnavailableReports = privateR2 || publicR2, publicSite = publicR2)
             val inspectionWriter = ArchivedInspectionPublisher(openAsset)
             for (asset in staticAssets) {
                 copy(stage, asset, resource("static/$asset"))
@@ -42,8 +43,8 @@ internal class StaticPublisher(
             if (catalog.sample) copy(stage, "assets/hero.webp", resource("sample/hero.webp"))
 
             for (photo in catalog.listings.flatMap(PublicListing::photos).distinctBy(PublicPhoto::file)) {
-                if (privateR2) {
-                    require(archivedFile.matches(photo.file) && photo.tile == null) { "Invalid archived preview photo" }
+                if (privateR2 || publicR2) {
+                    require(archivedFile.matches(photo.file) && photo.tile == null) { "Invalid archived photo" }
                 } else {
                     copy(stage, photo.path, openAsset(photo.file))
                 }
@@ -84,7 +85,7 @@ internal class StaticPublisher(
                 writeText(stage, "_geo-listings.json", json.writeValueAsString(catalog.listings.map(PublicListing::id)))
             }
             writeText(stage, "sitemap.xml", renderer.sitemap())
-            if (privateR2) writeText(stage, "robots.txt", "User-agent: *\nDisallow: /\n")
+            if (privateR2 || publicR2) writeText(stage, "robots.txt", "User-agent: *\nDisallow: /\n")
             Files.move(stage, destination)
         } finally {
             if (Files.exists(stage)) {

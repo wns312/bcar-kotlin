@@ -14,7 +14,7 @@ interface SavedRequest {
 }
 
 export async function receiveConsultation(request: Request, env: Env): Promise<Response> {
-  if (env.GEO_INBOX_ENABLED !== "true" || !env.GEO_DB || (!env.ASSETS && !env.GEO_PREVIEW_BUCKET)) return error(503, "inbox_unavailable");
+  if (env.GEO_INBOX_ENABLED !== "true" || !env.GEO_DB) return error(503, "inbox_unavailable");
   if (!isSiteOrigin(request, env)) return error(404, "not_found");
   const key = request.headers.get("Idempotency-Key");
   const body = await readJson(request, 16384);

@@ -83,6 +83,76 @@ function post(path: string, body: unknown, key?: string, origin = host) {
 const inquiry = { listingId: listing, contact: "reply@example.test", message: "가상의 구매 문의입니다." };
 const validEvent = { name: "listing_view", page: "detail", version: 1, listingId: listing };
 
+test("production routes use only the approved release and restrict admin access", async () => {
+  const production = new Miniflare(convertV4MiniflareOptions({
+    modules: true, modulesRoot: temporary, scriptPath: join(temporary, "index.js"),
+    cf: false, compatibilityDate: "2026-12-06",
+    r2Buckets: { GEO_PUBLIC_BUCKET: "test-public-geo" },
+    d1Databases: { GEO_DB: "00000000-0000-4000-8000-000000000003" },
+    bindings: {
+      ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: application, ACCESS_ADMIN_EMAILS: adminEmail,
+      GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true",
+    },
+    outboundService: () => Response.json({ keys: [publicJwk] }),
+    serviceBindings: { ASSETS: () => new Response("old static deployment") },
+  }));
+  const prefix = "geo-public/inventory";
+  const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+  const approved = digest("approved photo");
+  const hidden = digest("private photo");
+  const path = `/photos/${approved}.jpg`;
+  try {
+    const bucket = await production.getR2Bucket("GEO_PUBLIC_BUCKET");
+    const database = (await production.getBindings<{ GEO_DB: D1Database }>()).GEO_DB;
+    const migration = readFileSync(new URL("../migrations/0001_inbox.sql", import.meta.url), "utf8");
+    await database.batch(migration.trim().split(/;\n\s*(?=CREATE )/).map(sql => database.prepare(sql)));
+    const upload = async (value: string) => {
+      const hash = digest(value);
+      await bucket.put(`${prefix}/objects/${hash}`, value);
+      return hash;
+    };
+    for (const [hash, photo] of [[approved, "approved photo"], [hidden, "private photo"]]) {
+      await bucket.put(`assets/sha256/${hash.slice(0, 2)}/${hash}`, photo);
+    }
+    const switchRelease = async (showPhoto: boolean) => {
+      const entries = Object.entries({
+        "index.html": await upload("BCAR Motors"),
+        "admin/index.html": await upload("consultation inbox"),
+        "_geo-listings.json": await upload(JSON.stringify([listing])),
+        ...(showPhoto ? { [path.slice(1)]: approved } : {}),
+      });
+      const grouped = Map.groupBy(entries, ([name]) => digest(name).slice(0, 2));
+      const routes = Object.fromEntries(await Promise.all([...grouped].map(async ([key, group]) =>
+        [key, await upload(JSON.stringify(Object.fromEntries(group)))])));
+      await bucket.put(`${prefix}/current.json`, JSON.stringify({ version: 1, routes }));
+    };
+    await switchRelease(true);
+    const index = await production.dispatchFetch(host + "/");
+    assert.equal(await index.text(), "BCAR Motors");
+    assert.equal(index.headers.get("X-Robots-Tag"), "noindex, nofollow");
+    assert.equal((await production.dispatchFetch("https://legacy.example.test/")).status, 404);
+    assert.equal(await (await production.dispatchFetch(host + path)).text(), "approved photo");
+    assert.equal((await production.dispatchFetch(host + `/photos/${hidden}.jpg`)).status, 404);
+    assert.equal((await production.dispatchFetch(host + "/_geo-listings.json")).status, 404);
+    assert.equal((await production.dispatchFetch(host + "/admin/")).status, 401);
+    assert.equal((await production.dispatchFetch(host + "/api/admin/consultations")).status, 401);
+    const adminHeaders = { "Cf-Access-Jwt-Assertion": await jwt() };
+    assert.equal(await (await production.dispatchFetch(host + "/admin/", { headers: adminHeaders })).text(), "consultation inbox");
+    const sent = await production.dispatchFetch(host + "/api/consultations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Origin": host, "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify(inquiry),
+    });
+    assert.equal(sent.status, 201);
+    const inbox = await production.dispatchFetch(host + "/api/admin/consultations", { headers: adminHeaders });
+    assert.equal((await inbox.json() as { consultations: unknown[] }).consultations.length, 1);
+    await switchRelease(false);
+    assert.equal((await production.dispatchFetch(host + path)).status, 404);
+  } finally {
+    await production.dispose();
+  }
+});
+
 test("authenticated Pages routes reject absent, forged, expired, wrong-audience and non-admin tokens", async () => {
   for (const path of ["/admin", "/admin/", "/admin/index.html", "/api/admin/consultations", "/api/admin/events"]) {
     const anonymous = await runtime.dispatchFetch(host + path);

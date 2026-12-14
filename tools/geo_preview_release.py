@@ -1,4 +1,4 @@
-"""Publish a complete, private GEO release through a single R2 pointer."""
+"""Publish a complete GEO release through a single R2 pointer."""
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -68,27 +68,27 @@ class Release:
     routes: dict
 
 
-def current_release(client, bucket):
-    response = get_optional(client, bucket, POINTER)
+def current_release(client, bucket, *, prefix=PREFIX):
+    response = get_optional(client, bucket, f"{prefix}/current.json")
     if response is None:
         return Release(None, None, {})
     pointer = json.loads(read_body(response))
     if pointer.get("version") != 1 or not isinstance(pointer.get("routes"), dict):
-        raise ValueError("Invalid private GEO release")
+        raise ValueError("Invalid GEO release")
 
     def read_index(digest):
-        return json.loads(read_body(client.get_object(Bucket=bucket, Key=f"{PREFIX}/objects/{digest}")))
+        return json.loads(read_body(client.get_object(Bucket=bucket, Key=f"{prefix}/objects/{digest}")))
 
     with ThreadPoolExecutor(max_workers=24) as pool:
         routes = dict(item for index in pool.map(read_index, pointer["routes"].values()) for item in index.items())
     return Release(pointer, response["ETag"], routes)
 
 
-def released_json(client, bucket, release, path):
+def released_json(client, bucket, release, path, *, prefix=PREFIX):
     digest = release.routes.get(path)
     if digest is None:
         return {}
-    return json.loads(read_body(client.get_object(Bucket=bucket, Key=f"{PREFIX}/objects/{digest}")))
+    return json.loads(read_body(client.get_object(Bucket=bucket, Key=f"{prefix}/objects/{digest}")))
 
 
 def fingerprint(data, content_type):
@@ -144,9 +144,9 @@ def put_large_object(client, bucket, key, data, content_type):
             client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload)
 
 
-def immutable(client, bucket, data, content_type):
+def immutable(client, bucket, data, content_type, *, prefix=PREFIX):
     value = fingerprint(data, content_type)
-    key = f"{PREFIX}/objects/{value}"
+    key = f"{prefix}/objects/{value}"
     if len(data) > PART_SIZE:
         put_large_object(client, bucket, key, data, content_type)
         return value
@@ -160,8 +160,11 @@ def immutable(client, bucket, data, content_type):
     return value
 
 
-def publish(client, bucket, site, *, photo_exclusions=None, previous=None, reused_paths=()):
-    previous = previous if previous is not None else current_release(client, bucket)
+def publish(
+    client, bucket, site, *, photo_exclusions=None, previous=None, reused_paths=(),
+    prefix=PREFIX, photo_routes=None, before_switch=None,
+):
+    previous = previous if previous is not None else current_release(client, bucket, prefix=prefix)
     buckets = {}
     files = sorted(path for path in site.rglob("*") if path.is_file() and path.name != "_routes.json")
 
@@ -169,7 +172,7 @@ def publish(client, bucket, site, *, photo_exclusions=None, previous=None, reuse
         value = fingerprint(data, content_type)
         if previous.routes.get(name) == value:
             return value
-        return immutable(client, bucket, data, content_type)
+        return immutable(client, bucket, data, content_type, prefix=prefix)
 
     def index_file(path):
         name = path.relative_to(site).as_posix()
@@ -182,14 +185,16 @@ def publish(client, bucket, site, *, photo_exclusions=None, previous=None, reuse
         return name, store_file(name, data, content_type)
 
     def store_routes(entry):
-        prefix, routes = entry
+        partition, routes = entry
         data = json_bytes(routes)
-        existing = (previous.pointer or {}).get("routes", {}).get(prefix)
+        existing = (previous.pointer or {}).get("routes", {}).get(partition)
         value = fingerprint(data, "application/json")
-        return prefix, value if existing == value else immutable(client, bucket, data, "application/json")
+        return partition, value if existing == value else immutable(client, bucket, data, "application/json", prefix=prefix)
 
     for name in reused_paths:
         buckets.setdefault(digest(name.encode())[:2], {})[name] = previous.routes[name]
+    for name, hash_value in (photo_routes or {}).items():
+        buckets.setdefault(digest(name.encode())[:2], {})[name] = hash_value
     with ThreadPoolExecutor(max_workers=24) as pool:
         for name, key in pool.map(index_file, files):
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
@@ -201,12 +206,14 @@ def publish(client, bucket, site, *, photo_exclusions=None, previous=None, reuse
 
     pointer = {"version": 1, "routes": routes}
     if previous.pointer == pointer:
-        print("Private GEO release is current.")
+        print("GEO release is current.")
         return False
+    if before_switch is not None:
+        before_switch()
     precondition = {"IfMatch": previous.etag} if previous.etag else {"IfNoneMatch": "*"}
     client.put_object(
-        Bucket=bucket, Key=POINTER, Body=json_bytes(pointer), ContentType="application/json",
+        Bucket=bucket, Key=f"{prefix}/current.json", Body=json_bytes(pointer), ContentType="application/json",
         CacheControl="no-store", **precondition,
     )
-    print(f"Published {len(files) + len(reused_paths) + (photo_exclusions is not None)} private GEO files.")
+    print(f"Published {len(files) + len(reused_paths) + (photo_exclusions is not None)} GEO files.")
     return True
