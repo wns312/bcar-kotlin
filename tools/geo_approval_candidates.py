@@ -1,6 +1,7 @@
 """Store immutable approval candidates from the published private inventory."""
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 
@@ -64,11 +65,9 @@ def approved_group_members(groups, read_object):
         group = review_object(read_object, revision)
         if group["source"] != source:
             raise ValueError("Approval snapshot belongs to another source")
-        members = {
-            row["id"]: {"photos": row["photos"]}
-            for page in group["pages"]
-            for row in review_object(read_object, page)
-        }
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            pages = pool.map(lambda page: review_object(read_object, page), group["pages"])
+            members = {row["id"]: {"photos": row["photos"]} for rows in pages for row in rows}
         if len(members) != group["count"]:
             raise ValueError("Approval snapshot has missing or duplicate listings")
         result[source] = members

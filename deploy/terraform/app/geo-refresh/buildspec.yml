@@ -6,8 +6,11 @@ phases:
       java: corretto21
       python: '3.12'
     commands:
-      - apt-get update
-      - apt-get install --no-install-recommends -y tesseract-ocr tesseract-ocr-kor
+      - |
+        if [ -z "$GEO_APPROVAL_REVISION" ]; then
+          apt-get update
+          apt-get install --no-install-recommends -y tesseract-ocr tesseract-ocr-kor
+        fi
       - python -m pip install boto3==1.44.18 Pillow==13.0.0
   build:
     commands:
@@ -17,5 +20,7 @@ phases:
       - |
         public_status=0
         python tools/geo_publish_public.py || public_status=$?
-        python tools/geo_refresh_preview.py --publish --ocr-limit 300 || exit $?
+        if [ -z "$GEO_APPROVAL_REVISION" ]; then
+          python tools/geo_refresh_preview.py --publish --ocr-limit 300 || exit $?
+        fi
         exit "$public_status"

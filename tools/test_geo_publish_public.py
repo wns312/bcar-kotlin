@@ -1,20 +1,75 @@
 import io
+import json
+import os
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
+from botocore.exceptions import ClientError
 from PIL import Image
 
 from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
-from geo_preview_release import POINTER, current_release, digest, publish
-from geo_publish_public import PREFIX, approved_report, prepare_catalog
+from geo_preview_release import POINTER, current_release, digest, publish, switch_release
+from geo_publish_public import APPROVALS, PREFIX, approved_report, prepare_catalog, publish_inventory
 from geo_refresh_preview import public_listing_id
 from test_geo_refresh_preview import Bucket, car
 
 
 class PublicLaunchTest(unittest.TestCase):
+    def test_racing_releases_succeed_only_if_the_live_pointer_matches(self):
+        storage = Bucket()
+        previous = current_release(storage, "private", prefix=PREFIX)
+        desired = {"version": 1, "routes": {}, "approvalRevision": "current"}
+        self.assertTrue(switch_release(storage, "private", PREFIX, previous, desired, None))
+        self.assertFalse(switch_release(storage, "private", PREFIX, previous, desired, None))
+        with self.assertRaises(ClientError):
+            switch_release(storage, "private", PREFIX, previous, dict(desired, approvalRevision="older"), None)
+
+    def test_repeated_decision_marks_the_new_revision_without_rebuilding_identical_files(self):
+        storage = Bucket()
+        storage.objects[APPROVALS] = b'{"version":1,"listings":{},"updatedAt":1}'
+
+        def render(command, **_):
+            site = Path(command[-1].split('"')[-2])
+            site.mkdir()
+            (site / "_geo-listings.json").write_text("[]")
+
+        def request():
+            revision = digest(storage.objects[APPROVALS])
+            with patch.dict(os.environ, GEO_APPROVAL_REVISION=revision):
+                publish_inventory(None, storage, "private")
+            pointer = json.loads(storage.objects[f"{PREFIX}/current.json"])
+            self.assertEqual(revision, pointer["approvalRevision"])
+            self.assertEqual(0, pointer["listingCount"])
+            return pointer["routes"]
+
+        with patch("geo_publish_public.subprocess.run", side_effect=render) as run:
+            routes = request()
+            storage.objects[APPROVALS] = b'{"version":1,"listings":{},"updatedAt":2}'
+            self.assertEqual(routes, request())
+            run.assert_called_once()
+
+    def test_superseded_request_never_switches_the_release(self):
+        storage = Bucket()
+        storage.objects[APPROVALS] = b'{"version":1,"listings":{}}'
+        with patch.dict(os.environ, GEO_APPROVAL_REVISION="old"):
+            publish_inventory(None, storage, "private")
+        self.assertNotIn(f"{PREFIX}/current.json", storage.objects)
+
+        def change_while_rendering(command, **_):
+            site = Path(command[-1].split('"')[-2])
+            site.mkdir()
+            (site / "_geo-listings.json").write_text("[]")
+            storage.objects[APPROVALS] = b'{"version":1,"listings":{},"updatedAt":2}'
+
+        with patch("geo_publish_public.subprocess.run", side_effect=change_while_rendering):
+            with self.assertRaisesRegex(ValueError, "approvals changed"):
+                publish_inventory(None, storage, "private")
+        self.assertNotIn(f"{PREFIX}/current.json", storage.objects)
+
     def test_source_approval_uses_the_reviewed_snapshot_and_pins_the_photos(self):
         bucket = Bucket()
         salt = b"x" * 32
