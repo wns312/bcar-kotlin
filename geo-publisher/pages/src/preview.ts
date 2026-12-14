@@ -1,7 +1,8 @@
 import { error, RequestError } from "./http.ts";
 import type { Env } from "./http.ts";
 
-const prefix = "geo-preview/inventory";
+const previewPrefix = "geo-preview/inventory";
+const publicPrefix = "geo-public/inventory";
 const fingerprint = /^[0-9a-f]{64}$/;
 const regularPath = /^[a-zA-Z0-9_.\/-]+$/;
 const imageTypes = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" } as const;
@@ -26,6 +27,23 @@ export async function fromPreview(
   pathname: string,
   head = false,
 ): Promise<Response | undefined> {
+  return fromRelease(bucket, pathname, head, previewPrefix);
+}
+
+export async function fromPublic(
+  bucket: R2Bucket | undefined,
+  pathname: string,
+  head = false,
+): Promise<Response | undefined> {
+  return fromRelease(bucket, pathname, head, publicPrefix);
+}
+
+async function fromRelease(
+  bucket: R2Bucket | undefined,
+  pathname: string,
+  head: boolean,
+  prefix: string,
+): Promise<Response | undefined> {
   if (!bucket) return;
   const pointer = await bucket.get(prefix + "/current.json");
   if (!pointer) return;
@@ -36,18 +54,13 @@ export async function fromPreview(
 
   const asset = pathname.slice(1);
   const photo = /^photos\/([a-f0-9]{64})\.(jpg|png|webp)$/.exec(asset);
-  if (photo) {
-    const [, hash, suffix] = photo;
-    const original = await bucket.get(`assets/sha256/${hash.slice(0, 2)}/${hash}`);
-    if (!original) return error(404, "not_found");
-    return objectResponse(original, head, imageTypes[suffix as keyof typeof imageTypes]);
-  }
+  if (photo && prefix === previewPrefix) return photoResponse(bucket, photo, head);
 
   const path = pathname.endsWith("/") ? asset + "index.html" : asset;
   if (!regularPath.test(path) || path.split("/").some(part => !part || part === "." || part === "..")) {
     return error(404, "not_found");
   }
-  const urlWithoutSlash = /^(?:cars|reports)(?:\/[a-z][a-z0-9]{5,23})?$/.test(path);
+  const urlWithoutSlash = /^(?:cars|reports)(?:\/[a-z][a-z0-9]{5,23})?$/.test(path) || path === "admin";
   const key = urlWithoutSlash ? path + "/index.html" : path;
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)));
   const bucketId = hash[0].toString(16).padStart(2, "0");
@@ -58,6 +71,7 @@ export async function fromPreview(
   const routes: unknown = await index.json();
   const objectKey = isRecord(routes) && Object.hasOwn(routes, key) ? routes[key] : null;
   if (typeof objectKey !== "string" || !fingerprint.test(objectKey)) return error(404, "not_found");
+  if (photo) return objectKey === photo[1] ? photoResponse(bucket, photo, head) : error(404, "not_found");
   if (urlWithoutSlash) {
     return new Response(null, { status: 308, headers: { Location: pathname + "/", "Cache-Control": "private, no-store" } });
   }
@@ -66,7 +80,17 @@ export async function fromPreview(
   return objectResponse(object, head);
 }
 
+async function photoResponse(bucket: R2Bucket, photo: RegExpExecArray, head: boolean): Promise<Response> {
+  const [, hash, suffix] = photo;
+  const original = await bucket.get(`assets/sha256/${hash.slice(0, 2)}/${hash}`);
+  if (!original) return error(404, "not_found");
+  return objectResponse(original, head, imageTypes[suffix as keyof typeof imageTypes]);
+}
+
 export async function siteAsset(env: Env, origin: string, path: string): Promise<Response> {
+  if (env.GEO_PUBLIC_BUCKET) {
+    return (await fromPublic(env.GEO_PUBLIC_BUCKET, path)) ?? error(503, "inbox_unavailable");
+  }
   return (await fromPreview(env.GEO_PREVIEW_BUCKET, path)) ??
     (await env.ASSETS?.fetch(new URL(path, origin).href)) ??
     error(503, "inbox_unavailable");

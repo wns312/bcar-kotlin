@@ -129,6 +129,11 @@ def exact_integer(value):
     return None
 
 
+def public_listing_id(vehicle, salt):
+    token = f'{vehicle["carNumber"]}\0{vehicle["detailPageNum"]}'.encode()
+    return "v" + hmac.new(salt, token, hashlib.sha256).hexdigest()[:21]
+
+
 def listing_for(vehicle, photos, salt):
     detail = vehicle.get("detail", {})
     title = (vehicle.get("title") or "").strip()
@@ -151,10 +156,8 @@ def listing_for(vehicle, photos, salt):
         ).isoformat().replace("+00:00", "Z")
     except (KeyError, ValueError):
         return None
-    token = f'{vehicle["carNumber"]}\0{vehicle["detailPageNum"]}'.encode()
-    public_id = "v" + hmac.new(salt, token, hashlib.sha256).hexdigest()[:21]
     return {
-        "publicId": public_id, "active": True, "approvedForPublicDisplay": True,
+        "publicId": public_listing_id(vehicle, salt), "active": True, "approvedForPublicDisplay": True,
         "manufacturer": brand, "model": model, "priceManwon": price, "mileageKm": distance,
         "firstRegistration": registered, "fuel": fuel, "body": body, "verifiedAt": observed,
         "transmission": detail.get("gearBox") or "", "color": detail.get("color") or "",

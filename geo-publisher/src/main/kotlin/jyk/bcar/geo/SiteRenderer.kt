@@ -8,10 +8,15 @@ internal class SiteRenderer(
     private val catalog: PublicCatalog,
     private val json: ObjectMapper,
     private val hideUnavailableReports: Boolean = false,
+    private val publicSite: Boolean = false,
 ) {
     private val templateNames = listOf("page", "home", "inventory", "card", "feature", "detail", "inspection-report")
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
-    private val escapedCatalogLabel = if (catalog.sample) "디자인 시안 · 예시 매물" else "공개 검토본"
+    private val escapedCatalogLabel = when {
+        catalog.sample -> "디자인 시안 · 예시 매물"
+        publicSite -> "BCAR MOTORS"
+        else -> "공개 검토본"
+    }
     private val featured = if (catalog.sample) {
         catalog.listings.firstOrNull { it.id == "p4c8w2" }
     } else {
