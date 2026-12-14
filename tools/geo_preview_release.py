@@ -162,7 +162,7 @@ def immutable(client, bucket, data, content_type, *, prefix=PREFIX):
 
 def publish(
     client, bucket, site, *, photo_exclusions=None, previous=None, reused_paths=(),
-    prefix=PREFIX, photo_routes=None, before_switch=None,
+    prefix=PREFIX, photo_routes=None, before_switch=None, approval_review=None,
 ):
     previous = previous if previous is not None else current_release(client, bucket, prefix=prefix)
     buckets = {}
@@ -205,6 +205,8 @@ def publish(
         routes = dict(pool.map(store_routes, buckets.items()))
 
     pointer = {"version": 1, "routes": routes}
+    if approval_review is not None:
+        pointer["approvalReview"] = approval_review
     if previous.pointer == pointer:
         print("GEO release is current.")
         return False
