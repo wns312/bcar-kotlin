@@ -47,6 +47,25 @@ td:first-child, th:first-child { text-align: left; }
 }
 #photo-exclusions-more { margin-top: 12px; }
 .approval-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+#publication {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  background: #eef5ff;
+  color: #064983;
+  border-radius: 8px;
+}
+#publication[data-stage="complete"] { background: #e9f7ef; color: #0a653e; }
+#publication[data-stage="failed"] { background: #fff1ec; color: #962d18; }
+#publication-detail { display: block; font-size: 0.9rem; }
+#publication a { color: inherit; font-weight: 600; }
 #approval-actions { margin-top: 12px; }
 #approval-actions label { display: flex; align-items: center; gap: 8px; }
 #approval-actions input[type="checkbox"], #approval-candidates input[type="checkbox"] { min-height: 0; }

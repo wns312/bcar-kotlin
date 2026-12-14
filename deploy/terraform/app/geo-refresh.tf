@@ -50,9 +50,16 @@ resource "aws_iam_role_policy" "geo_build" {
   })
 }
 
+# Keep collection and approval builds serial within their own projects.
+# A large ZIP/OCR refresh must not block an approval or withdrawal.
+moved {
+  from = aws_codebuild_project.geo_refresh[0]
+  to   = aws_codebuild_project.geo_refresh["collection"]
+}
+
 resource "aws_codebuild_project" "geo_refresh" {
-  count                  = local.geo_refresh ? 1 : 0
-  name                   = local.geo_name
+  for_each               = local.geo_refresh ? { collection = local.geo_name, approval = "${local.geo_name}-approval" } : {}
+  name                   = each.value
   service_role           = aws_iam_role.geo_build[0].arn
   build_timeout          = 100
   concurrent_build_limit = 1
@@ -129,7 +136,12 @@ resource "aws_iam_role_policy" "geo_trigger" {
       {
         Effect   = "Allow"
         Action   = ["codebuild:StartBuild", "codebuild:ListBuildsForProject", "codebuild:BatchGetBuilds"]
-        Resource = aws_codebuild_project.geo_refresh[0].arn
+        Resource = [for project in aws_codebuild_project.geo_refresh : project.arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = aws_secretsmanager_secret.asset_r2[0].arn
       },
       {
         Effect   = "Allow"
@@ -153,8 +165,10 @@ resource "aws_lambda_function" "geo_trigger" {
 
   environment {
     variables = {
-      REFERENCE_TABLE = aws_dynamodb_table.asset_references[0].name
-      BUILD_PROJECT   = aws_codebuild_project.geo_refresh[0].name
+      REFERENCE_TABLE  = aws_dynamodb_table.asset_references[0].name
+      BUILD_PROJECT    = aws_codebuild_project.geo_refresh["collection"].name
+      APPROVAL_PROJECT = aws_codebuild_project.geo_refresh["approval"].name
+      R2_SECRET        = aws_secretsmanager_secret.asset_r2[0].arn
     }
   }
 
@@ -194,6 +208,29 @@ resource "aws_cloudwatch_event_rule" "geo_reconcile" {
   name                = "${local.geo_name}-reconcile"
   schedule_expression = "rate(5 minutes)"
   tags                = local.tags
+}
+
+resource "aws_cloudwatch_event_rule" "geo_approvals" {
+  count               = local.geo_refresh ? 1 : 0
+  name                = "${local.geo_name}-approvals"
+  schedule_expression = "rate(1 minute)"
+  tags                = local.tags
+}
+
+resource "aws_cloudwatch_event_target" "geo_approvals" {
+  count = local.geo_refresh ? 1 : 0
+  rule  = aws_cloudwatch_event_rule.geo_approvals[0].name
+  arn   = aws_lambda_function.geo_trigger[0].arn
+  input = jsonencode({ source = "bcar.approvals" })
+}
+
+resource "aws_lambda_permission" "geo_approvals" {
+  count         = local.geo_refresh ? 1 : 0
+  statement_id  = "ReconcileApprovals"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.geo_trigger[0].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.geo_approvals[0].arn
 }
 
 resource "aws_cloudwatch_event_target" "geo_collection" {

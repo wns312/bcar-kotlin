@@ -3,6 +3,7 @@ import { error, json, readJson } from "./http.ts";
 const reviewPrefix = "geo-public/review";
 const reviewPointer = "geo-preview/inventory/current.json";
 const approvalsKey = "geo-public/approvals.json";
+const publicPointer = "geo-public/inventory/current.json";
 const sourcePattern = /^(?:thebestcar|carmodoo:[a-z0-9-]+)$/;
 const hashPattern = /^[a-f0-9]{64}$/;
 const idPattern = /^v[a-f0-9]{21}$/;
@@ -58,6 +59,25 @@ async function readApprovals(bucket: R2Bucket) {
   const data = object ? await object.json<ApprovalManifest>() : { version: 1, listings: {}, groups: {} };
   if (data.version !== 1 || !data.listings || Array.isArray(data.listings)) throw new Error("Invalid approvals");
   return { data, etag: object?.httpEtag };
+}
+
+export async function publicationStatus(bucket: R2Bucket): Promise<Response> {
+  const [manifest, pointer] = await Promise.all([bucket.head(approvalsKey), bucket.get(publicPointer)]);
+  const release = await pointer?.json<{ approvalRevision?: string; listingCount?: number }>();
+  const current = {
+    published: release?.listingCount ?? null,
+    requestedAt: manifest?.uploaded.getTime() ?? null,
+    publishedAt: pointer?.uploaded.getTime() ?? null,
+  };
+  if (!manifest) return json({ ...current, stage: "idle" });
+  if (release?.approvalRevision === manifest.etag) return json({ ...current, stage: "complete" });
+
+  const progress = await bucket.get(`geo-public/progress/${manifest.etag}.json`);
+  if (!progress) return json({ ...current, stage: "queued" });
+  const { stage, attempt, done, total, count, at } = await progress.json<{
+    stage: string; attempt: number; done?: number; total?: number; count?: number; at: number;
+  }>();
+  return json({ ...current, stage, attempt, done, total, count, at });
 }
 
 export async function reviewCandidates(request: Request, bucket: R2Bucket): Promise<Response> {

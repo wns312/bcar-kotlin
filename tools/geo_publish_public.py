@@ -4,19 +4,23 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from PIL import Image
 
 from geo_attach_inspection_archives import (
     REPORT, SNAPSHOT, connect_storage, object_reader, read_verified, snapshot_matches,
 )
 from geo_approval_candidates import SOURCE, approved_group_members, listing_source
-from geo_preview_release import MISSING, current_release, digest, get_optional, id_key, json_bytes, publish, read_body, released_json
+from geo_preview_release import (
+    MISSING, current_release, digest, get_optional, id_key, json_bytes, publish, read_body, released_json, switch_release,
+)
 from geo_refresh_preview import HASH, RELEASE_INPUT, listing_for, matching_photos, public_listing_id, release_input, scan_live_inventory
 
 ORIGIN = "https://bcarmotors.com/"
@@ -61,7 +65,7 @@ def read_approvals(client, bucket):
     groups = data.get("groups", {})
     if not isinstance(groups, dict) or any(not SOURCE.fullmatch(source) or not is_hash(value) for source, value in groups.items()):
         raise ValueError("Invalid source approval snapshots")
-    return data["listings"], groups, response["ETag"]
+    return data["listings"], groups, response["ETag"].strip('"')
 
 
 def approved_report(rows, approval, read_object, assets, source_id):
@@ -152,7 +156,32 @@ def main():
     _, _, client, bucket = connect_storage(
         options.region, options.cars_table, options.reference_table, options.r2_secret, for_writes=True,
     )
+    publish_inventory(options, client, bucket)
+
+
+def publish_inventory(options, client, bucket):
     approvals, groups, revision = read_approvals(client, bucket)
+    requested = os.environ.get("GEO_APPROVAL_REVISION")
+    if requested and requested != revision:
+        print("A newer approval request superseded this build.")
+        return
+
+    def progress(stage, **fields):
+        if not revision:
+            return
+        try:
+            client.put_object(
+                Bucket=bucket, Key=f"geo-public/progress/{revision}.json",
+                Body=json_bytes({
+                    "stage": stage, "at": int(time.time() * 1000),
+                    "attempt": int(os.environ.get("GEO_APPROVAL_ATTEMPT", 1)), **fields,
+                }),
+                ContentType="application/json", CacheControl="no-store",
+            )
+        except (ClientError, BotoCoreError):
+            print("Could not record publication progress.", flush=True)
+
+    progress("checking")
     read_object = object_reader(client, bucket)
     group_members = approved_group_members(groups, read_object)
     previous = current_release(client, bucket, prefix=PREFIX)
@@ -173,13 +202,22 @@ def main():
         catalog = prepare_catalog(inventory, approvals, read_object, assets, id_key(client, bucket), group_members)
         rendered_input = release_input(catalog, {}, {})
         if rendered_input == released_json(client, bucket, previous, RELEASE_INPUT, prefix=PREFIX):
+            if revision and previous.pointer.get("approvalRevision") != revision:
+                # The current files already match, including when a decision
+                # was saved again or all the approved vehicles became inactive.
+                ids = released_json(client, bucket, previous, "_geo-listings.json", prefix=PREFIX)
+                pointer = dict(previous.pointer, approvalRevision=revision, listingCount=len(ids))
+                switch_release(client, bucket, PREFIX, previous, pointer, check_approvals)
             print("BCAR Motors release is current.")
             return
+        progress("rendering", count=len(catalog["listings"]))
         source = root / "catalog.json"
         source.write_bytes(json_bytes(catalog))
         output = root / "site"
         arguments = f'--public-r2 "{source}" "{assets}" "{output}"'
         subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
+        listing_count = len(json.loads((output / "_geo-listings.json").read_bytes()))
+        progress("publishing", count=listing_count)
         (output / RELEASE_INPUT).write_bytes(json_bytes(rendered_input))
         photo_routes = {
             f"photos/{photo['file']}": photo["file"].split(".", 1)[0]
@@ -188,9 +226,11 @@ def main():
         publish(
             client, bucket, output, prefix=PREFIX, previous=previous,
             photo_routes=photo_routes, before_switch=check_approvals,
+            approval_revision=revision, listing_count=listing_count,
+            progress=lambda done, total: progress("publishing", count=listing_count, done=done, total=total),
         )
     reports = sum("inspectionReport" in listing for listing in catalog["listings"])
-    print(f"BCAR Motors release has {len(catalog['listings'])} approved listings and {reports} reviewed inspection reports.")
+    print(f"BCAR Motors release has {listing_count} approved listings and {reports} reviewed inspection reports.")
 
 
 if __name__ == "__main__":

@@ -141,6 +141,15 @@ test("production routes use only the approved release and restrict admin access"
     const source = "thebestcar";
     const approvalPath = host + "/api/admin/approvals";
     assert.equal((await production.dispatchFetch(approvalPath)).status, 401);
+    const progressPath = approvalPath + "?status";
+    assert.equal((await production.dispatchFetch(progressPath)).status, 401);
+    const progress = async () => {
+      const reply = await production.dispatchFetch(progressPath, { headers: adminHeaders });
+      assert.equal(reply.status, 200);
+      assert.match(reply.headers.get("cache-control")!, /no-store/);
+      return reply.json() as Promise<{ stage: string; published: number; done: number }>;
+    };
+    assert.equal((await progress()).stage, "idle");
     const review = async (value: unknown) => {
       const contents = JSON.stringify(value);
       const hash = digest(contents);
@@ -164,7 +173,21 @@ test("production routes use only the approved release and restrict admin access"
     assert.equal((await approval({})).status, 200);
     const saved = await bucket.get("geo-public/approvals.json");
     assert.equal((await saved!.json() as {groups: Record<string, string>}).groups[source], revision);
+    assert.equal((await progress()).stage, "queued");
+    const progressKey = `geo-public/progress/${saved!.etag}.json`;
+    await bucket.put(progressKey, JSON.stringify({stage: "publishing", done: 5, total: 10}));
+    assert.equal((await progress()).done, 5);
+    await bucket.put(progressKey, JSON.stringify({stage: "failed"}));
+    assert.equal((await progress()).stage, "failed");
+    const pointer = await (await bucket.get(prefix + "/current.json"))!.json<Record<string, unknown>>();
+    await bucket.put(prefix + "/current.json", JSON.stringify({
+      ...pointer, approvalRevision: saved!.etag, listingCount: 1,
+    }));
+    assert.equal((await progress()).stage, "complete");
+    assert.equal((await progress()).published, 1);
     assert.equal((await approval({action: "revoke", scope: "listings", page: 0, ids: [candidateId]})).status, 200);
+    assert.equal((await progress()).stage, "queued");
+    assert.equal((await progress()).published, 1);
     const revoked = await production.dispatchFetch(approvalPath, { headers: adminHeaders });
     assert.equal((await revoked.json() as {candidates: {approved: boolean}[]}).candidates[0].approved, false);
     const sent = await production.dispatchFetch(host + "/api/consultations", {

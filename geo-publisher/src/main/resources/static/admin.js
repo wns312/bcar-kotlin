@@ -246,8 +246,65 @@
       'carmodoo:suwoncar': '수원카', 'carmodoo:gyeonggicar': '경기카',
     };
     const number = new Intl.NumberFormat('ko-KR');
+    const publication = $('#publication');
+    const resultNote = $('#approval-result');
+    let publicationTimer;
+    let publicationRequest;
+    let trackingPublication = false;
     let data;
     let busy = false;
+
+    function showProgress(state) {
+      const labels = {
+        idle: '승인된 매물이 없습니다',
+        queued: '운영 반영 대기 중',
+        starting: '갱신 작업 시작 중',
+        checking: '판매 상태와 승인한 사진 확인 중',
+        rendering: '매물 페이지 생성 중',
+        publishing: '운영 목록 저장 중',
+        complete: '운영 반영 완료',
+        failed: '운영 반영 실패',
+      };
+      const details = [];
+      if (state.published != null) details.push(`현재 운영 매물 ${number.format(state.published)}대`);
+      if (state.stage === 'complete') {
+        details.push(kst.format(state.publishedAt) + ' 반영');
+      } else if (state.stage === 'failed') {
+        details.push('3회 시도 후 중단됐습니다. 승인 내역을 확인하고 다시 저장해 주세요.');
+      } else if (state.stage !== 'idle') {
+        if (state.attempt > 1) details.push(`${state.attempt}번째 시도`);
+        if (state.count != null) details.push(`반영 예정 ${number.format(state.count)}대`);
+        if (state.total) details.push(`파일 ${number.format(state.done)} / ${number.format(state.total)}개`);
+        details.push(kst.format(state.requestedAt) + ' 요청');
+      }
+      publication.hidden = false;
+      publication.dataset.stage = state.stage;
+      $('#publication-stage').textContent = labels[state.stage] ?? '운영 반영 상태 확인 중';
+      $('#publication-detail').textContent = details.join(' · ');
+    }
+
+    async function refreshProgress() {
+      clearTimeout(publicationTimer);
+      publicationRequest?.abort();
+      if (document.hidden) return;
+      const controller = new AbortController();
+      publicationRequest = controller;
+      let delay = 5000;
+      try {
+        const state = await api('approvals?status', {signal: controller.signal});
+        if (controller.signal.aborted) return;
+        showProgress(state);
+        if (['complete', 'idle', 'failed'].includes(state.stage)) delay = 60000;
+      } catch (code) {
+        if (controller.signal.aborted) return;
+        publication.hidden = false;
+        publication.dataset.stage = 'unavailable';
+        $('#publication-stage').textContent = '운영 반영 상태를 확인할 수 없습니다';
+        $('#publication-detail').textContent = feedback(code);
+        delay = 15000;
+      }
+      publicationTimer = setTimeout(refreshProgress, delay);
+    }
 
     const selected = () => [...body.querySelectorAll('input:checked')].map(input => input.value);
     const controls = () => {
@@ -302,11 +359,17 @@
 
     async function load(key, page = 0) {
       busy = true;
+      resultNote.hidden = true;
       controls();
       const query = new URLSearchParams({page: String(page)});
       if (key) query.set('source', key);
       try {
         render(await api('approvals?' + query));
+        if (!trackingPublication) {
+          trackingPublication = true;
+          document.addEventListener('visibilitychange', refreshProgress);
+          refreshProgress();
+        }
       } catch (code) {
         if (code !== 404) {
           review.hidden = false;
@@ -330,8 +393,12 @@
           method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({source: data.source, revision: data.revision, page: data.page, ids, scope, action, confirmed: confirmed.checked}),
         });
+        showProgress({stage: 'queued', requestedAt: Date.now()});
+        refreshProgress();
         await load(data.source, data.page);
-        status.textContent = `${number.format(result.count)}대 ${action === 'approve' ? '승인' : '승인 철회'}를 기록했습니다. 다음 운영 갱신에 반영됩니다.`;
+        resultNote.textContent = `${number.format(result.count)}대 ${action === 'approve' ? '승인' : '승인 철회'}를 저장했습니다.`;
+        resultNote.hidden = false;
+        review.scrollIntoView({block: 'start'});
       } catch (code) {
         if (code === 409) {
           await load(data.source);

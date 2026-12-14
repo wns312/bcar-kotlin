@@ -163,6 +163,7 @@ def immutable(client, bucket, data, content_type, *, prefix=PREFIX):
 def publish(
     client, bucket, site, *, photo_exclusions=None, previous=None, reused_paths=(),
     prefix=PREFIX, photo_routes=None, before_switch=None, approval_review=None,
+    approval_revision=None, listing_count=None, progress=None,
 ):
     previous = previous if previous is not None else current_release(client, bucket, prefix=prefix)
     buckets = {}
@@ -196,8 +197,10 @@ def publish(
     for name, hash_value in (photo_routes or {}).items():
         buckets.setdefault(digest(name.encode())[:2], {})[name] = hash_value
     with ThreadPoolExecutor(max_workers=24) as pool:
-        for name, key in pool.map(index_file, files):
+        for done, (name, key) in enumerate(pool.map(index_file, files), start=1):
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
+            if progress and (done % 500 == 0 or done == len(files)):
+                progress(done, len(files))
         if photo_exclusions is not None:
             name = "_geo-photo-exclusions.json"
             key = store_file(name, json_bytes(photo_exclusions), "application/json")
@@ -207,15 +210,32 @@ def publish(
     pointer = {"version": 1, "routes": routes}
     if approval_review is not None:
         pointer["approvalReview"] = approval_review
+    if approval_revision is not None:
+        pointer.update(approvalRevision=approval_revision, listingCount=listing_count)
+    if not switch_release(client, bucket, prefix, previous, pointer, before_switch):
+        return False
+    print(f"Published {len(files) + len(reused_paths) + (photo_exclusions is not None)} GEO files.")
+    return True
+
+
+def switch_release(client, bucket, prefix, previous, pointer, before_switch):
     if previous.pointer == pointer:
         print("GEO release is current.")
         return False
     if before_switch is not None:
         before_switch()
     precondition = {"IfMatch": previous.etag} if previous.etag else {"IfNoneMatch": "*"}
-    client.put_object(
-        Bucket=bucket, Key=f"{prefix}/current.json", Body=json_bytes(pointer), ContentType="application/json",
-        CacheControl="no-store", **precondition,
-    )
-    print(f"Published {len(files) + len(reused_paths) + (photo_exclusions is not None)} GEO files.")
+    key = f"{prefix}/current.json"
+    try:
+        client.put_object(
+            Bucket=bucket, Key=key, Body=json_bytes(pointer), ContentType="application/json",
+            CacheControl="no-store", **precondition,
+        )
+    except ClientError as error:
+        # A concurrent collection build can publish the exact same release first.
+        if error.response["Error"]["Code"] not in PRECONDITION_FAILED:
+            raise
+        if json.loads(read_body(client.get_object(Bucket=bucket, Key=key))) != pointer:
+            raise
+        return False
     return True

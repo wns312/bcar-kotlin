@@ -13,6 +13,14 @@
   <h1>GEO 관리자</h1>
   <section id="approval-review" hidden aria-labelledby="approval-title">
     <h2 id="approval-title">매물 공개 승인</h2>
+    <div id="publication" hidden>
+      <div role="status">
+        <strong id="publication-stage"></strong>
+        <span id="publication-detail"></span>
+      </div>
+      <a href="/cars/#inventory" target="_blank" rel="noopener">운영 매물 보기</a>
+    </div>
+    <p id="approval-result" role="status" hidden></p>
     <form id="approval-filter">
       <label for="approval-source">원천</label>
       <select id="approval-source" name="source" disabled></select>
