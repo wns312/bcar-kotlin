@@ -1,5 +1,7 @@
 """Schedule collection refreshes and drain pending public approval changes."""
 
+import hashlib
+import hmac
 import json
 import os
 import time
@@ -43,43 +45,48 @@ def read_state(client, bucket, key):
         raise
 
 
-def reconcile_approvals(client, bucket, project):
+def reconcile_approvals(client, bucket, project, completed_id=None):
     # The conditional manifest write is also the durable queue entry. Only
     # the newest revision needs a release, even after several quick edits.
     try:
         manifest = client.head_object(Bucket=bucket, Key="geo-public/approvals.json")
     except ClientError as error:
         if error.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
-            return
+            return "empty"
         raise
     revision = manifest["ETag"].strip('"')
     progress_key = f"geo-public/progress/{revision}.json"
     pointer = read_state(client, bucket, "geo-public/inventory/current.json")
     if pointer.get("approvalRevision") == revision:
-        return
+        return "current"
 
     recent = builds.list_builds_for_project(projectName=project).get("ids", [])
     attempt = 1
     if recent:
         last = builds.batch_get_builds(ids=recent[:1])["builds"][0]
         if not last["buildComplete"]:
-            return
+            if completed_id and last["id"] == completed_id:
+                # CodeBuild's read API can lag behind its terminal event.
+                raise RuntimeError("Waiting for the terminal CodeBuild state")
+            return "busy"
         if build_value(last, "GEO_APPROVAL_REVISION", None) == revision:
             attempt = int(build_value(last, "GEO_APPROVAL_ATTEMPT", 1)) + 1
             if attempt > 3:
                 # Also covers failures before the publisher starts (e.g. provisioning).
                 if read_state(client, bucket, progress_key).get("stage") != "failed":
                     record_progress(client, bucket, progress_key, "failed", attempt - 1)
-                return
+                return "failed"
     record_progress(client, bucket, progress_key, "starting", attempt)
     build = builds.start_build(
         projectName=project,
+        idempotencyToken=hashlib.sha256(f"{project}:{revision}:{attempt}".encode()).hexdigest(),
         environmentVariablesOverride=[
             {"name": "GEO_APPROVAL_REVISION", "value": revision, "type": "PLAINTEXT"},
             {"name": "GEO_APPROVAL_ATTEMPT", "value": str(attempt), "type": "PLAINTEXT"},
         ],
     )
     print("Started approval release", build["build"]["id"], "attempt", attempt)
+    return "started"
 
 
 def record_progress(client, bucket, key, stage, attempt):
@@ -89,10 +96,42 @@ def record_progress(client, bucket, key, stage, attempt):
     )
 
 
+def notify_approvals(event):
+    expected = os.environ.get("APPROVAL_AUTH_SHA256", "")
+    authorization = (event.get("headers") or {}).get("authorization", "")
+    digest = hashlib.sha256(authorization.encode()).hexdigest()
+    if (
+        event.get("routeKey") != "POST /approvals"
+        or not authorization.startswith("Bearer ")
+        or not hmac.compare_digest(digest, expected)
+    ):
+        return {"statusCode": 403, "body": ""}
+
+    client, bucket = approval_storage()
+    result = reconcile_approvals(client, bucket, os.environ["APPROVAL_PROJECT"])
+    receipt = {"result": result, "receivedAt": int(time.time() * 1000)}
+    client.put_object(
+        Bucket=bucket, Key="geo-public/progress/last-notification.json", Body=json.dumps(receipt).encode(),
+        ContentType="application/json", CacheControl="no-store",
+    )
+    return {"statusCode": 204, "body": ""}
+
+
 def handler(event, _context):
-    if event.get("source") == "bcar.approvals":
+    if "requestContext" in event:
+        return notify_approvals(event)
+    if event.get("source") == "aws.codebuild":
+        detail = event["detail"]
+        project = os.environ["APPROVAL_PROJECT"]
+        if detail["project-name"] != project or detail["build-status"] not in (
+            "SUCCEEDED", "FAILED", "FAULT", "STOPPED", "TIMED_OUT",
+        ):
+            return
+        completed_id = detail["build-id"].split(":build/")[-1]
         client, bucket = approval_storage()
-        return reconcile_approvals(client, bucket, os.environ["APPROVAL_PROJECT"])
+        return reconcile_approvals(client, bucket, project, completed_id)
+    if event.get("source") not in ("aws.batch", "aws.events"):
+        return
 
     table = os.environ["REFERENCE_TABLE"]
     project = os.environ["BUILD_PROJECT"]

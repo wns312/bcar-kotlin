@@ -74,3 +74,13 @@ variable "geo_auto_publish_enabled" {
   type        = bool
   default     = false
 }
+
+variable "geo_approval_authorization_sha256" {
+  description = "SHA-256 of the approval notification Authorization header. The random token is stored only in the queue consumer."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.geo_approval_authorization_sha256 == "" || can(regex("^[0-9a-f]{64}$", var.geo_approval_authorization_sha256))
+    error_message = "Use the SHA-256 digest of the authorization header."
+  }
+}
