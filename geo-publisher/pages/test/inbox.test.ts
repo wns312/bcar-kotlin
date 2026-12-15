@@ -101,6 +101,8 @@ test("production routes use only the approved release and restrict admin access"
   const approved = digest("approved photo");
   const hidden = digest("private photo");
   const path = `/photos/${approved}.jpg`;
+  const report = "reports/v" + "a".repeat(21) + "/index.html";
+  const viewer = digest("verified ZIP viewer");
   try {
     const bucket = await production.getR2Bucket("GEO_PUBLIC_BUCKET");
     const database = (await production.getBindings<{ GEO_DB: D1Database }>()).GEO_DB;
@@ -114,12 +116,15 @@ test("production routes use only the approved release and restrict admin access"
     for (const [hash, photo] of [[approved, "approved photo"], [hidden, "private photo"]]) {
       await bucket.put(`assets/sha256/${hash.slice(0, 2)}/${hash}`, photo);
     }
+    await bucket.put(`geo-preview/inventory/objects/${viewer}`, "verified ZIP viewer", {
+      httpMetadata: { contentType: "text/html; charset=utf-8" },
+    });
     const switchRelease = async (showPhoto: boolean) => {
       const entries = Object.entries({
         "index.html": await upload("BCAR Motors"),
         "admin/index.html": await upload("consultation inbox"),
         "_geo-listings.json": await upload(JSON.stringify([listing])),
-        ...(showPhoto ? { [path.slice(1)]: approved } : {}),
+        ...(showPhoto ? { [path.slice(1)]: approved, [report]: viewer } : {}),
       });
       const grouped = Map.groupBy(entries, ([name]) => digest(name).slice(0, 2));
       const routes = Object.fromEntries(await Promise.all([...grouped].map(async ([key, group]) =>
@@ -132,6 +137,13 @@ test("production routes use only the approved release and restrict admin access"
     assert.equal(index.headers.get("X-Robots-Tag"), "noindex, nofollow");
     assert.equal((await production.dispatchFetch("https://legacy.example.test/")).status, 404);
     assert.equal(await (await production.dispatchFetch(host + path)).text(), "approved photo");
+    const view = await production.dispatchFetch(host + "/" + report);
+    assert.equal(await view.text(), "verified ZIP viewer");
+    assert.match(view.headers.get("Content-Type")!, /text\/html/);
+    assert.equal(view.headers.get("Cache-Control"), "private, no-store");
+    for (const file of ["original.html", "view.html", "inspection.zip"]) {
+      assert.equal((await production.dispatchFetch(host + "/" + report.replace("index.html", file))).status, 404);
+    }
     assert.equal((await production.dispatchFetch(host + `/photos/${hidden}.jpg`)).status, 404);
     assert.equal((await production.dispatchFetch(host + "/_geo-listings.json")).status, 404);
     assert.equal((await production.dispatchFetch(host + "/admin/")).status, 401);
@@ -200,6 +212,7 @@ test("production routes use only the approved release and restrict admin access"
     assert.equal((await inbox.json() as { consultations: unknown[] }).consultations.length, 1);
     await switchRelease(false);
     assert.equal((await production.dispatchFetch(host + path)).status, 404);
+    assert.equal((await production.dispatchFetch(host + "/" + report)).status, 404);
   } finally {
     await production.dispose();
   }

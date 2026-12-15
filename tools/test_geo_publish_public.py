@@ -8,13 +8,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from botocore.exceptions import ClientError
-from PIL import Image
 
 from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
-from geo_preview_release import POINTER, current_release, digest, publish, switch_release
-from geo_publish_public import APPROVALS, PREFIX, approved_report, prepare_catalog, publish_inventory
-from geo_refresh_preview import public_listing_id
+from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, publish, switch_release
+from geo_publish_public import APPROVALS, PREFIX, prepare_catalog, publish_inventory
+from geo_refresh_preview import public_listing_id, report_renderer_digest, report_view
 from test_geo_refresh_preview import Bucket, car
 
 
@@ -129,7 +128,7 @@ class PublicLaunchTest(unittest.TestCase):
             first["isActive"] = False
             self.assertEqual([], prepare_catalog(inventory, approvals, None, Path(assets), salt)["listings"])
 
-    def test_public_report_serves_reviewed_images_for_the_matching_zip_only(self):
+    def test_public_report_follows_listing_approval_and_only_reuses_the_current_verified_zip(self):
         def archive_row(kind, body, date, content_type):
             fingerprint = digest(body)
             return {"type": kind, "sha256": fingerprint, "collectedAt": date, "sizeBytes": len(body),
@@ -140,25 +139,69 @@ class PublicLaunchTest(unittest.TestCase):
         bundle = io.BytesIO()
         with zipfile.ZipFile(bundle, "w") as archive:
             archive.writestr("original.html", original_body)
-            archive.writestr("view.html", b"private view")
+            archive.writestr("view.html", '<iframe sandbox srcdoc="view"></iframe>')
         snapshot_body = bundle.getvalue()
         snapshot = archive_row(SNAPSHOT, snapshot_body, "1", "application/zip")
-        rendered = io.BytesIO()
-        Image.new("RGB", (2, 2)).save(rendered, format="PNG")
-        page = rendered.getvalue()
-        name = digest(page) + ".png"
-        storage = {original["objectKey"]: original_body, snapshot["objectKey"]: snapshot_body, f"geo-public/report-pages/{name}": page}
-        approval = {"originalSha256": original["sha256"], "zipSha256": snapshot["sha256"], "pages": [name]}
+        storage = {original["objectKey"]: original_body, snapshot["objectKey"]: snapshot_body}
+        salt = b"x" * 32
+        vehicle = car("example-one", "111")
+        key = ("thebestcar:111", vehicle["carNumber"])
+        public_id = public_listing_id(vehicle, salt)
+        photo = {"order": 0, "sourceUrl": "/photo.jpg", "sha256": "1" * 64, "contentType": "image/jpeg",
+                 "objectKey": "assets/sha256/11/" + "1" * 64, "collectedAt": "2026-12-13T00:00:00Z"}
+        approval = {public_id: {"photos": [photo["sha256"]]}}
+        rows = [original, snapshot]
+        view_path = f"reports/{public_id}/index.html"
+        preview = Release({}, None, {view_path: "d" * 64})
         with tempfile.TemporaryDirectory() as directory:
             assets = Path(directory)
-            read = storage.__getitem__
-            report = approved_report([original, snapshot], approval, read, assets, "thebestcar:111")
-            self.assertEqual([name], report["pages"])
-            self.assertEqual([name], [path.name for path in assets.iterdir()])
-            self.assertEqual(page, (assets / name).read_bytes())
-            self.assertIsNone(approved_report([original], approval, read, assets, "thebestcar:111"))
-            latest = archive_row(REPORT, b"new private original", "2", "text/html")
-            self.assertIsNone(approved_report([original, snapshot, latest], approval, read, assets, "thebestcar:111"))
+            def catalog(references, grants=approval, reader=storage.__getitem__, cache=None):
+                inventory = ({key: vehicle}, {}, {key: [photo]}, {key: references})
+                return prepare_catalog(inventory, grants, reader, assets, salt, preview=preview, cached=cache)
+
+            self.assertEqual([], catalog(rows, grants={}, reader=None)["listings"])
+            self.assertNotIn("inspectionArchive", catalog([original])["listings"][0])
+            fresh = catalog(rows)
+            listing, = fresh["listings"]
+            self.assertEqual(snapshot["sha256"], listing["inspectionArchive"]["snapshot"]["sha256"])
+            self.assertEqual([], fresh["reusedInspectionViews"])
+            self.assertEqual(snapshot_body, (assets / (snapshot["sha256"] + ".zip")).read_bytes())
+
+            archive, fingerprint, _, _ = report_view(listing, rows, storage.__getitem__, assets, report_renderer_digest(), None, {})
+            cache = {public_id: {"fingerprint": fingerprint, "archive": archive}}
+            reused = catalog(rows, reader=None, cache=cache)
+            self.assertEqual([public_id], reused["reusedInspectionViews"])
+            self.assertEqual(fresh["listings"], reused["listings"])
+            self.assertEqual([], catalog(rows, grants={public_id: {"photos": []}}, reader=None, cache=cache)["listings"])
+            self.assertNotIn("inspectionArchive", catalog([original], reader=None, cache=cache)["listings"][0])
+            latest = archive_row(REPORT, b"new private original", "3", "text/html")
+            storage[latest["objectKey"]] = b"new private original"
+            self.assertNotIn("inspectionArchive", catalog(rows + [latest], cache=cache)["listings"][0])
+            preview.routes.clear()
+            self.assertEqual([], catalog(rows, cache=cache)["reusedInspectionViews"])
+            storage[snapshot["objectKey"]] = b"broken data"
+            self.assertNotIn("inspectionArchive", catalog(rows)["listings"][0])
+            vehicle["isActive"] = False
+            self.assertEqual([], catalog(rows, reader=None)["listings"])
+
+    def test_fresh_reports_and_pinned_reports_share_only_immutable_viewer_files(self):
+        bucket = Bucket()
+        report = "reports/v" + "a" * 21 + "/index.html"
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            viewer = site / report
+            viewer.parent.mkdir(parents=True)
+            viewer.write_text("sandboxed document")
+            publish(bucket, "private", site, prefix=PREFIX)
+            routes = current_release(bucket, "private", prefix=PREFIX).routes
+            self.assertEqual(b"sandboxed document", bucket.objects[f"{PREVIEW}/objects/{routes[report]}"])
+            self.assertNotIn(f"{PREFIX}/objects/{routes[report]}", bucket.objects)
+            self.assertNotIn(POINTER, bucket.objects)
+            viewer.unlink()
+            publish(bucket, "private", site, prefix=PREFIX, report_routes=routes)
+            self.assertEqual(routes, current_release(bucket, "private", prefix=PREFIX).routes)
+            publish(bucket, "private", site, prefix=PREFIX)
+            self.assertNotIn(report, current_release(bucket, "private", prefix=PREFIX).routes)
 
     def test_public_route_revocation_does_not_change_the_preview_release(self):
         bucket = Bucket()

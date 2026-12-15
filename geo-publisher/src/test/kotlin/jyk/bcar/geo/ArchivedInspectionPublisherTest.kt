@@ -93,6 +93,41 @@ class ArchivedInspectionPublisherTest {
     }
 
     @Test
+    fun publicGeoShowsFreshAndPinnedZipViewsAndSkipsBrokenReports() {
+        val zip = snapshot(original)
+        val broken = snapshot(original, "")
+        val paired = InspectionArchiveInput(
+            sourceListingId,
+            originalReference,
+            InspectionArchiveFile("inspection.zip", hash(zip), "application/zip"),
+        )
+        val invalid = paired.copy(snapshot = InspectionArchiveFile("bad.zip", hash(broken), "application/zip"))
+        val input = CatalogInput(
+            SiteInput("https://bcarmotors.com/"),
+            listOf(paired, paired, paired.copy(snapshot = null), invalid).mapIndexed { index, archive ->
+                listing("car10$index", archive).copy(
+                    photos = listOf(PhotoInput("a".repeat(64) + ".jpg", "앞 사진", approvedForPublicDisplay = true)),
+                )
+            },
+        )
+        val catalog = CatalogProjector(inspectionSnapshotsOnly = true).project(input)
+        val output = directory.resolve("public")
+        val files = mapOf("inspection.html" to original, "inspection.zip" to zip, "bad.zip" to broken)
+        val publisher = StaticPublisher(jacksonObjectMapper(), publicR2 = true) { files.getValue(it).inputStream() }
+        publisher.write(catalog, output, setOf("car101"))
+        for (index in 0..3) {
+            val detail = Jsoup.parse(output.resolve("cars/car10$index/index.html").readText())
+            assertEquals(index <= 1, detail.select("#inspection-report iframe.inspection-viewer").isNotEmpty())
+            assertEquals(index == 0, output.resolve("reports/car10$index/index.html").exists())
+        }
+        assertFalse(output.resolve("reports/car100/inspection.html").exists())
+        assertFalse(output.resolve("reports/car100/inspection.zip").exists())
+        assertFailsWith<IllegalArgumentException> {
+            publisher.write(catalog, directory.resolve("invalid"), setOf("car102"))
+        }
+    }
+
+    @Test
     fun rendersOriginalTextWhenOnlyTheOriginalWasCaptured() {
         val output = directory.resolve("original/index.html")
         val publisher = ArchivedInspectionPublisher { original.inputStream() }
@@ -139,13 +174,13 @@ class ArchivedInspectionPublisherTest {
             inspectionArchive = report,
         )
 
-    private fun snapshot(source: ByteArray): ByteArray {
+    private fun snapshot(source: ByteArray, html: String = "<h1>보관된 점검 결과</h1>"): ByteArray {
         val view = Document.createShell("")
         view
             .body()
             .appendElement("iframe")
             .attr("sandbox", "allow-scripts")
-            .attr("srcdoc", "<h1>보관된 점검 결과</h1>")
+            .attr("srcdoc", html)
         val buffer = ByteArrayOutputStream()
         ZipOutputStream(buffer).use { zip ->
             for ((name, data) in listOf("original.html" to source, "view.html" to view.outerHtml().encodeToByteArray())) {

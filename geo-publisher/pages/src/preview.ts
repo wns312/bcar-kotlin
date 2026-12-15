@@ -75,7 +75,9 @@ async function fromRelease(
   if (urlWithoutSlash) {
     return new Response(null, { status: 308, headers: { Location: pathname + "/", "Cache-Control": "private, no-store" } });
   }
-  const object = await bucket.get(prefix + "/objects/" + objectKey);
+  // Only the viewer pinned in this release is shared. Never follow the preview's current index.
+  const viewer = /^reports\/v[a-f0-9]{21}\/index\.html$/.test(key);
+  const object = await bucket.get((viewer ? previewPrefix : prefix) + "/objects/" + objectKey);
   if (!object) throw new RequestError(503, "preview_unavailable");
   return objectResponse(object, head);
 }
