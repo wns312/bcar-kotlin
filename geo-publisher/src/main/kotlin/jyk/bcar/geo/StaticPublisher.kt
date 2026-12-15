@@ -1,6 +1,7 @@
 package jyk.bcar.geo
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import java.io.EOFException
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -12,6 +13,7 @@ import java.util.HexFormat
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.zip.ZipException
 
 internal class StaticPublisher(
     private val json: ObjectMapper,
@@ -25,7 +27,7 @@ internal class StaticPublisher(
                 .filter { it.inspectionArchive?.snapshot != null }
                 .map(PublicListing::id)
                 .toSet()
-            require(privateR2 && zipViews.containsAll(reusedInspectionViews)) {
+            require((privateR2 || publicR2) && zipViews.containsAll(reusedInspectionViews)) {
                 "Reused views must belong to listings with a verified ZIP descriptor"
             }
         }
@@ -51,9 +53,22 @@ internal class StaticPublisher(
             }
             writeText(stage, "index.html", renderer.home())
             writeText(stage, "cars/index.html", renderer.inventory("../"))
-            val writeListing = { listing: PublicListing ->
-                if (listing.id !in reusedInspectionViews) {
-                    listing.inspectionArchive?.let { inspectionWriter.write(it, stage.resolve(listing.inspectionViewerPath)) }
+            val writeListing = { entry: PublicListing ->
+                val listing = if (entry.id in reusedInspectionViews || entry.inspectionArchive == null) {
+                    entry
+                } else {
+                    try {
+                        inspectionWriter.write(entry.inspectionArchive, stage.resolve(entry.inspectionViewerPath))
+                        entry
+                    } catch (failure: Exception) {
+                        // Skip malformed reports, but propagate storage and unexpected failures.
+                        if ((!privateR2 && !publicR2) ||
+                            (failure !is IllegalArgumentException && failure !is ZipException && failure !is EOFException)
+                        ) {
+                            throw failure
+                        }
+                        entry.copy(inspectionArchive = null)
+                    }
                 }
                 val inspectionPages = if (listing.inspectionArchive == null) listing.inspectionReportPages else emptyList()
                 for (page in inspectionPages) {

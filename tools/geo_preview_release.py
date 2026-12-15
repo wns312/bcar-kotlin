@@ -162,7 +162,7 @@ def immutable(client, bucket, data, content_type, *, prefix=PREFIX):
 
 def publish(
     client, bucket, site, *, photo_exclusions=None, previous=None, reused_paths=(),
-    prefix=PREFIX, photo_routes=None, before_switch=None, approval_review=None,
+    prefix=PREFIX, photo_routes=None, report_routes=None, before_switch=None, approval_review=None,
     approval_revision=None, listing_count=None, progress=None,
 ):
     previous = previous if previous is not None else current_release(client, bucket, prefix=prefix)
@@ -173,7 +173,9 @@ def publish(
         value = fingerprint(data, content_type)
         if previous.routes.get(name) == value:
             return value
-        return immutable(client, bucket, data, content_type, prefix=prefix)
+        # Both releases serve a pinned ZIP viewer from the same immutable object store.
+        shared_view = name.startswith("reports/") and name.endswith("/index.html")
+        return immutable(client, bucket, data, content_type, prefix=PREFIX if shared_view else prefix)
 
     def index_file(path):
         name = path.relative_to(site).as_posix()
@@ -194,8 +196,9 @@ def publish(
 
     for name in reused_paths:
         buckets.setdefault(digest(name.encode())[:2], {})[name] = previous.routes[name]
-    for name, hash_value in (photo_routes or {}).items():
-        buckets.setdefault(digest(name.encode())[:2], {})[name] = hash_value
+    for references in (photo_routes, report_routes):
+        for name, hash_value in (references or {}).items():
+            buckets.setdefault(digest(name.encode())[:2], {})[name] = hash_value
     with ThreadPoolExecutor(max_workers=24) as pool:
         for done, (name, key) in enumerate(pool.map(index_file, files), start=1):
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key

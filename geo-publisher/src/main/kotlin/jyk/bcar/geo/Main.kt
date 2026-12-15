@@ -23,15 +23,12 @@ fun main(args: Array<String>) {
     val json = jacksonObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
     val source = if (sample) resource("sample/catalog.json") else Files.newInputStream(Path(args[offset]))
     val input = source.use { json.readValue<CatalogInput>(it) }
-    require(!publicR2 || input.listings.none { it.inspectionArchive != null }) {
-        "Public R2 output accepts reviewed inspection pages only"
-    }
     val catalog = CatalogProjector(
         sample,
         allowMissingPhotos = privateR2,
-        inspectionSnapshotsOnly = privateR2,
+        inspectionSnapshotsOnly = privateR2 || publicR2,
     ).project(input)
-    require(privateR2 || input.reusedInspectionViews.isEmpty()) { "Reused report views require private R2 output" }
+    require(privateR2 || publicR2 || input.reusedInspectionViews.isEmpty()) { "Reused report views require R2 output" }
     val output = Path(args.last())
 
     if (privateR2) {

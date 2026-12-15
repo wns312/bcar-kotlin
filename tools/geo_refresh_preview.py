@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import zlib
 from threading import local
 
 from geo_attach_inspection_archives import (
@@ -280,13 +281,55 @@ def scan_live_inventory(cars_name, references_name, region):
     return vehicles, pointers, photos, reports
 
 
-def prepare_release_inventory(options, read_object, assets, salt, previous, cached):
-    vehicles, pointers, photos, reports = scan_live_inventory(options.cars_table, options.reference_table, options.region)
+def report_renderer_digest():
     root = Path(__file__).resolve().parent.parent
-    renderer_digest = digest(
+    return digest(
         (root / "geo-publisher/src/main/kotlin/jyk/bcar/geo/ArchivedInspectionPublisher.kt").read_bytes()
         + (root / "tools/geo_attach_inspection_archives.py").read_bytes()
     )
+
+
+def report_view(listing, choices, read_object, assets, renderer_digest, previous, cached):
+    """Reuse a rendered ZIP only for this listing and the exact current set of archive references."""
+    if not any(row["type"] == SNAPSHOT and row["contentType"] == "application/zip" for row in choices):
+        return None, None, False, False
+    source_id = listing["sourceListingId"]
+    original = max((row for row in choices if row["type"] == REPORT), key=lambda row: row["collectedAt"], default=None)
+    if not original or original["contentType"] not in ("text/html", "application/xhtml+xml"):
+        return None, None, False, False
+    portable = [
+        [row["type"], row["contentType"], row["sha256"], row["objectKey"], str(row["sizeBytes"]), row["collectedAt"]]
+        for row in choices
+    ]
+    fingerprint = digest(json_bytes([renderer_digest, sorted(portable)]))
+    public_id = listing["publicId"]
+    view_path = f"reports/{public_id}/index.html"
+    prior = cached.get(public_id, {})
+    archive = prior.get("archive", {})
+    snapshot = archive.get("snapshot") or {}
+    if (
+        prior.get("fingerprint") == fingerprint and previous and HASH.fullmatch(previous.routes.get(view_path, ""))
+        and archive.get("sourceListingId") == source_id
+        and archive.get("original", {}).get("sha256") == original["sha256"]
+        and snapshot.get("contentType") == "application/zip"
+        and any(row["type"] == SNAPSHOT and row["contentType"] == "application/zip"
+                and row["sha256"] == snapshot.get("sha256") for row in choices)
+    ):
+        return archive, fingerprint, True, False
+    try:
+        files = archive_files(source_id, choices, read_object, assets, snapshots_only=True)
+    except (ValueError, EOFError, zlib.error):
+        return None, None, False, True
+    except ClientError as error:
+        if error.response["Error"]["Code"] not in MISSING:
+            raise
+        return None, None, False, True
+    return files, fingerprint, False, False
+
+
+def prepare_release_inventory(options, read_object, assets, salt, previous, cached):
+    vehicles, pointers, photos, reports = scan_live_inventory(options.cars_table, options.reference_table, options.region)
+    renderer_digest = report_renderer_digest()
     cache = {}
     reused_paths = []
     reused_ids = []
@@ -300,27 +343,7 @@ def prepare_release_inventory(options, read_object, assets, salt, previous, cach
         listing.pop("sourceVehicleNumber")
         listing["approvalSource"] = listing_source(vehicle)
         choices = reports.get(key, ())
-        if not any(row["type"] == SNAPSHOT for row in choices):
-            return listing, None, None, False, False
-        portable = [
-            [row["type"], row["contentType"], row["sha256"], row["objectKey"], str(row["sizeBytes"]), row["collectedAt"]]
-            for row in choices
-        ]
-        fingerprint = digest(json_bytes([renderer_digest, sorted(portable)]))
-        public_id = listing["publicId"]
-        view_path = f"reports/{public_id}/index.html"
-        prior = cached.get(public_id)
-        if prior and prior["fingerprint"] == fingerprint and view_path in previous.routes:
-            return listing, prior["archive"], fingerprint, True, False
-        try:
-            files = archive_files(key[0], choices, read_object, assets, snapshots_only=True)
-        except ValueError:
-            return listing, None, None, False, True
-        except ClientError as error:
-            if error.response["Error"]["Code"] not in MISSING:
-                raise
-            return listing, None, None, False, True
-        return listing, files, fingerprint, False, False
+        return listing, *report_view(listing, choices, read_object, assets, renderer_digest, previous, cached)
 
     rejected = 0
     with ThreadPoolExecutor(max_workers=24) as pool:
