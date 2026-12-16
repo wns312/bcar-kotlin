@@ -263,6 +263,12 @@
     add(current + 1, '다음');
   }
 
+  function inventoryCount(count) {
+    if (count >= 10000) return Math.floor(count / 10000) + '만+대';
+    if (count >= 1000) return Math.floor(count / 1000) + '천+대';
+    return count + '대';
+  }
+
   async function renderInventory() {
     if (!searchForm) return;
     const revision = ++renderRevision;
@@ -344,8 +350,9 @@
     }
     feedback.hidden = true;
     grid.hidden = false;
-    select('#count').textContent = found + '대';
-    resultsStatus.textContent = title + ' ' + found + '대가 표시됩니다.';
+    const label = savedView ? found + '대' : inventoryCount(found);
+    select('#count').textContent = label;
+    resultsStatus.textContent = title + ' ' + label.replace('+대', ' 대 이상');
     const criteria = [];
     if (keyword) criteria.push('검색어 “' + keyword + '”');
     if (budget) criteria.push(Number(budget).toLocaleString('ko-KR') + '만 원 이하');
@@ -472,8 +479,8 @@
     consultVehicle.replaceChildren(...options);
     if (options.some(o => o.value === selected)) consultVehicle.value = selected;
     select('#consult-matches').textContent = count > 50
-      ? '검색 결과 ' + count.toLocaleString('ko-KR') + '대 중 50대 표시 · 매물번호로 좁혀 보세요.'
-      : '검색 결과 ' + count + '대';
+      ? '검색 결과 ' + inventoryCount(count) + ' 중 50대 표시 · 매물번호로 좁혀 보세요.'
+      : '검색 결과 ' + inventoryCount(count);
   }
 
   async function findConsultVehicles() {

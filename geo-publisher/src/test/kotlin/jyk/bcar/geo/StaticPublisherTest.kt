@@ -120,6 +120,24 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `home and inventory round down large display counts but keep exact pagination and structured data`() {
+        val catalog = CatalogProjector().project(CatalogInput(site, listOf(approved)))
+        val json = jacksonObjectMapper()
+        val cases = mapOf(0 to "0", 999 to "999", 1_000 to "1천+", 9_999 to "9천+", 10_000 to "1만+", 20_045 to "2만+")
+        for ((count, label) in cases) {
+            val listings = List(count) { catalog.listings.first().copy(id = "car${it.toString().padStart(5, '0')}") }
+            val renderer = SiteRenderer(catalog.copy(listings = listings), json)
+            val home = renderer.home()
+            val inventory = renderer.inventory("../")
+            assertTrue("전체 ${label}대</span>" in home)
+            if (count > 12) assertTrue("전체 ${label}대 보기" in home)
+            assertTrue("""id="count">${label}대</span>""" in inventory)
+            if (count > 24) assertTrue("""data-inventory-size="$count"""" in inventory)
+            assertTrue(""""numberOfItems":$count,""" in inventory)
+        }
+    }
+
+    @Test
     fun `inventory embeds only first page and limits the searchable file to public fields`() {
         val candidates = (1..49).map { approved.copy(publicId = "car" + it.toString().padStart(3, '0')) } +
             approved.copy(publicId = "hidden1", active = false)

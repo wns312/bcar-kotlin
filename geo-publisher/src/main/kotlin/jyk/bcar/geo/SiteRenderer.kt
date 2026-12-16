@@ -29,6 +29,11 @@ internal class SiteRenderer(
         catalog.listings.firstOrNull { it.photos.isNotEmpty() }
     }
     private val paged = catalog.listings.size > INVENTORY_PAGE_SIZE
+    private val inventoryCount = when (val count = catalog.listings.size) {
+        in 0..999 -> count.toString()
+        in 1_000..9_999 -> "${count / 1_000}천+"
+        else -> "${count / 10_000}만+"
+    }
     private val consultDisabled = if (catalog.listings.isEmpty()) " disabled" else ""
 
     // Keep the hero separate. Prefer a mix of models, then fill any remaining places in catalog order.
@@ -54,9 +59,9 @@ internal class SiteRenderer(
                 "locality" to SITE_LOCALITY,
                 "homeFeature" to homeFeature(base),
                 "cards" to cards(homeListings(), base, home = true),
-                "total" to number(catalog.listings.size),
+                "total" to inventoryCount,
                 "allListings" to if (catalog.listings.size > HOME_CARD_COUNT) {
-                    """<a class="btn secondary home-all" href="${base}cars/#inventory">전체 ${number(catalog.listings.size)}대 보기</a>"""
+                    """<a class="btn secondary home-all" href="${base}cars/#inventory">전체 ${inventoryCount}대 보기</a>"""
                 } else {
                     ""
                 },
@@ -82,7 +87,7 @@ internal class SiteRenderer(
             base,
             mapOf(
                 "cards" to cards(catalog.listings.take(INVENTORY_PAGE_SIZE), base),
-                "count" to catalog.listings.size.toString(),
+                "count" to inventoryCount,
                 "locality" to SITE_LOCALITY,
                 "catalogLabel" to escapedCatalogLabel,
                 "heroArt" to heroArt(base, hero),
