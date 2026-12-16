@@ -633,6 +633,7 @@
     }, settings);
     targets.forEach(target => observer.observe(target));
   }
+  deferUntilVisible(selectAll('.home-grid img[data-src]'), {rootMargin: '220px 0px'});
   deferUntilVisible(selectAll('.gallery-thumbnail img[data-src]'), {root: select('.gallery-thumbnails'), rootMargin: '0px 48px'});
   deferUntilVisible(selectAll('iframe.inspection-viewer[data-src]'), {rootMargin: '120px'});
 

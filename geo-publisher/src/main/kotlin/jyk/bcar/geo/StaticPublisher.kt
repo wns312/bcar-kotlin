@@ -138,7 +138,7 @@ internal class StaticPublisher(
                 "year" to car.firstRegistration.year,
                 "price" to car.priceManwon,
                 "km" to car.mileageKm,
-                "photo" to car.photos.firstOrNull()?.file,
+                "photo" to car.photos.firstOrNull()?.cardFile(publicR2),
             )
         }
         writeText(stage, "cars/catalog.json", json.writeValueAsString(rows))

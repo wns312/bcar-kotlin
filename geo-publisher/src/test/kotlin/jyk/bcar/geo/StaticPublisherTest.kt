@@ -97,7 +97,7 @@ class StaticPublisherTest {
     }
 
     @Test
-    fun `publishes a separate home with the latest three public listings and a root canonical URL`() {
+    fun `publishes a separate home with public listings separate from the hero and a root canonical URL`() {
         val candidates = (1..4).map { index ->
             approved.copy(publicId = "car42$index", verifiedAt = "2026-12-03T0$index:00:00Z")
         } + approved.copy(publicId = "hidden1", approvedForPublicDisplay = false)
@@ -114,7 +114,7 @@ class StaticPublisherTest {
         assertFalse("id=\"search-form\"" in home)
         assertTrue("id=\"search-form\"" in inventory)
         val listing = Regex("""data-car="([^"]+)"""")
-        assertEquals(listOf("car424", "car423", "car422"), listing.findAll(home).map { it.groupValues[1] }.toList())
+        assertEquals(listOf("car423", "car422", "car421"), listing.findAll(home).map { it.groupValues[1] }.toList())
         assertEquals(listOf("car424", "car423", "car422", "car421"), listing.findAll(inventory).map { it.groupValues[1] }.toList())
         assertTrue("<loc>https://example.test/catalog/</loc>" in output.resolve("sitemap.xml").readText())
     }
@@ -143,6 +143,47 @@ class StaticPublisherTest {
         assertEquals("car049", json.readTree(output.resolve("cars/pages/3.json").readText())[0]["car"].asText())
         assertTrue(output.resolve("cars/car049/index.html").exists())
         assertFalse(output.resolve("cars/pages/4.json").exists())
+    }
+
+    @Test
+    fun `home features twelve different listings without personalized history and cards use prebuilt thumbnails`() {
+        val listings = (1..32).map { index ->
+            val file = index.toString().padStart(64, '0') + ".jpg"
+            approved.copy(
+                publicId = "car" + index.toString().padStart(3, '0'),
+                sourceListingId = "supplier:$index",
+                inspectionArchive = InspectionArchiveInput(
+                    "supplier:$index",
+                    InspectionArchiveFile("inspection.html", "a".repeat(64), "text/html"),
+                    InspectionArchiveFile("inspection.zip", "b".repeat(64), "application/zip"),
+                ),
+                model = if (index < 6) "아반떼" else "모델 $index",
+                photos = listOf(PhotoInput(file, "사진", approvedForPublicDisplay = true)),
+            )
+        }
+        val target = directory.resolve("public")
+        val json = jacksonObjectMapper()
+        val catalog = CatalogProjector().project(CatalogInput(site, listings))
+        val reused = catalog.listings.map { it.id }.toSet()
+        StaticPublisher(json, publicR2 = true) { error("Approved photos and verified reports stay in storage") }
+            .write(catalog, target, reused)
+        val home = target.resolve("index.html").readText()
+        val ids = Regex("""data-car="([^"]+)"""").findAll(home).map { it.groupValues[1] }.toList()
+        assertEquals(12, ids.distinct().size)
+        assertEquals("car006", ids.first())
+        assertFalse("car001" in ids || "최근 확인한 매물" in home)
+        assertTrue("매물 둘러보기" in home && "전체 32대 보기" in home)
+        assertEquals(9, Regex("data-src=").findAll(home).count())
+        assertTrue("<style>" in home && "pretendard.woff2" !in home)
+        val first = listings
+            .first()
+            .photos
+            .first()
+            .file
+        val card = "cards-v1/" + first.substringBefore('.') + ".webp"
+        assertTrue("photos/$card" in target.resolve("cars/index.html").readText())
+        assertEquals(card, json.readTree(target.resolve("cars/catalog.json").readText())[0]["photo"].asText())
+        assertTrue("photos/$first" in target.resolve("cars/car001/index.html").readText())
     }
 
     @Test

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from botocore.exceptions import ClientError
+from PIL import Image
 
 from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
@@ -224,9 +225,14 @@ class PublicLaunchTest(unittest.TestCase):
         business = {"name": "테스트 상사"}
         storage.objects[APPROVALS] = json.dumps({"version": 1, "listings": {}, "business": business}).encode()
         ids = ["v" + ch * 21 for ch in "ab"]
-        photos = [ch * 64 + ".jpg" for ch in "ab"]
+        buffer = io.BytesIO()
+        Image.new("RGB", (4, 4), "red").save(buffer, "JPEG")
+        photo_bytes = buffer.getvalue()
+        fingerprint = digest(photo_bytes)
+        storage.objects[f"assets/sha256/{fingerprint[:2]}/{fingerprint}"] = photo_bytes
+        photos = [fingerprint + ".jpg", "b" * 64 + ".jpg"]
         catalog = {"site": {"business": business}, "reusedInspectionViews": [], "listings": [
-            {"publicId": key, "photos": [{"file": photo}]} for key, photo in zip(ids, photos)
+            {"publicId": key, "photos": [{"file": photo, "approvedForPublicDisplay": True}]} for key, photo in zip(ids, photos)
         ]}
 
         def render(command, **_):
@@ -235,6 +241,9 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual(business["name"], profile["name"])
 
             site.mkdir()
+            (site / "index.html").write_text(f'<img src="./photos/{photos[0]}">')
+            (site / "cars").mkdir()
+            (site / "cars/index.html").write_text("inventory")
             (site / "_geo-listings.json").write_text(json.dumps(ids[:1]))
             if with_viewer:
                 viewer = site / "reports" / ids[0] / "index.html"
@@ -254,6 +263,8 @@ class PublicLaunchTest(unittest.TestCase):
         self.assertEqual(1, release.pointer["listingCount"])
         self.assertIn("photos/" + photos[0], release.routes)
         self.assertNotIn("photos/" + photos[1], release.routes)
+        self.assertIn(f"photos/cards-v1/{fingerprint}.webp", release.routes)
+        self.assertNotIn(f"photos/cards-v1/{'b' * 64}.webp", release.routes)
 
     def test_fresh_reports_and_pinned_reports_share_only_immutable_viewer_files(self):
         bucket = Bucket()
