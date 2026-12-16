@@ -27,13 +27,16 @@ class DraftExtractor : DraftAct<DraftExtractorRequest, List<Car>> {
             input.baseUri,
         )
 
-        return document
+        val cars = document
             .select("table.t_list.mycar tbody tr")
             .mapNotNull { row ->
                 val tds = row.select("td")
                 if (tds.isEmpty()) return@mapNotNull null
                 extractDraftCar(tds)
             }
+        // 검색 결과가 0건인 범위는 요청 자체가 없다. 로그인 화면도 HTTP 200으로 올 수 있다.
+        check(cars.isNotEmpty()) { "Expected a non-empty vehicle list page." }
+        return cars
     }
 
     private fun extractDraftCar(tds: Elements): Car {

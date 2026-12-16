@@ -21,6 +21,7 @@ import jyk.bcar.port.DraftCarSource
 import jyk.bcar.port.TargetCarSite
 import jyk.bcar.repository.CarRepository
 import jyk.bcar.repository.CategoryTreeRepository
+import jyk.bcar.repository.DraftCarRepository
 import jyk.bcar.repository.ExcludedAgencyRepository
 import jyk.bcar.repository.PipelineControlRepository
 import jyk.bcar.repository.UserRepository
@@ -40,7 +41,7 @@ class JobConfiguration {
     fun jobChainDecider(properties: BatchProperties) = DefaultJobChainDecider(properties.detailShards)
 
     @Bean
-    fun collectDraftJob(source: DraftCarSource, cars: CarRepository, control: PipelineControlRepository) =
+    fun collectDraftJob(source: DraftCarSource, cars: DraftCarRepository, control: PipelineControlRepository) =
         CollectDraftJob(source, cars, control)
 
     @Bean

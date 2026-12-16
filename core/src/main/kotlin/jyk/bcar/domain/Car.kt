@@ -121,15 +121,20 @@ data class Car(
             val collectedByNumber = collected.associateBy { it.carNumber }
 
             val upserts = collectedByNumber.values.mapNotNull { fresh ->
-                val old = existingByNumber[fresh.carNumber]
-                val keptDetail = old?.detail?.takeIf { old.isActive && old.detailPageNum == fresh.detailPageNum }
-                (old?.withDraftOf(fresh) ?: fresh).copy(isActive = true, detail = keptDetail).takeIf { it != old }
+                reconcileDraft(existingByNumber[fresh.carNumber], fresh)
             }
             val deactivated = existingByNumber.values
-                .filter { it.isActive && it.carNumber !in collectedByNumber }
-                .map { it.deactivate() }
+                .filter { it.carNumber !in collectedByNumber }
+                .mapNotNull { reconcileDraft(it, null) }
 
             return upserts + deactivated
+        }
+
+        /** 한 차량의 목록 변경만 계산한다. 상세를 읽지 않은 경우에도 변경 판정은 같다. */
+        fun reconcileDraft(old: Car?, fresh: Car?): Car? {
+            if (fresh == null) return old?.takeIf { it.isActive }?.deactivate()
+            val keptDetail = old?.detail?.takeIf { old.isActive && old.detailPageNum == fresh.detailPageNum }
+            return (old?.withDraftOf(fresh) ?: fresh).copy(isActive = true, detail = keptDetail).takeIf { it != old }
         }
     }
 }

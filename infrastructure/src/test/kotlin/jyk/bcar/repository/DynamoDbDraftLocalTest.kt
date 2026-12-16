@@ -1,0 +1,153 @@
+package jyk.bcar.repository
+
+import jyk.bcar.automation.job.CollectDraftJob
+import jyk.bcar.configuration.DynamoDbProperties
+import jyk.bcar.domain.Car
+import jyk.bcar.domain.CarDetail
+import jyk.bcar.domain.UploadStatus
+import jyk.bcar.port.DraftCarSource
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.BillingMode
+import software.amazon.awssdk.services.dynamodb.model.KeyType
+import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
+import java.net.URI
+import java.time.Instant
+import java.util.UUID
+import java.util.function.Consumer
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+
+@EnabledIfEnvironmentVariable(named = "BCAR_DYNAMODB_LOCAL_PORT", matches = "[0-9]{1,5}")
+class DynamoDbDraftLocalTest {
+    private val detail = CarDetail(
+        "category",
+        2000,
+        "2020",
+        100,
+        "white",
+        "auto",
+        "fuel",
+        "p",
+        "no",
+        "r",
+        "2026-12-01",
+        false,
+        false,
+        "/report",
+        listOf("/photo"),
+        "source",
+    )
+
+    @Test
+    fun storesOnlyDraftChangesAndPreservesOtherAttributes() = withLocalTable { client, table, repository ->
+        val saved = sampleDraft("price").copy(
+            detail = detail,
+            detailError = "previous error",
+            assignedUserId = "user",
+            assignedAt = Instant.EPOCH,
+            targetSite = "site",
+            uploadStatus = UploadStatus.UPLOADED,
+            uploadedAt = Instant.EPOCH,
+            uploadError = "upload error",
+            uploadAttempts = 2,
+            externalId = "external",
+            paid = true,
+        )
+        val existing = listOf(
+            saved,
+            saved.copy(carNumber = "same"),
+            saved.copy(carNumber = "relisted", isActive = false),
+            saved.copy(carNumber = "newListing"),
+            saved.copy(carNumber = "inactive", isActive = false),
+        ) + UploadStatus.entries.map { saved.copy(carNumber = it.name, uploadStatus = it) }
+        val source = listOf(
+            sampleDraft("price").copy(price = 123),
+            sampleDraft("same").copy(detailPageNum = saved.detailPageNum),
+            sampleDraft("relisted").copy(detailPageNum = saved.detailPageNum),
+            sampleDraft("newListing"),
+            sampleDraft("insert"),
+        )
+        val extra = mapOf("unknown" to AttributeValue.fromS("preserved"))
+        for (car in existing) client.putItem { it.tableName(table).item(carToItem(car) + extra) }
+        repository.resetDetailChains()
+        val changes = Car.reconcile(existing, source)
+        val snapshot = source.associateBy { it.carNumber }
+        assertEquals(changes.size, repository.reconcileDrafts(snapshot))
+        val expected = (existing + changes).associateBy { it.carNumber }
+        assertEquals(expected, repository.findAll().associateBy { it.carNumber })
+        val raw = client.scan { it.tableName(table) }.items().associateBy { it.getValue("carNumber").s() }
+        for (car in existing) assertEquals(extra["unknown"], raw.getValue(car.carNumber)["unknown"])
+        assertEquals("0", raw.getValue("_control").getValue("detailChainsDone").n())
+        assertEquals(0, repository.reconcileDrafts(snapshot))
+    }
+
+    @Test
+    fun interruptedWritesResumeWithoutResettingTheChainEarly() = withLocalTable { client, table, repository ->
+        val existing = listOf(sampleDraft("a"), sampleDraft("b"))
+        repository.saveAll(existing)
+        repository.markDetailChainDone()
+        val source = DraftCarSource { existing.map { it.copy(price = 2000) } }
+        val failing = object : DynamoDbClient by client {
+            var writes = 0
+
+            override fun updateItem(builder: Consumer<UpdateItemRequest.Builder>): UpdateItemResponse {
+                check(++writes < 2) { "Interrupted write" }
+                return client.updateItem(builder)
+            }
+        }
+        val job = CollectDraftJob(source, DynamoDbCarRepository(DynamoDbProperties(table), failing), repository)
+        assertFailsWith<IllegalStateException> { job.execute() }
+        assertEquals(1, repository.findAll().count { it.price == 2000 })
+        assertEquals(2, repository.markDetailChainDone())
+        CollectDraftJob(source, repository, repository).execute()
+        assertEquals(2, repository.findAll().count { it.price == 2000 })
+        assertEquals(1, repository.markDetailChainDone())
+    }
+
+    @Test
+    fun conditionalUpdatesAcrossMultiplePages() = withLocalTable { _, _, repository ->
+        val active = List(22234) { sampleDraft(it.toString()) }
+        val inactive = (active.size until 56589).map { sampleDraft(it.toString()).copy(isActive = false) }
+        repository.saveAll((active + inactive).map { it.copy(detail = detail) })
+        for (count in listOf(1212, 2424)) {
+            val updated = active.mapIndexed { i, car -> if (i < count) car.copy(price = count) else car }
+            val snapshot = updated.associateBy { it.carNumber }
+            assertEquals(count, repository.reconcileDrafts(snapshot))
+            assertEquals(0, repository.reconcileDrafts(snapshot))
+        }
+    }
+
+    private fun withLocalTable(test: suspend (DynamoDbClient, String, DynamoDbCarRepository) -> Unit) = runBlocking {
+        val port = System.getenv("BCAR_DYNAMODB_LOCAL_PORT").toInt()
+        val table = "draft-test-${UUID.randomUUID()}"
+        DynamoDbClient
+            .builder()
+            .endpointOverride(URI.create("http://127.0.0.1:$port"))
+            .region(Region.AP_NORTHEAST_2)
+            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local")))
+            .build()
+            .use { client ->
+                client.createTable { builder ->
+                    builder
+                        .tableName(table)
+                        .billingMode(BillingMode.PAY_PER_REQUEST)
+                        .attributeDefinitions({ it.attributeName("carNumber").attributeType(ScalarAttributeType.S) })
+                        .keySchema({ it.attributeName("carNumber").keyType(KeyType.HASH) })
+                }
+                try {
+                    test(client, table, DynamoDbCarRepository(DynamoDbProperties(table), client))
+                } finally {
+                    client.deleteTable { it.tableName(table) }
+                }
+            }
+    }
+}

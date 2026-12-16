@@ -7,6 +7,7 @@ import jyk.bcar.domain.SourceAdminUser
 import jyk.bcar.domain.TargetAdminUser
 import jyk.bcar.repository.CarRepository
 import jyk.bcar.repository.CategoryTreeRepository
+import jyk.bcar.repository.DraftCarRepository
 import jyk.bcar.repository.PipelineControlRepository
 import jyk.bcar.repository.UserRepository
 
@@ -45,7 +46,14 @@ internal val nextTargetUser = targetUser.copy(id = "second")
 internal class RecordingCars(
     val cars: List<Car>,
     private val onSave: (List<Car>) -> Unit = {},
-) : CarRepository {
+) : CarRepository,
+    DraftCarRepository {
+    override suspend fun reconcileDrafts(collected: Map<String, Car>): Int {
+        val changes = Car.reconcile(findAll(), collected.values.toList())
+        saveAll(changes)
+        return changes.size
+    }
+
     val writes = mutableListOf<List<Car>>()
     val scans = mutableListOf<Pair<Int, Int>>()
     val saved: List<Car> get() = writes.flatten()

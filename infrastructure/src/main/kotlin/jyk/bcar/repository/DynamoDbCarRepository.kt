@@ -36,6 +36,7 @@ class DynamoDbCarRepository(
     private val properties: DynamoDbProperties,
     private val client: DynamoDbClient = defaultClient(),
 ) : CarRepository,
+    DraftCarRepository,
     PipelineControlRepository,
     CategoryTreeRepository {
     companion object {
@@ -70,6 +71,10 @@ class DynamoDbCarRepository(
     private val objectMapper = jacksonObjectMapper()
         .addMixIn(CategoryTree::class.java, CategoryTreeMixin::class.java)
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+
+    override suspend fun reconcileDrafts(collected: Map<String, Car>): Int = withContext(Dispatchers.IO) {
+        DynamoDbDraftReconciler(client, properties.carsTable).reconcile(collected)
+    }
 
     override suspend fun findAll(segment: Int, totalSegments: Int): List<Car> = withContext(Dispatchers.IO) {
         require(segment in 0 until totalSegments) { "segment=$segment out of range for totalSegments=$totalSegments" }
