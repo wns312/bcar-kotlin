@@ -43,6 +43,60 @@ class AssetArchiveAdaptersTest {
     private val now = Instant.parse("2026-12-04T00:00:00Z")
 
     @Test
+    fun `photo collection writes a private thumbnail once per image version and leaves other assets alone`() = runTest {
+        val objects = FakeR2()
+        val references = FakeDynamoDb()
+        var encodes = 0
+        val storage = R2AssetArchiveStorage(objects.client, "private-archive") {
+            encodes++
+            it.reversedArray()
+        }
+        val repository = DynamoDbAssetReferenceRepository(references.client, "asset-history")
+        val archive = ArchiveAsset({ true }, storage, repository)
+        val first = archive.execute(source, bytes, "image/png")
+        val hash = first.asset.sha256
+        val path = "assets/thumbnails/cards-v1/${hash.take(2)}/$hash.webp"
+        val (put, thumbnail) = objects.items.getValue(path)
+        assertEquals("image/webp", put.contentType())
+        assertEquals(hash, put.metadata()["source-sha256"])
+        assertEquals(sha256Hex(thumbnail), put.metadata()["sha256"])
+        assertContentEquals(bytes.reversedArray(), thumbnail)
+        assertContentEquals(bytes, storage.read(first.asset))
+        archive.execute(source.copy(order = 3), bytes, "image/png")
+        assertEquals(1, encodes)
+        archive.execute(source, byteArrayOf(4, 5, 6), "image/png")
+        assertEquals(2, encodes)
+        assertEquals(4, objects.items.size)
+        val reports = ArchiveAsset({ true }, storage, repository, keyPrefix = "inspection/sha256")
+        reports.execute(source.copy(type = AssetType.PERFORMANCE_REPORT), bytes, "image/png")
+        assertEquals(2, encodes)
+        assertEquals(5, objects.items.size)
+        assertFailsWith<IllegalStateException> {
+            ArchiveAsset({ false }, storage, repository).execute(source, bytes, "image/png")
+        }
+        assertEquals(2, encodes)
+    }
+
+    @Test
+    fun `a thumbnail failure keeps the original and is retried on a repeat collection`() = runTest {
+        val objects = FakeR2()
+        val references = FakeDynamoDb()
+        var fail = true
+        val storage = R2AssetArchiveStorage(objects.client, "private-archive") {
+            if (fail) error("Encoder unavailable")
+            it.reversedArray()
+        }
+        val archive = ArchiveAsset({ true }, storage, DynamoDbAssetReferenceRepository(references.client, "asset-history"))
+        val first = archive.execute(source, bytes, "image/png")
+        assertEquals(1, objects.items.size)
+        assertEquals(1, references.items.size)
+        fail = false
+        assertEquals(first, archive.execute(source, bytes, "image/png"))
+        assertEquals(2, objects.items.size)
+        assertEquals(1, references.items.size)
+    }
+
+    @Test
     fun `retry after DynamoDB failure reuses the R2 object and preserves the first saved timestamp`() = runTest {
         val objects = FakeR2()
         val references = FakeDynamoDb()
@@ -216,7 +270,7 @@ class AssetArchiveAdaptersTest {
 
             doAnswer {
                 val request = it.getArgument<HeadObjectRequest>(0)
-                val (stored, payload) = items.getValue(request.key())
+                val (stored, payload) = items[request.key()] ?: throw S3Exception.builder().statusCode(404).build()
                 assertEquals("private-archive", request.bucket())
                 HeadObjectResponse
                     .builder()

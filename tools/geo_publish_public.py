@@ -179,7 +179,7 @@ def publish_inventory(options, client, bucket):
         published_ids = json.loads((output / "_geo-listings.json").read_bytes())
         listing_count = len(published_ids)
         covers = approved_covers(catalog["listings"], published_ids)
-        hot_paths = prepare_home(output, covers, read_object)
+        hot_paths = prepare_home(output, covers, read_object, client, bucket)
         reports = len(report_routes) + sum(1 for _ in (output / "reports").glob("*/index.html"))
         progress("publishing", count=listing_count)
         (output / RELEASE_INPUT).write_bytes(json_bytes(rendered_input))

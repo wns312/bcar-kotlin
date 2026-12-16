@@ -36,7 +36,11 @@ internal class SiteRenderer(
         val others = catalog.listings.filterNot { it.id == featured?.id }
         val names = mutableSetOf<String>()
         featured?.let { names.add(it.name) }
-        val variety = others.asSequence().filter { names.add(it.name) }.take(HOME_CARD_COUNT).toList()
+        val variety = others
+            .asSequence()
+            .filter { names.add(it.name) }
+            .take(HOME_CARD_COUNT)
+            .toList()
         return (variety.asSequence() + others.asSequence()).distinctBy { it.id }.take(HOME_CARD_COUNT).toList()
     }
 
@@ -220,9 +224,10 @@ internal class SiteRenderer(
     )
 
     private fun cards(listings: List<PublicListing>, base: String, home: Boolean = false): String =
-        listings.mapIndexed { index, listing ->
-            render("card", base, vehicle(listing, base, card = true, deferred = home && index >= 3))
-        }.joinToString("\n")
+        listings
+            .mapIndexed { index, listing ->
+                render("card", base, vehicle(listing, base, card = true, deferred = home && index >= 3))
+            }.joinToString("\n")
 
     private fun homeFeature(base: String): String {
         val listing = featured ?: catalog.listings.firstOrNull() ?: return ""
@@ -286,7 +291,10 @@ internal class SiteRenderer(
         val alt = escape(photo.alt)
         val loading = if (lazy) " loading=\"lazy\"" else " fetchpriority=\"high\""
         val source = if (deferred) "data-src" else "src"
-        val tile = photo.tile ?: return "<img class=\"vehicle-photo vehicle-image\" $source=\"$src\" alt=\"$alt\" decoding=\"async\"$loading>"
+        val tile = photo.tile
+        if (tile == null) {
+            return """<img class="vehicle-photo vehicle-image" $source="$src" alt="$alt" decoding="async"$loading>"""
+        }
         return "<span class=\"vehicle-photo photo-tile ${tile.cssClass}\" role=\"img\" aria-label=\"$alt\" " +
             "style=\"background-image:url('$src')\"></span>"
     }

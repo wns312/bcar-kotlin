@@ -135,7 +135,8 @@ class StaticPublisherTest {
         assertTrue("loading=\"lazy\"" in inventory && "consult-search" in home)
         val rows = json.readTree(output.resolve("cars/catalog.json").readText())
         assertEquals(49, rows.size())
-        assertEquals(setOf("car", "name", "trim", "body", "fuel", "year", "price", "km", "photo"), rows[0].fieldNames().asSequence().toSet())
+        val publicFields = setOf("car", "name", "trim", "body", "fuel", "year", "price", "km", "photo")
+        assertEquals(publicFields, rows[0].fieldNames().asSequence().toSet())
         assertEquals(24, json.readTree(output.resolve("cars/pages/2.json").readText()).size())
         assertEquals("car049", json.readTree(output.resolve("cars/pages/3.json").readText())[0]["car"].asText())
         assertTrue(output.resolve("cars/car049/index.html").exists())
@@ -164,7 +165,11 @@ class StaticPublisherTest {
         assertTrue("매물 둘러보기" in home && "전체 32대 보기" in home)
         assertEquals(9, Regex("data-src=").findAll(home).count())
         assertTrue("<style>" in home && "pretendard.woff2" !in home)
-        val first = listings.first().photos.first().file
+        val first = listings
+            .first()
+            .photos
+            .first()
+            .file
         val card = "cards-v1/" + first.substringBefore('.') + ".webp"
         assertTrue("photos/$card" in target.resolve("cars/index.html").readText())
         assertEquals(card, json.readTree(target.resolve("cars/catalog.json").readText())[0]["photo"].asText())
