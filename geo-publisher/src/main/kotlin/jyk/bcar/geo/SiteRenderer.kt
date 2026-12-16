@@ -391,41 +391,29 @@ internal class SiteRenderer(
             }.joinToString("", "<dl class=\"business-info\">", "</dl>")
     }
 
-    private fun tradeRow(fields: Map<String, String>): String {
-        val trade = fields["trade"]?.takeIf(String::isNotBlank) ?: return ""
-        val dealer = fields["ownerDealer"]?.takeIf { trade == "매매알선" && it.isNotBlank() }
-        val value = if (dealer == null) {
-            escape(trade)
-        } else {
-            """
-            <details class="trade-info">
-            <summary aria-label="매매알선 판매상사 정보" title="판매상사 정보">매매알선<span aria-hidden="true">?</span></summary>
-            <div>판매상사 <strong>${escape(dealer)}</strong></div>
-            </details>
-            """.trimIndent()
-        }
-        return "<div><dt>매매유형</dt><dd>$value</dd></div>"
-    }
-
     private fun sellerDetails(listingFields: Map<String, String>): String {
         val shared = catalog.business
-        val trade = tradeRow(listingFields)
-        val rows = listOf(
-            "매매종사원" to shared["agent"],
-            "사원증번호" to shared["card"],
-            "소속 상사" to shared["name"],
-            "상사 전화" to shared["phone"],
-            "상사 주소" to shared["address"],
-            "매매사업조합" to shared["association"],
-            "조합 전화" to shared["associationPhone"],
-            "조합 주소" to shared["associationAddress"],
-        ).mapNotNull { (label, value) ->
-            value?.takeIf(String::isNotBlank)?.let { "<div><dt>$label</dt><dd>${escape(it)}</dd></div>" }
+        val trade = listingFields["trade"]
+        val groups = listOf(
+            listOf("매매종사원" to shared["agent"], "사원증번호" to shared["card"]),
+            listOf("소속 상사" to shared["name"], "상사 전화" to shared["phone"], "상사 주소" to shared["address"]),
+            listOf(
+                "매매사업조합" to shared["association"],
+                "조합 전화" to shared["associationPhone"],
+                "조합 주소" to shared["associationAddress"],
+            ),
+            listOf("매매유형" to trade, "판매상사" to listingFields["ownerDealer"]?.takeIf { trade == "매매알선" }),
+        )
+        val rows = groups.joinToString("") { fields ->
+            val items = fields.joinToString("") { (label, value) ->
+                if (value.isNullOrBlank()) "" else "<div><dt>$label</dt><dd>${escape(value)}</dd></div>"
+            }
+            if (items.isEmpty()) "" else "<dl>$items</dl>"
         }
-        if (trade.isEmpty() && rows.isEmpty()) return ""
+        if (rows.isEmpty()) return ""
         return """
-            <section class="spec-section seller"><h2>판매자 정보</h2>
-            <dl class="spec-table">$trade${rows.joinToString("")}</dl></section>
+            <section class="seller" aria-labelledby="seller-title"><h2 id="seller-title">판매자 정보</h2>
+            $rows</section>
             """.trimIndent()
     }
 

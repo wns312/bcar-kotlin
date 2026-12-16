@@ -28,7 +28,11 @@ class PublicLaunchTest(unittest.TestCase):
         self.assertEqual({}, trade_details({"tradeType": "직접매도"}, "테스트상사"))
         brokered = {"tradeType": "매매알선", "sellingDealer": "테스트상사"}
         self.assertEqual({}, trade_details(brokered, "테스트상사"))
-        self.assertEqual({"trade": "매매알선"}, trade_details({"tradeType": "매매알선"}, "다른상사"))
+        for invalid in (None, "", "  ", "-", "미확인", "개인", "개인 판매자", "정보 없음", "미정"):
+            self.assertEqual({}, trade_details({"tradeType": "매매알선", "sellingDealer": invalid}, "다른상사"))
+        self.assertEqual({"trade": "매매알선", "ownerDealer": "테스트상사"}, trade_details(brokered, "다른상사"))
+        self.assertEqual({}, trade_details(brokered, "테스트 상사"))
+        self.assertEqual({}, trade_details(brokered, ""))
 
     def test_scheduled_and_manual_publications_include_visit_tracking(self):
         catalog = prepare_catalog(({}, {}, {}, {}), {}, None, None, b"x" * 32)
@@ -92,6 +96,7 @@ class PublicLaunchTest(unittest.TestCase):
         bucket = Bucket()
         salt = b"x" * 32
         vehicle = car("example", "333")
+        vehicle["detail"].update(tradeType="직접매도", sellingDealer="더베스트자동차")
         key = ("thebestcar:333", vehicle["carNumber"])
         listing = {
             "publicId": public_listing_id(vehicle, salt),
@@ -126,6 +131,7 @@ class PublicLaunchTest(unittest.TestCase):
         first = car("example-one", "111")
         second = car("example-two", "222")
         first["detail"]["images"].append("/new-photo.jpg")
+        first["detail"].update(tradeType="매매알선", sellingDealer="테스트상사")
         vehicles = {
             ("thebestcar:111", first["carNumber"]): first,
             ("thebestcar:222", second["carNumber"]): second,
@@ -185,7 +191,11 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual([], catalog([snapshot])["listings"])
             vehicle["detail"].update(presentationNumber="제시-001", hasSeizure=False, hasMortgage=True)
             seller = {"source": "thebestcar", "fields": {"agent": "이전 담당자", "trade": "직접매도", "options": "내비,열선"}}
-            self.assertEqual({}, catalog(rows, sellers={public_id: seller})["listings"][0]["seller"])
+            with patch("geo_publish_public.report_view") as verify:
+                for fields in ({}, {"tradeType": "매매알선"}, {"tradeType": "직접매도", "sellingDealer": "다른상사"}):
+                    vehicle["detail"].update(fields)
+                    self.assertEqual([], catalog(rows, sellers={public_id: seller})["listings"])
+                verify.assert_not_called()
             vehicle["detail"].update(tradeType="매매알선", sellingDealer="테스트상사")
             with_seller, = catalog(rows, sellers={public_id: seller})["listings"]
             self.assertEqual("제시-001", with_seller["presentationNumber"])
@@ -208,6 +218,11 @@ class PublicLaunchTest(unittest.TestCase):
             reused = catalog(rows, reader=None, cache=cache)
             self.assertEqual([public_id], reused["reusedInspectionViews"])
             self.assertEqual(fresh["listings"], reused["listings"])
+            vehicle["detail"].pop("sellingDealer")
+            incomplete = catalog(rows, reader=None, cache=cache)
+            self.assertEqual([], incomplete["listings"])
+            self.assertEqual([], incomplete["reusedInspectionViews"])
+            vehicle["detail"]["sellingDealer"] = "테스트상사"
             self.assertEqual([], catalog(rows, grants={public_id: {"photos": []}}, reader=None, cache=cache)["listings"])
             self.assertEqual([], catalog([original], reader=None, cache=cache)["listings"])
             latest = archive_row(REPORT, b"new private original", "3", "text/html")

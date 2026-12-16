@@ -61,11 +61,16 @@ def trade_details(detail, business_name):
     trade = detail.get("tradeType")
     dealer = detail.get("sellingDealer")
     dealer = dealer.strip() if isinstance(dealer, str) else ""
-    same_business = bool(dealer) and "".join(dealer.split()) == "".join(business_name.split())
+    normalized = "".join(dealer.split())
+    if not business_name.strip() or normalized in {"개인", "개인판매자", "개인소유", "없음", "미확인", "미정", "정보없음"}:
+        return {}
+    if not any(char.isalpha() for char in normalized):
+        return {}
+    same_business = normalized == "".join(business_name.split())
     if trade == "직접매도":
         return {"trade": trade} if same_business else {}
     if trade == "매매알선" and not same_business:
-        return {"trade": trade, "ownerDealer": dealer} if dealer else {"trade": trade}
+        return {"trade": trade, "ownerDealer": dealer}
     return {}
 
 
@@ -76,6 +81,8 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
     cached = cached or {}
     renderer_digest = report_renderer_digest()
     profile = json.loads(BUSINESS_DEFAULTS.read_text(encoding="utf-8")) | (business or {})
+
+    missing_trade = object()
 
     def project(key):
         vehicle = vehicles[key]
@@ -91,6 +98,10 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
         listing = listing_for(vehicle, [(order, row) for order, row in matched if row["sha256"] in authorized], salt)
         if listing is None:
             return None
+        detail = vehicle["detail"]
+        listing["seller"] = trade_details(detail, profile["name"])
+        if not listing["seller"]:
+            return missing_trade
         listing.pop("sourceVehicleNumber")
         archive, _, reused, _ = report_view(
             listing, reports.get(key, ()), read_object, assets, renderer_digest, preview, cached,
@@ -98,23 +109,26 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
         if not archive or not archive.get("snapshot"):
             return None
         listing["inspectionArchive"] = archive
-        detail = vehicle["detail"]
         listing["registrationNumber"] = vehicle["carNumber"]
         listing["presentationNumber"] = detail.get("presentationNumber")
         for field in ("hasSeizure", "hasMortgage"):
             if isinstance(detail.get(field), bool):
                 listing[field] = detail[field]
-        listing["seller"] = trade_details(detail, profile["name"])
         seller = (sellers or {}).get(public_id)
         if seller and seller.get("source") == source:
             listing["options"] = seller["fields"].get("options", "").split(",")
         return listing, reused
 
+    projected = []
+    excluded = 0
     with ThreadPoolExecutor(max_workers=16) as pool:
-        projected = sorted(
-            (item for item in pool.map(project, vehicles) if item is not None),
-            key=lambda item: item[0]["publicId"],
-        )
+        for item in pool.map(project, vehicles):
+            if item is missing_trade:
+                excluded += 1
+            elif item is not None:
+                projected.append(item)
+    projected.sort(key=lambda item: item[0]["publicId"])
+    print(f"Excluded for missing or conflicting trade information: {excluded} (before ZIP checks).")
     return {
         "site": {"baseUrl": ORIGIN, "consultationInbox": True, "analyticsEnabled": True, "business": profile},
         "listings": [listing for listing, _ in projected],
@@ -209,8 +223,6 @@ def publish_inventory(options, client, bucket):
         if viewers != {f"reports/{public_id}/index.html" for public_id in published}:
             raise ValueError("Every public listing must have exactly one verified ZIP viewer")
         reports = len(viewers)
-        trade_count = sum(1 for row in catalog["listings"] if row["publicId"] in published and row.get("seller", {}).get("trade"))
-        print(f"Collected trade type available for {trade_count}/{listing_count} public listings.")
         covers = approved_covers(catalog["listings"], published)
         hot_paths = prepare_home(output, covers, read_object)
         progress("publishing", count=listing_count)

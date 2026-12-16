@@ -62,7 +62,12 @@ internal class StaticPublisher(
             val catalog = if (publicR2) {
                 input.copy(
                     listings = input.listings.filter { entry ->
-                        entry.inspectionArchive?.snapshot != null && renderReport(entry).inspectionArchive != null
+                        val tradeReady = when (entry.seller["trade"]) {
+                            "직접매도" -> !input.business["name"].isNullOrBlank()
+                            "매매알선" -> !entry.seller["ownerDealer"].isNullOrBlank()
+                            else -> false
+                        }
+                        tradeReady && entry.inspectionArchive?.snapshot != null && renderReport(entry).inspectionArchive != null
                     },
                 )
             } else {

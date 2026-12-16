@@ -114,16 +114,17 @@ class ArchivedInspectionPublisherTest {
                     "card" to "A-0001",
                 ),
             ),
-            listOf(paired, paired, paired.copy(snapshot = null), invalid).mapIndexed { index, archive ->
+            listOf(paired, paired, paired.copy(snapshot = null), invalid, paired, paired).mapIndexed { index, archive ->
                 listing("car10$index", archive).copy(
                     presentationNumber = "제시-1234",
                     registrationNumber = "12가3456",
                     hasSeizure = true,
                     hasMortgage = false,
-                    seller = if (index == 0) {
-                        mapOf("trade" to "매매알선", "ownerDealer" to "소유상사", "agent" to "이전 담당자")
-                    } else {
-                        emptyMap()
+                    seller = when (index) {
+                        0 -> mapOf("trade" to "매매알선", "ownerDealer" to "소유상사", "agent" to "이전 담당자")
+                        4 -> emptyMap()
+                        5 -> mapOf("trade" to "매매알선", "ownerDealer" to " ")
+                        else -> mapOf("trade" to "직접매도")
                     },
                     photos = listOf(PhotoInput("a".repeat(64) + ".jpg", "앞 사진", approvedForPublicDisplay = true)),
                 )
@@ -145,15 +146,17 @@ class ArchivedInspectionPublisherTest {
             assertEquals(index == 0, "매매알선" in seller)
             assertEquals(index == 0, "소유상사" in seller)
             assertContains(seller, "소속 상사 가상 상사")
-            assertEquals(index == 0, detail.select(".seller details:not([open]) > summary").text().contains("매매알선"))
-            assertEquals(index == 0, detail.select(".seller details > div").text() == "판매상사 소유상사")
+            assertTrue(detail.select("#inspection-report + .seller").isNotEmpty())
+            assertTrue(detail.select(".seller details, .seller [hidden], .seller [aria-hidden], .seller button").isEmpty())
+            val trade = detail.select(".seller dl:has(dt:containsOwn(매매유형))")
+            assertEquals(if (index == 0) "매매유형 매매알선 판매상사 소유상사" else "매매유형 직접매도", trade.text())
             assertFalse("판매상사 가상 상사" in seller)
             assertTrue(detail.select(".seller script").isEmpty())
             assertContains(detail.select(".spec-table").text(), "제시-1234")
             assertContains(detail.select(".spec-table").text(), "12가3456")
             assertContains(detail.select(".spec-table").text(), "저당 없음")
         }
-        for (index in 2..3) {
+        for (index in 2..5) {
             assertFalse(output.resolve("cars/car10$index/index.html").exists())
             assertFalse(output.resolve("reports/car10$index/index.html").exists())
             for (file in listOf("index.html", "cars/index.html", "sitemap.xml", "_geo-listings.json")) {
@@ -169,7 +172,7 @@ class ArchivedInspectionPublisherTest {
         for (path in listOf("cars/catalog.json", "cars/pages/2.json")) {
             val rows = paged.resolve(path).readText()
             assertContains(rows, "extra$INVENTORY_PAGE_SIZE")
-            assertFalse("car102" in rows || "car103" in rows)
+            for (index in 2..5) assertFalse("car10$index" in rows)
         }
         assertFalse(output.resolve("reports/car100/inspection.html").exists())
         assertFalse(output.resolve("reports/car100/inspection.zip").exists())

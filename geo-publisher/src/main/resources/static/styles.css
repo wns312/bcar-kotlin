@@ -2179,36 +2179,29 @@ body:has(.photo-dialog[open]) {
 .business-info dt { color: #64707a; white-space: nowrap; }
 .business-info dd { margin: 0; overflow-wrap: anywhere; }
 .spec-table dd { overflow-wrap: anywhere; }
-.seller .spec-table { grid-template-columns: 1fr; }
-.trade-info summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  margin-block: -5px;
-  cursor: pointer;
-  list-style: none;
-}
-.trade-info summary::-webkit-details-marker { display: none; }
-.trade-info summary span {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  border: 1px solid currentColor;
+.seller {
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1;
+  font-size: 14px;
+  line-height: 1.65;
 }
-.trade-info[open] summary span, .trade-info summary:hover span { color: var(--action); }
-.trade-info div {
-  margin-top: 8px;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 400;
+.seller h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
 }
-.trade-info strong { margin-left: 4px; color: var(--navy); }
+.seller dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  margin: 4px 0 0;
+}
+.seller dl div { display: flex; gap: 7px; min-width: 0; }
+.seller dt { white-space: nowrap; }
+.seller dd { margin: 0; color: #465565; overflow-wrap: anywhere; word-break: keep-all; }
 @media (max-width: 740px) {
   .footer-inner:has(.business-info) { flex-direction: column; gap: 16px; }
   .business-info { display: grid; }

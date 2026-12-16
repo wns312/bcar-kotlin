@@ -152,6 +152,7 @@ class StaticPublisherTest {
             approved.copy(
                 publicId = "car" + index.toString().padStart(3, '0'),
                 sourceListingId = "supplier:$index",
+                seller = mapOf("trade" to "매매알선", "ownerDealer" to "테스트상사"),
                 inspectionArchive = InspectionArchiveInput(
                     "supplier:$index",
                     InspectionArchiveFile("inspection.html", "a".repeat(64), "text/html"),
