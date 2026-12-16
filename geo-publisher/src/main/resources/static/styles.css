@@ -2180,6 +2180,35 @@ body:has(.photo-dialog[open]) {
 .business-info dd { margin: 0; overflow-wrap: anywhere; }
 .spec-table dd { overflow-wrap: anywhere; }
 .seller .spec-table { grid-template-columns: 1fr; }
+.trade-info summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  margin-block: -5px;
+  cursor: pointer;
+  list-style: none;
+}
+.trade-info summary::-webkit-details-marker { display: none; }
+.trade-info summary span {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+}
+.trade-info[open] summary span, .trade-info summary:hover span { color: var(--action); }
+.trade-info div {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.trade-info strong { margin-left: 4px; color: var(--navy); }
 @media (max-width: 740px) {
   .footer-inner:has(.business-info) { flex-direction: column; gap: 16px; }
   .business-info { display: grid; }
