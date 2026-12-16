@@ -15,6 +15,8 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.zip.ZipException
 
+internal const val INVENTORY_PAGE_SIZE = 24
+
 internal class StaticPublisher(
     private val json: ObjectMapper,
     private val privateR2: Boolean = false,
@@ -81,6 +83,7 @@ internal class StaticPublisher(
             }
             writeText(stage, "index.html", renderer.home())
             writeText(stage, "cars/index.html", renderer.inventory("../"))
+            if (catalog.listings.size > INVENTORY_PAGE_SIZE) writeInventoryIndex(stage, catalog.listings)
             val writeListing = { entry: PublicListing ->
                 val listing = if (publicR2) entry else renderReport(entry)
                 val inspectionPages = if (listing.inspectionArchive == null) listing.inspectionReportPages else emptyList()
@@ -120,6 +123,27 @@ internal class StaticPublisher(
             if (Files.exists(stage)) {
                 Files.walk(stage).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
             }
+        }
+    }
+
+    // Page navigation fetches only the current slice. Filters need the full searchable projection.
+    private fun writeInventoryIndex(stage: Path, listings: List<PublicListing>) {
+        val rows = listings.map { car ->
+            mapOf(
+                "car" to car.id,
+                "name" to car.name,
+                "trim" to car.trim,
+                "body" to car.body,
+                "fuel" to car.fuel,
+                "year" to car.firstRegistration.year,
+                "price" to car.priceManwon,
+                "km" to car.mileageKm,
+                "photo" to car.photos.firstOrNull()?.file,
+            )
+        }
+        writeText(stage, "cars/catalog.json", json.writeValueAsString(rows))
+        rows.chunked(INVENTORY_PAGE_SIZE).forEachIndexed { index, page ->
+            if (index > 0) writeText(stage, "cars/pages/${index + 1}.json", json.writeValueAsString(page))
         }
     }
 

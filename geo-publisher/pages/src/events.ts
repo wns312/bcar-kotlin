@@ -82,7 +82,7 @@ export async function reportEvents(request: Request, db: D1Database): Promise<Re
   const until = Math.floor((Date.now() + kstOffset) / day) * day - kstOffset + day;
   const since = until - Number(period) * day;
   const bounds = [since, until];
-  if (query.get("view") === "log") return activityLog(db, query, bounds, listing);
+  if (query.get("view") === "log" || query.get("view") === "visitors") return activityLog(db, query, bounds, listing);
   const byListing = listing === null ? "listing_id IS NOT NULL" : "listing_id = ?";
   const [summary, listings, status, acquisition, agents] = await db.batch([
     db.prepare(`SELECT name, COUNT(*) AS count FROM events WHERE received_at >= ? AND received_at < ? GROUP BY name`).bind(...bounds),
@@ -111,10 +111,13 @@ export async function reportEvents(request: Request, db: D1Database): Promise<Re
 
 async function activityLog(db: D1Database, query: URLSearchParams, bounds: number[], listing: string | null) {
   const visit = query.get("visit");
+  const visitor = query.get("visitor");
+  const grouped = query.get("view") === "visitors";
   const name = query.get("name");
   const channel = query.get("channel");
   const cursor = query.get("before");
-  if ((visit !== null && !uuidPattern.test(visit)) ||
+  if ((visitor !== null && !uuidPattern.test(visitor)) || (grouped && (visit || visitor)) ||
+      (visit !== null && !uuidPattern.test(visit)) ||
       (name !== null && name !== "agent_view" && name !== "consultation_received" && !Object.hasOwn(pageEvents, name)) ||
       (channel !== null && !channels.includes(channel)) ||
       (cursor !== null && !/^\d{1,15}-[1-9]\d{0,14}$/.test(cursor))) {
@@ -128,6 +131,11 @@ async function activityLog(db: D1Database, query: URLSearchParams, bounds: numbe
       conditions.push(column + " = ?");
       bindings.push(value);
     }
+  }
+  if (grouped) return visitorGroups(db, conditions, bindings, cursor);
+  if (visitor) {
+    conditions.push("COALESCE(v.visitor_id, v.id) = ?");
+    bindings.push(visitor);
   }
   // A submit and its server receipt share a step. Network arrival can be reversed.
   const position = visit ? "(2 * e.step + (e.source = 'server'))" : "e.received_at";
@@ -149,4 +157,33 @@ async function activityLog(db: D1Database, query: URLSearchParams, bounds: numbe
     events: events.map(({position, ...item}) => item),
     next: results.length > size && last ? `${last.position}-${last.id}` : null,
   });
+}
+
+// Choose the latest matching action per browser *before* paginating. A legacy
+// visit without a browser ID remains its own group. Bots have no visit.
+async function visitorGroups(db: D1Database, conditions: string[], bindings: (string | number)[], cursor: string | null) {
+  const size = 30;
+  if (cursor) bindings.push(...cursor.split("-").map(Number));
+  const { results } = await db.prepare(`WITH actions AS (
+    SELECT e.id, e.received_at AS receivedAt, e.visit_id AS visitId,
+           COALESCE(v.visitor_id, v.id) AS visitorId, v.visitor_id IS NULL AS visitOnly
+    FROM events e JOIN visits v ON e.visit_id = v.id
+    WHERE ${conditions.join(" AND ")}
+  ), counts AS (
+    SELECT visitorId, COUNT(*) AS actionCount, COUNT(DISTINCT visitId) AS visitCount,
+           MAX(receivedAt) AS lastAt
+    FROM actions GROUP BY visitorId
+  ), latest AS (
+    SELECT a.visitorId, a.visitOnly, MAX(a.id) AS lastId, c.lastAt AS receivedAt, c.actionCount, c.visitCount
+    FROM counts c JOIN actions a ON a.visitorId = c.visitorId AND a.receivedAt = c.lastAt
+    GROUP BY a.visitorId
+  )
+  SELECT l.*, e.name, e.page, e.listing_id AS listingId, v.channel, v.medium, v.campaign
+  FROM latest l JOIN events e ON l.lastId = e.id JOIN visits v ON v.id = e.visit_id
+  ${cursor ? "WHERE (l.receivedAt, l.lastId) < (?, ?)" : ""}
+  ORDER BY l.receivedAt DESC, l.lastId DESC LIMIT ?`)
+    .bind(...bindings, size + 1).all<{lastId: number; receivedAt: number}>();
+  const visitors = results.slice(0, size);
+  const last = visitors.at(-1);
+  return json({ visitors, next: last && results.length > size ? `${last.receivedAt}-${last.lastId}` : null });
 }

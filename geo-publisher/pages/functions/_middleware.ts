@@ -18,6 +18,11 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
   const asset = await fromPublic(env.GEO_PUBLIC_BUCKET, path, request.method === "HEAD");
   if (!asset) return error(503, "inventory_unavailable");
   if (!adminPage && asset.status === 200) {
+    // Only public, non-inventory resources can be reused without rechecking a release.
+    if (path === "/assets/pretendard.woff2") asset.headers.set("Cache-Control", "private, max-age=2592000");
+    if ((path === "/styles.css" || path === "/app.js") && new URL(request.url).searchParams.has("v")) {
+      asset.headers.set("Cache-Control", "private, max-age=86400");
+    }
     const write = recordAgent(request, env, path);
     if (write) waitUntil(write.catch(() => console.error("GEO agent event failed")));
   }

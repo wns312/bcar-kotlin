@@ -52,7 +52,7 @@ class ArchivedInspectionPublisherTest {
         StaticPublisher(jacksonObjectMapper()) { files.getValue(it).inputStream() }.write(catalog, output)
 
         val page = Jsoup.parse(output.resolve("cars/car100/index.html").readText())
-        assertEquals("../../reports/car100/index.html", page.selectFirst("iframe.inspection-viewer")?.attr("src"))
+        assertEquals("../../reports/car100/index.html", page.selectFirst("iframe.inspection-viewer")?.attr("data-src"))
         assertTrue(page.selectFirst("[data-inspection-available]") != null)
         val viewed = Jsoup.parse(output.resolve("reports/car100/index.html").readText())
         val frame = checkNotNull(viewed.selectFirst("iframe"))
@@ -143,6 +143,16 @@ class ArchivedInspectionPublisherTest {
             }
         }
         assertContains(output.resolve("_geo-listings.json").readText(), "car101")
+        val paged = directory.resolve("paged")
+        val additional = (1..INVENTORY_PAGE_SIZE).map { catalog.listings.first().copy(id = "extra$it") }
+        val expanded = catalog.copy(listings = catalog.listings + additional)
+        val pinned = additional.map { it.id }.toSet() + "car101"
+        assertEquals(INVENTORY_PAGE_SIZE + 2, publisher.write(expanded, paged, pinned))
+        for (path in listOf("cars/catalog.json", "cars/pages/2.json")) {
+            val rows = paged.resolve(path).readText()
+            assertContains(rows, "extra$INVENTORY_PAGE_SIZE")
+            assertFalse("car102" in rows || "car103" in rows)
+        }
         assertFalse(output.resolve("reports/car100/inspection.html").exists())
         assertFalse(output.resolve("reports/car100/inspection.zip").exists())
         assertFailsWith<IllegalArgumentException> {

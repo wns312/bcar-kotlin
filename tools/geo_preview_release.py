@@ -210,7 +210,16 @@ def publish(
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
         routes = dict(pool.map(store_routes, buckets.items()))
 
-    pointer = {"version": 1, "routes": routes}
+    # Resolve shared assets straight from the current release, without loading
+    # a large photo partition for each request. Keep routes for older readers.
+    common = ("index.html", "cars/index.html", "cars/catalog.json", "styles.css", "app.js",
+              "assets/pretendard.woff2", "admin/index.html", "admin.css", "admin.js", "_geo-listings.json")
+    entrypoints = {}
+    for name in common:
+        partition = buckets.get(digest(name.encode())[:2], {})
+        if name in partition:
+            entrypoints[name] = partition[name]
+    pointer = {"version": 1, "routes": routes, "entrypoints": entrypoints}
     if approval_review is not None:
         pointer["approvalReview"] = approval_review
     if approval_revision is not None:
