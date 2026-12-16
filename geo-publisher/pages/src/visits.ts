@@ -9,6 +9,7 @@ const media = ["unknown", "search", "social", "referral", "ai", "cpc", "display"
 interface Visit {
   id: string;
   step: number;
+  visitorId?: string;
   channel: string;
   medium: string;
   entryPage: string;
@@ -19,8 +20,9 @@ interface Visit {
 export function isVisit(value: unknown): value is Visit {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const visit = value as Visit;
-  return Object.keys(visit).every(key => ["id", "step", "channel", "medium", "entryPage", "entryListing", "campaign"].includes(key))
+  return Object.keys(visit).every(key => ["id", "visitorId", "step", "channel", "medium", "entryPage", "entryListing", "campaign"].includes(key))
     && typeof visit.id === "string" && uuidPattern.test(visit.id)
+    && (visit.visitorId === undefined || (typeof visit.visitorId === "string" && uuidPattern.test(visit.visitorId)))
     && Number.isInteger(visit.step) && visit.step >= 1 && visit.step <= 1_000_000_000
     && channels.includes(visit.channel) && media.includes(visit.medium)
     && ["home", "inventory", "saved", "detail"].includes(visit.entryPage)
@@ -31,9 +33,9 @@ export function isVisit(value: unknown): value is Visit {
 }
 
 export function saveVisit(db: D1Database, visit: Visit, now: number) {
-  return db.prepare(`INSERT INTO visits (id, channel, medium, campaign, entry_page, entry_listing, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
-    .bind(visit.id, visit.channel, visit.medium, visit.campaign ?? null, visit.entryPage, visit.entryListing ?? null, now);
+  return db.prepare(`INSERT INTO visits (id, channel, medium, campaign, entry_page, entry_listing, created_at, visitor_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+    .bind(visit.id, visit.channel, visit.medium, visit.campaign ?? null, visit.entryPage, visit.entryListing ?? null, now, visit.visitorId ?? null);
 }
 
 // Attribution is optional. Invalid telemetry must never prevent a valid inquiry.

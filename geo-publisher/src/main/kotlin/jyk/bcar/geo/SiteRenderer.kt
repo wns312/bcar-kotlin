@@ -1,7 +1,9 @@
 package jyk.bcar.geo
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import java.security.MessageDigest
 import java.text.NumberFormat
+import java.util.HexFormat
 import java.util.Locale
 
 internal class SiteRenderer(
@@ -12,6 +14,10 @@ internal class SiteRenderer(
 ) {
     private val templateNames = listOf("page", "home", "inventory", "card", "feature", "detail", "inspection-report")
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
+    private val assetVersion = MessageDigest.getInstance("SHA-256").run {
+        for (file in listOf("app.js", "styles.css")) resource("static/$file").use { update(it.readBytes()) }
+        HexFormat.of().formatHex(digest(), 0, 8)
+    }
     private val escapedCatalogLabel = when {
         catalog.sample -> "디자인 시안 · 예시 매물"
         publicSite -> "BCAR MOTORS"
@@ -22,6 +28,7 @@ internal class SiteRenderer(
     } else {
         catalog.listings.firstOrNull { it.photos.isNotEmpty() }
     }
+    private val paged = catalog.listings.size > INVENTORY_PAGE_SIZE
     private val consultDisabled = if (catalog.listings.isEmpty()) " disabled" else ""
 
     fun home(): String {
@@ -55,7 +62,7 @@ internal class SiteRenderer(
             "inventory",
             base,
             mapOf(
-                "cards" to cards(catalog.listings, base),
+                "cards" to cards(catalog.listings.take(INVENTORY_PAGE_SIZE), base),
                 "count" to catalog.listings.size.toString(),
                 "locality" to SITE_LOCALITY,
                 "catalogLabel" to escapedCatalogLabel,
@@ -64,7 +71,7 @@ internal class SiteRenderer(
                 "initialEmpty" to if (catalog.listings.isEmpty()) "" else " hidden",
             ),
         )
-        val items = catalog.listings.mapIndexed { index, listing ->
+        val items = catalog.listings.take(INVENTORY_PAGE_SIZE).mapIndexed { index, listing ->
             mapOf("@type" to "ListItem", "position" to index + 1, "name" to listing.name, "url" to canonical(listing.path))
         }
         val title = "$SITE_LOCALITY 중고차 매물"
@@ -76,6 +83,7 @@ internal class SiteRenderer(
             contents,
             mapOf(
                 "@type" to "ItemList",
+                "numberOfItems" to catalog.listings.size,
                 "itemListElement" to items,
             ),
         )
@@ -146,6 +154,7 @@ internal class SiteRenderer(
         "page",
         base,
         mapOf(
+            "assetVersion" to assetVersion,
             "pageTitle" to "${escape(title)} | BCAR",
             "description" to escape(description),
             "canonical" to escape(canonical(path)),
@@ -157,9 +166,13 @@ internal class SiteRenderer(
             },
             "bodyAttributes" to buildString {
                 detail?.let { append("data-vehicle=\"${it.id}\" ") }
+                if (detail == null && paged) {
+                    append("data-inventory-size=\"${catalog.listings.size}\" data-page-size=\"$INVENTORY_PAGE_SIZE\" ")
+                }
                 if (catalog.analyticsEnabled) append("data-geo-events")
             }.trim(),
             "homeCurrent" to if (path.isEmpty()) " aria-current=\"page\"" else "",
+            "consultSearch" to if (paged && detail == null) consultSearch else "",
             "consultOptions" to consultOptions(detail),
             "consultDisabled" to consultDisabled,
             "consultFormAttributes" to (
@@ -178,7 +191,7 @@ internal class SiteRenderer(
             "consultSubmit" to if (catalog.consultationInbox || catalog.consultationUrl != null) "문의 남기기" else "상담 내용 미리보기",
             "footerNotice" to when {
                 catalog.sample -> "디자인 시안 · 차량 사진과 가격은 예시입니다."
-                catalog.analyticsEnabled -> "서비스 개선을 위해 탭별 임시 방문 ID로 유입 경로와 매물 조회·검색·상담 등 이용 기록을 수집합니다."
+                catalog.analyticsEnabled -> "서비스 개선을 위해 30일간 유지되는 익명 브라우저 ID와 탭별 방문 ID로 유입 경로와 매물 조회·검색·상담 등 이용 기록을 수집합니다."
                 else -> "공개 검토본"
             },
             "contents" to contents,
@@ -186,7 +199,7 @@ internal class SiteRenderer(
     )
 
     private fun cards(listings: List<PublicListing>, base: String): String =
-        listings.joinToString("\n") { render("card", base, vehicle(it, base)) }
+        listings.joinToString("\n") { render("card", base, vehicle(it, base, lazy = true)) }
 
     private fun homeFeature(base: String): String {
         val listing = featured ?: catalog.listings.firstOrNull() ?: return ""
@@ -206,7 +219,7 @@ internal class SiteRenderer(
 
     private fun consultOptions(detail: PublicListing?): String = buildString {
         if (detail == null) append("<option value=\"\">상담할 매물을 선택해 주세요</option>")
-        for (listing in detail?.let(::listOf) ?: catalog.listings) {
+        for (listing in detail?.let(::listOf) ?: catalog.listings.take(INVENTORY_PAGE_SIZE)) {
             val name = escape(listing.name)
             append("<option value=\"${listing.id}\" data-name=\"$name\">$name · 매물번호 ${listing.id}</option>")
         }
@@ -217,7 +230,7 @@ internal class SiteRenderer(
         return "<div class=\"hero-art\" aria-hidden=\"true\"$style></div>"
     }
 
-    private fun vehicle(listing: PublicListing, base: String): Map<String, String> = mapOf(
+    private fun vehicle(listing: PublicListing, base: String, lazy: Boolean = false): Map<String, String> = mapOf(
         "id" to listing.id,
         "name" to escape(listing.name),
         "trim" to escape(listing.trim),
@@ -230,18 +243,19 @@ internal class SiteRenderer(
         "body" to escape(listing.body),
         "fuel" to escape(listing.fuel),
         "catalogLabel" to escapedCatalogLabel,
-        "primaryPhoto" to primaryPhoto(listing, base),
+        "primaryPhoto" to primaryPhoto(listing, base, lazy),
     )
 
-    private fun primaryPhoto(listing: PublicListing, base: String): String =
-        listing.photos.firstOrNull()?.let { photo(it, base) }
+    private fun primaryPhoto(listing: PublicListing, base: String, lazy: Boolean = false): String =
+        listing.photos.firstOrNull()?.let { photo(it, base, lazy) }
             ?: "<span class=\"vehicle-photo missing-photo\">차량 사진 준비 중</span>"
 
-    private fun photo(photo: PublicPhoto, base: String, lazy: Boolean = false): String {
+    private fun photo(photo: PublicPhoto, base: String, lazy: Boolean = false, thumbnail: Boolean = false): String {
         val src = "$base${photo.path}"
         val alt = escape(photo.alt)
-        val loading = if (lazy) " loading=\"lazy\"" else ""
-        val tile = photo.tile ?: return "<img class=\"vehicle-photo vehicle-image\" src=\"$src\" alt=\"$alt\" decoding=\"async\"$loading>"
+        val loading = if (lazy) " loading=\"lazy\"" else " fetchpriority=\"high\""
+        val source = if (thumbnail) "data-src" else "src"
+        val tile = photo.tile ?: return "<img class=\"vehicle-photo vehicle-image\" $source=\"$src\" alt=\"$alt\" decoding=\"async\"$loading>"
         return "<span class=\"vehicle-photo photo-tile ${tile.cssClass}\" role=\"img\" aria-label=\"$alt\" " +
             "style=\"background-image:url('$src')\"></span>"
     }
@@ -266,7 +280,7 @@ internal class SiteRenderer(
             for ((index, image) in photos.withIndex()) {
                 append("  <button type=\"button\" class=\"gallery-thumbnail\" data-photo-index=\"$index\"")
                 append(" aria-pressed=\"${index == 0}\" aria-label=\"${index + 1}번째 사진\">")
-                append(photo(image, base, lazy = true))
+                append(photo(image, base, lazy = true, thumbnail = true))
                 appendLine("</button>")
             }
             append("</div>")
@@ -288,7 +302,7 @@ internal class SiteRenderer(
                     "inspectionAvailable" to " data-inspection-available",
                     "inspectionPages" to
                         """
-                        <iframe class="inspection-viewer" src="$path" title="성능·상태점검기록부" loading="lazy" sandbox="allow-scripts"></iframe>
+                        <iframe class="inspection-viewer" data-src="$path" title="성능·상태점검기록부" loading="lazy" sandbox="allow-scripts"></iframe>
                         <p><a href="$openPath" target="_blank" rel="noopener">기록부 크게 보기<span class="sr-only"> (새 탭)</span></a></p>
                         """.trimIndent(),
                 ),
@@ -354,6 +368,12 @@ internal class SiteRenderer(
 
     private companion object {
         const val SITE_LOCALITY = "수원"
+        val consultSearch =
+            """
+            <label for="consult-search">차량 검색</label>
+            <input type="search" id="consult-search" placeholder="차량명 또는 매물번호" autocomplete="off">
+            <p id="consult-matches" class="dialog-note" role="status"></p>
+            """.trimIndent()
         val consultContact =
             """
             <label for="consult-contact">연락처</label>

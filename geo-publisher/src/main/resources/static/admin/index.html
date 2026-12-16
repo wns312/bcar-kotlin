@@ -120,6 +120,11 @@
     <h2 id="log-title">행동 로그</h2>
     <p class="hint" id="log-scope"></p>
     <form id="log-filter">
+      <label for="log-view">보기</label>
+      <select id="log-view" name="view">
+        <option value="visitors">방문자별</option>
+        <option value="log">전체 행동</option>
+      </select>
       <label for="channel">유입처</label>
       <select id="channel" name="channel"><option value="">전체</option></select>
       <label for="event-name">행동</label>

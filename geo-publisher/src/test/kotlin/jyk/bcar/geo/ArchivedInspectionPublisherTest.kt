@@ -52,7 +52,7 @@ class ArchivedInspectionPublisherTest {
         StaticPublisher(jacksonObjectMapper()) { files.getValue(it).inputStream() }.write(catalog, output)
 
         val page = Jsoup.parse(output.resolve("cars/car100/index.html").readText())
-        assertEquals("../../reports/car100/index.html", page.selectFirst("iframe.inspection-viewer")?.attr("src"))
+        assertEquals("../../reports/car100/index.html", page.selectFirst("iframe.inspection-viewer")?.attr("data-src"))
         assertTrue(page.selectFirst("[data-inspection-available]") != null)
         val viewed = Jsoup.parse(output.resolve("reports/car100/index.html").readText())
         val frame = checkNotNull(viewed.selectFirst("iframe"))

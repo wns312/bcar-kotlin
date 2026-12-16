@@ -11,6 +11,8 @@
   const params = () => new URLSearchParams(location.search);
   const isSavedView = () => Boolean(searchForm) && params().get('view') === 'saved';
   const page = () => currentListing ? 'detail' : !searchForm ? 'home' : isSavedView() ? 'saved' : 'inventory';
+  const visitorKey = 'bcar-browser-v1';
+  const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
   const visitKey = 'bcar-geo-visit-v2';
   const providers = [
     ['naver', 'search', 'naver.com', 'naver.me'],
@@ -62,7 +64,7 @@
       // Only forward metadata from the fixed schema, even if tab storage was changed.
       if (!Number.isSafeInteger(last) || !Number.isInteger(visit?.step) || visit.step < 1 || visit.step >= 1e9 ||
           typeof visit.id !== 'string' ||
-          !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(visit.id) ||
+          !uuid.test(visit.id) ||
           !['home', 'inventory', 'saved', 'detail'].includes(visit.entryPage) ||
           (visit.entryPage === 'detail'
             ? typeof visit.entryListing !== 'string' || !/^[a-z][a-z0-9]{5,23}$/.test(visit.entryListing)
@@ -70,8 +72,9 @@
           (!['direct', 'other', 'external'].includes(visit.channel) && !providers.some(([key]) => key === visit.channel)) ||
           !['unknown', 'search', 'social', 'referral', 'ai', 'cpc', 'display', 'email', 'qr', 'campaign'].includes(visit.medium) ||
           (visit.campaign !== undefined && !validCampaign(visit.campaign))) return;
-      const {id, step, entryPage, entryListing, channel, medium, campaign} = visit;
-      return {last, visit: {id, step, entryPage, entryListing, channel, medium, campaign}};
+      const {id, visitorId, step, entryPage, entryListing, channel, medium, campaign} = visit;
+      if (visitorId !== undefined && (typeof visitorId !== 'string' || !uuid.test(visitorId))) return;
+      return {last, visit: {id, visitorId, step, entryPage, entryListing, channel, medium, campaign}};
     } catch { /* Use the page's in-memory visit when tab storage is unavailable. */ }
   }
 
@@ -79,22 +82,36 @@
     return typeof code === 'string' && /^bcar-[a-z][a-z0-9_-]{0,23}$/.test(code) && !/\d{5}/.test(code);
   }
 
+  function browserId(now) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(visitorKey));
+      const lifetime = 30 * 86400000;
+      if (typeof saved?.id === 'string' && uuid.test(saved.id) && Number.isFinite(saved.created) &&
+          saved.created <= now && now - saved.created < lifetime) return saved.id;
+      const id = crypto.randomUUID();
+      localStorage.setItem(visitorKey, JSON.stringify({id, created: now}));
+      return id;
+    } catch { return undefined; }
+  }
+
   function visitForEvent() {
     const now = Date.now();
     activeVisit = storedVisit() ?? activeVisit;
+    const visitorId = browserId(now);
     const entry = firstEvent && attribution();
     const newNavigation = entry && performance.getEntriesByType('navigation')[0]?.type === 'navigate';
     firstEvent = false;
-    if (!activeVisit || now < activeVisit.last || now - activeVisit.last >= 30 * 60 * 1000 || newNavigation) {
+    if (!activeVisit || activeVisit.visit.visitorId !== visitorId || now < activeVisit.last ||
+        now - activeVisit.last >= 30 * 60 * 1000 || newNavigation) {
       activeVisit = {visit: {
-        id: crypto.randomUUID(), step: 0, entryPage: page(), entryListing: currentListing,
+        id: crypto.randomUUID(), visitorId, step: 0, entryPage: page(), entryListing: currentListing,
         ...(entry || {channel: 'direct', medium: 'unknown'})
       }};
     }
     activeVisit.last = now;
     activeVisit.visit.step++;
     try { sessionStorage.setItem(visitKey, JSON.stringify(activeVisit)); } catch {}
-    return activeVisit.visit;
+    return {...activeVisit.visit};
   }
 
   function recordEvent(name, listingId = currentListing, detail) {
@@ -169,8 +186,86 @@
     }
   }
 
-  function renderInventory() {
+  const pageSize = Number(document.body.dataset.pageSize);
+  const totalCars = Number(document.body.dataset.inventorySize);
+  const inventoryBase = new URL(searchForm ? './' : 'cars/', location.href);
+  const template = initialCards[0]?.cloneNode(true);
+  let catalogRequest;
+  let renderRevision = 0;
+
+  async function fetchRows(file) {
+    const response = await fetch(new URL(file, inventoryBase), {referrerPolicy: 'no-referrer'});
+    if (!response.ok) throw new Error('Inventory unavailable');
+    const rows = await response.json();
+    if (!Array.isArray(rows)) throw new Error('Invalid inventory');
+    return rows;
+  }
+
+  function catalog() {
+    return catalogRequest ??= fetchRows('catalog.json').catch(error => {
+      catalogRequest = undefined;
+      throw error;
+    });
+  }
+
+  function carCard(car) {
+    const card = template.cloneNode(true);
+    const keywords = [car.name, car.trim, car.body, car.fuel].join(' ');
+    Object.assign(card.dataset, {car: car.car, body: car.body, fuel: car.fuel, price: car.price, km: car.km, keywords});
+    const link = card.querySelector('.card-link');
+    link.href = new URL(car.car + '/', inventoryBase);
+    link.setAttribute('aria-label', car.name + ' 상세 보기');
+    card.querySelector('h3').textContent = car.name;
+    card.querySelector('.card-trim').textContent = car.trim;
+    const specs = card.querySelectorAll('.card-specs li');
+    specs[0].textContent = car.year + '년';
+    specs[1].textContent = car.km.toLocaleString('ko-KR') + 'km';
+    specs[2].textContent = car.fuel;
+    card.querySelector('.price').firstChild.nodeValue = car.price.toLocaleString('ko-KR');
+    const photo = document.createElement(car.photo ? 'img' : 'span');
+    if (car.photo) {
+      photo.className = 'vehicle-photo vehicle-image';
+      photo.loading = 'lazy';
+      photo.decoding = 'async';
+      photo.alt = car.name;
+      photo.src = new URL('../photos/' + car.photo, inventoryBase);
+    } else {
+      photo.className = 'vehicle-photo missing-photo';
+      photo.textContent = '차량 사진 준비 중';
+    }
+    card.querySelector('.card-photo').replaceChildren(photo);
+    Object.assign(card.querySelector('[data-save]').dataset, {save: car.car, label: car.name});
+    return card;
+  }
+
+  function paginate(current, pages) {
+    const nav = select('#pagination');
+    nav.hidden = pages <= 1;
+    nav.replaceChildren();
+    if (nav.hidden) return;
+    function add(n, label) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label ?? String(n);
+      button.setAttribute('aria-label', label ? label + ' 페이지' : n + '페이지');
+      button.disabled = n < 1 || n > pages;
+      if (current === n) button.setAttribute('aria-current', 'page');
+      button.addEventListener('click', async () => {
+        if (current === n) return;
+        await updateQuery({page: n > 1 ? String(n) : ''}, true);
+        recordView();
+      });
+      nav.append(button);
+    }
+    add(current - 1, '이전');
+    const start = Math.max(1, Math.min(current - 2, pages - 4));
+    for (let n = start; n <= Math.min(pages, start + 4); n++) add(n);
+    add(current + 1, '다음');
+  }
+
+  async function renderInventory() {
     if (!searchForm) return;
+    const revision = ++renderRevision;
     const query = params();
     const savedView = isSavedView();
     const keyword = query.get('q') || '';
@@ -186,28 +281,69 @@
       chip.setAttribute('aria-pressed', String(chip.dataset.kind === kind));
     }
 
-    const cards = [...initialCards];
-    if (sort === 'price' || sort === 'km') {
-      cards.sort((a, b) => Number(a.dataset[sort]) - Number(b.dataset[sort]));
-    }
     const normalizedKeyword = normalize(keyword);
-    let found = 0;
-    for (const card of cards) {
-      const car = card.dataset;
-      const match = (!savedView || saved.has(car.car))
-        && (!kind || kind === car.body || kind === car.fuel)
-        && (!normalizedKeyword || normalize(car.keywords).includes(normalizedKeyword))
-        && (!budget || Number(car.price) <= Number(budget))
-        && (!km || Number(car.km) <= Number(km));
-      card.hidden = !match;
-      if (match) found++;
-    }
-    // Reorder only for a sort change to preserve keyboard focus on a saved button.
+    const matches = car => (!savedView || saved.has(car.car))
+      && (!kind || kind === car.body || kind === car.fuel)
+      && (!normalizedKeyword || normalize(car.keywords ?? [car.name, car.trim, car.body, car.fuel].join(' ')).includes(normalizedKeyword))
+      && (!budget || Number(car.price) <= Number(budget))
+      && (!km || Number(car.km) <= Number(km));
     const grid = select('#cards');
-    if (cards.some((card, index) => grid.children[index] !== card)) grid.append(...cards);
-
+    const feedback = select('#inventory-feedback');
+    const sorted = sort === 'price' || sort === 'km';
+    const requested = Math.max(1, Math.floor(Number(query.get('page'))) || 1);
+    let found;
+    let current = 1;
     const title = savedView ? '관심 매물' : '전체 매물';
     select('#list-title').textContent = title;
+    feedback.hidden = true;
+    try {
+      if (pageSize) {
+        const filtered = keyword || kind || budget || km || savedView || sorted;
+        if (filtered || requested > 1) {
+          grid.hidden = true;
+          select('#pagination').hidden = true;
+          select('#empty').hidden = true;
+          select('#count').textContent = '';
+          select('#criteria').hidden = true;
+          feedback.textContent = '매물 정보를 불러오는 중입니다.';
+          feedback.hidden = false;
+        }
+        const rows = savedView && !saved.size ? [] : filtered ? (await catalog()).filter(matches) : null;
+        if (revision !== renderRevision) return;
+        if (sorted) rows.sort((a, b) => a[sort] - b[sort]);
+        found = rows?.length ?? totalCars;
+        const pages = Math.ceil(found / pageSize);
+        current = Math.max(1, Math.min(requested, pages));
+        const offset = (current - 1) * pageSize;
+        const items = rows ? rows.slice(offset, offset + pageSize)
+          : current === 1 ? null : await fetchRows('pages/' + current + '.json');
+        if (revision !== renderRevision) return;
+        const cards = items ? items.map(carCard) : initialCards;
+        if (grid.firstElementChild !== cards[0] || !cards.length) grid.replaceChildren(...cards);
+        paginate(current, pages);
+        paintSavedButtons();
+      } else {
+        const cards = [...initialCards];
+        if (sorted) cards.sort((a, b) => Number(a.dataset[sort]) - Number(b.dataset[sort]));
+        found = 0;
+        for (const card of cards) {
+          card.hidden = !matches(card.dataset);
+          if (!card.hidden) found++;
+        }
+        if (cards.some((card, index) => grid.children[index] !== card)) grid.append(...cards);
+      }
+    } catch {
+      if (revision !== renderRevision) return;
+      feedback.hidden = false;
+      feedback.textContent = '매물 정보를 가져오지 못했습니다. ';
+      const retry = document.createElement('button');
+      retry.textContent = '다시 시도';
+      retry.addEventListener('click', () => renderInventory());
+      feedback.append(retry);
+      return;
+    }
+    feedback.hidden = true;
+    grid.hidden = false;
     select('#count').textContent = found + '대';
     resultsStatus.textContent = title + ' ' + found + '대가 표시됩니다.';
     const criteria = [];
@@ -234,18 +370,21 @@
     select('#empty-title').textContent = noSaved ? '아직 저장한 매물이 없어요' : '조건에 맞는 매물이 없어요';
     select('#empty-desc').textContent = noSaved ? '매물 사진의 하트를 누르면 여기에 모아 볼 수 있어요.' : '차종이나 검색 조건을 바꿔 다시 확인해 보세요.';
     paintNav();
+    return found;
   }
 
-  function updateQuery(values, scrollToResults = false) {
+  async function updateQuery(values, scrollToResults = false) {
     const url = new URL(location.href);
+    if (!Object.hasOwn(values, 'page')) url.searchParams.delete('page');
     for (const [key, value] of Object.entries(values)) {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
     }
     if (scrollToResults) url.hash = 'inventory';
     if (url.href !== location.href) history.pushState({}, '', url);
-    renderInventory();
+    const count = await renderInventory();
     if (scrollToResults) select('#inventory').scrollIntoView({block: 'start'});
+    return count;
   }
 
   readSaved();
@@ -253,32 +392,32 @@
   paintNav();
   renderInventory();
 
-  for (const button of selectAll('[data-save]')) {
-    button.addEventListener('click', () => {
-      const id = button.dataset.save;
-      if (saved.has(id)) saved.delete(id);
-      else saved.add(id);
-      try { localStorage.setItem(storageKey, JSON.stringify([...saved])); } catch {}
-      paintSavedButtons();
-      renderInventory();
-      recordEvent(saved.has(id) ? 'favorite_add' : 'favorite_remove', id);
-      notice.textContent = button.dataset.label + (saved.has(id) ? ' 관심 매물에 저장했습니다.' : ' 관심 매물에서 삭제했습니다.');
-      if (isSavedView() && !button.getClientRects().length) {
-        const next = select('#cards [data-car]:not([hidden]) [data-save]') || select('#empty-reset');
-        next.focus({preventScroll: true});
-      }
-    });
-  }
+  document.addEventListener('click', async event => {
+    const button = event.target.closest('[data-save]');
+    if (!button) return;
+    const id = button.dataset.save;
+    if (saved.has(id)) saved.delete(id);
+    else saved.add(id);
+    try { localStorage.setItem(storageKey, JSON.stringify([...saved])); } catch {}
+    paintSavedButtons();
+    recordEvent(saved.has(id) ? 'favorite_add' : 'favorite_remove', id);
+    notice.textContent = button.dataset.label + (saved.has(id) ? ' 관심 매물에 저장했습니다.' : ' 관심 매물에서 삭제했습니다.');
+    if (isSavedView()) await renderInventory();
+    if (isSavedView() && !button.getClientRects().length) {
+      const next = select('#cards [data-car]:not([hidden]) [data-save]') || select('#empty-reset');
+      next.focus({preventScroll: true});
+    }
+  });
 
   if (searchForm) {
-    searchForm.addEventListener('submit', (event) => {
+    searchForm.addEventListener('submit', async (event) => {
       event.preventDefault();
-      updateQuery({
+      const found = await updateQuery({
         q: select('#keyword').value.trim(),
         budget: select('#budget').value,
         km: select('#distance').value
       }, true);
-      const found = initialCards.filter(card => !card.hidden).length;
+      if (found === undefined) return;
       recordEvent('search_submit', undefined, found === 0 ? 'none' : found < 10 ? 'few' : 'many');
     });
     for (const chip of selectAll('[data-kind]')) {
@@ -300,7 +439,7 @@
     paintSavedButtons();
     renderInventory();
   };
-  window.addEventListener('pageshow', sync);
+  window.addEventListener('pageshow', event => { if (event.persisted) sync(); });
   window.addEventListener('storage', (event) => {
     if (!event.key || event.key === storageKey) sync();
   });
@@ -316,6 +455,39 @@
   const inbox = consultForm.dataset.inbox;
   let lastAttempt;
   let submitting = false;
+
+  const consultSearch = select('#consult-search');
+  function populateOptions(rows) {
+    const text = normalize(consultSearch.value);
+    let count = 0;
+    const options = [new Option('상담할 매물을 선택해 주세요', '')];
+    for (const car of rows) {
+      if (text && !normalize(car.name + ' ' + car.car).includes(text)) continue;
+      if (++count > 50) continue;
+      const option = new Option(car.name + ' · 매물번호 ' + car.car, car.car);
+      option.dataset.name = car.name;
+      options.push(option);
+    }
+    const selected = consultVehicle.value;
+    consultVehicle.replaceChildren(...options);
+    if (options.some(o => o.value === selected)) consultVehicle.value = selected;
+    select('#consult-matches').textContent = count > 50
+      ? '검색 결과 ' + count.toLocaleString('ko-KR') + '대 중 50대 표시 · 매물번호로 좁혀 보세요.'
+      : '검색 결과 ' + count + '대';
+  }
+
+  async function findConsultVehicles() {
+    if (!consultSearch || lastAttempt || submitting) return;
+    const hint = select('#consult-matches');
+    hint.textContent = '차량 목록을 불러오는 중입니다.';
+    try {
+      const rows = await catalog();
+      if (!lastAttempt && !submitting) populateOptions(rows);
+    } catch {
+      hint.textContent = '차량 검색을 불러올 수 없습니다. 매물 상세에서도 상담할 수 있습니다.';
+    }
+  }
+  consultSearch?.addEventListener('input', findConsultVehicles);
 
   consult.addEventListener('close', () => recordEvent('consultation_close'));
   consultVehicle.addEventListener('change', () => {
@@ -338,6 +510,7 @@
         consultResult.hidden = true;
       }
       consult.showModal();
+      findConsultVehicles();
       const placement = button.matches('.header-contact') ? 'header' : currentListing ? 'summary' : 'hero';
       recordEvent('consultation_open', currentListing, placement);
     });
@@ -441,6 +614,28 @@
     }
   }
 
+  function loadDeferred(target) {
+    if (target?.dataset.src) {
+      target.src = target.dataset.src;
+      delete target.dataset.src;
+    }
+  }
+
+  function deferUntilVisible(targets, settings) {
+    if (!targets.length) return;
+    if (!('IntersectionObserver' in window)) return targets.forEach(loadDeferred);
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        loadDeferred(entry.target);
+        observer.unobserve(entry.target);
+      }
+    }, settings);
+    targets.forEach(target => observer.observe(target));
+  }
+  deferUntilVisible(selectAll('.gallery-thumbnail img[data-src]'), {root: select('.gallery-thumbnails'), rootMargin: '0px 48px'});
+  deferUntilVisible(selectAll('iframe.inspection-viewer[data-src]'), {rootMargin: '120px'});
+
   const thumbnails = selectAll('[data-photo-index]');
   if (thumbnails.length > 1) {
     const photoFrames = selectAll('#gallery-photo, #dialog-photo');
@@ -455,6 +650,7 @@
       recordEvent('photo_change');
       const thumbnail = thumbnails[photoIndex];
       thumbnail.setAttribute('aria-pressed', 'true');
+      loadDeferred(thumbnail.firstElementChild);
       for (const frame of photoFrames) {
         const photo = thumbnail.firstElementChild.cloneNode(true);
         photo.removeAttribute('loading');

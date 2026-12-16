@@ -2145,3 +2145,25 @@ body:has(.photo-dialog[open]) {
     transition: none!important;
   }
 }
+
+#pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: clamp(2px, .8vw, 8px);
+  margin: 32px auto 12px;
+}
+#pagination button {
+  min-width: clamp(32px, 9vw, 42px);
+  height: 42px;
+  padding: 0 5px;
+  border-radius: 8px;
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+#pagination button:disabled { color: var(--muted); opacity: .5; cursor: default; }
+#pagination button:enabled:hover { background: var(--line); }
+#pagination button[aria-current], #pagination button[aria-current]:hover { background: var(--navy); color: white; }
+#inventory-feedback button { color: var(--action); text-decoration: underline; }

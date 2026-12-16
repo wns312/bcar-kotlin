@@ -62,14 +62,19 @@ async function fromRelease(
   }
   const urlWithoutSlash = /^(?:cars|reports)(?:\/[a-z][a-z0-9]{5,23})?$/.test(path) || path === "admin";
   const key = urlWithoutSlash ? path + "/index.html" : path;
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)));
-  const bucketId = hash[0].toString(16).padStart(2, "0");
-  const routesHash = data.routes[bucketId];
-  if (typeof routesHash !== "string" || !fingerprint.test(routesHash)) return error(404, "not_found");
-  const index = await bucket.get(prefix + "/objects/" + routesHash);
-  if (!index) throw new RequestError(503, "preview_unavailable");
-  const routes: unknown = await index.json();
-  const objectKey = isRecord(routes) && Object.hasOwn(routes, key) ? routes[key] : null;
+  let objectKey: unknown;
+  if (isRecord(data.entrypoints) && Object.hasOwn(data.entrypoints, key)) {
+    objectKey = data.entrypoints[key];
+  } else {
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)));
+    const bucketId = hash[0].toString(16).padStart(2, "0");
+    const routesHash = data.routes[bucketId];
+    if (typeof routesHash !== "string" || !fingerprint.test(routesHash)) return error(404, "not_found");
+    const index = await bucket.get(prefix + "/objects/" + routesHash);
+    if (!index) throw new RequestError(503, "preview_unavailable");
+    const routes: unknown = await index.json();
+    objectKey = isRecord(routes) && Object.hasOwn(routes, key) ? routes[key] : null;
+  }
   if (typeof objectKey !== "string" || !fingerprint.test(objectKey)) return error(404, "not_found");
   if (photo) return objectKey === photo[1] ? photoResponse(bucket, photo, head) : error(404, "not_found");
   if (urlWithoutSlash) {

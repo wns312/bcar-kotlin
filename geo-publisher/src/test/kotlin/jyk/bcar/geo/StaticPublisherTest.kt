@@ -120,6 +120,29 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `inventory embeds only first page and limits the searchable file to public fields`() {
+        val candidates = (1..49).map { approved.copy(publicId = "car" + it.toString().padStart(3, '0')) } +
+            approved.copy(publicId = "hidden1", active = false)
+        val catalog = CatalogProjector().project(CatalogInput(site, candidates))
+        val output = directory.resolve("paged")
+        val json = jacksonObjectMapper()
+        StaticPublisher(json) { byteArrayOf(1).inputStream() }.write(catalog, output)
+        val home = output.resolve("index.html").readText()
+        val inventory = output.resolve("cars/index.html").readText()
+        assertEquals(24, Regex("data-car=").findAll(inventory).count())
+        assertTrue("data-inventory-size=\"49\"" in inventory && "id=\"pagination\"" in inventory)
+        assertFalse("car049" in home || "car049" in inventory)
+        assertTrue("loading=\"lazy\"" in inventory && "consult-search" in home)
+        val rows = json.readTree(output.resolve("cars/catalog.json").readText())
+        assertEquals(49, rows.size())
+        assertEquals(setOf("car", "name", "trim", "body", "fuel", "year", "price", "km", "photo"), rows[0].fieldNames().asSequence().toSet())
+        assertEquals(24, json.readTree(output.resolve("cars/pages/2.json").readText()).size())
+        assertEquals("car049", json.readTree(output.resolve("cars/pages/3.json").readText())[0]["car"].asText())
+        assertTrue(output.resolve("cars/car049/index.html").exists())
+        assertFalse(output.resolve("cars/pages/4.json").exists())
+    }
+
+    @Test
     fun `home explains when the public inventory is empty`() {
         val catalog = CatalogProjector().project(CatalogInput(site, emptyList()))
         val home = SiteRenderer(catalog, jacksonObjectMapper()).home()

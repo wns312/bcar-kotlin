@@ -141,9 +141,37 @@
   let logFilters;
   let logRequest;
   let selectedVisit;
+  let selectedVisitor;
+  const activityHead = logTable.tHead.rows[0];
+  const activityLabels = Array.from(activityHead.cells, cell => cell.textContent);
+  const visitorLabels = ['마지막 활동 (KST)', '방문자', '최근 유입', '방문 · 행동', '마지막 행동', '매물번호'];
   let nextLog;
 
   const agentLabel = agent => agent === 'other-bot' ? '기타 봇' : agent;
+
+  function visitorRow(item) {
+    const line = document.createElement('tr');
+    const user = document.createElement('td');
+    const short = item.visitorId.slice(0, 8);
+    const link = element('button', short, 'visit-link');
+    link.type = 'button';
+    link.setAttribute('aria-label', '방문자 ' + short + '의 행동 보기');
+    link.addEventListener('click', () => {
+      selectedVisitor = item;
+      loadLog();
+      logBack.focus();
+      $('#log-title').scrollIntoView();
+    });
+    user.append(link);
+    if (item.visitOnly) user.append(element('small', '단일 방문'));
+    const origin = element('td', channels[item.channel]);
+    origin.append(element('small', [media[item.medium], item.campaign].filter(Boolean).join(' · ')));
+    const action = element('td', events[item.name]);
+    action.append(element('small', pages[item.page]));
+    line.append(element('td', logTime.format(item.receivedAt)), user, origin,
+      element('td', item.visitCount + '회 · ' + item.actionCount + '건'), action, element('td', item.listingId ?? '—'));
+    return line;
+  }
 
   function activityRow(item) {
     const line = document.createElement('tr');
@@ -181,20 +209,33 @@
     const query = new URLSearchParams({view: 'log', days: reportFilters.get('days')});
     const note = $('#log-feedback');
     const body = logTable.tBodies[0];
-    const scope = [query.get('days') === '1' ? '오늘' : '최근 ' + query.get('days') + '일', selectedVisit ? '행동 순서' : '수신 최신순'];
-    logForm.hidden = Boolean(selectedVisit);
-    logBack.hidden = !selectedVisit;
+    const grouped = !selectedVisit && !selectedVisitor && logFilters.get('view') === 'visitors';
+    const scope = [query.get('days') === '1' ? '오늘' : '최근 ' + query.get('days') + '일',
+      grouped ? '마지막 활동 최신순' : selectedVisit ? '행동 순서' : '수신 최신순'];
+    const labels = grouped ? visitorLabels : activityLabels;
+    labels.forEach((label, index) => { activityHead.cells[index].textContent = label; });
+    logForm.hidden = Boolean(selectedVisit || selectedVisitor);
+    logBack.hidden = !logForm.hidden;
+    logBack.textContent = selectedVisitor && selectedVisit ? '← 방문자 기록으로' : '← 목록으로';
+    if (selectedVisitor) {
+      query.set('visitor', selectedVisitor.visitorId);
+      scope.push('방문자 ' + selectedVisitor.visitorId.slice(0, 8));
+    }
     if (selectedVisit) {
       query.set('visit', selectedVisit.visitId);
       scope.push('방문 ' + selectedVisit.visitId.slice(0, 8), '첫 화면 ' +
         [pages[selectedVisit.entryPage], selectedVisit.entryListing].filter(Boolean).join(' '));
+    } else if (selectedVisitor) {
+      scope.push('방문 ID를 선택하면 해당 방문의 행동을 순서대로 볼 수 있습니다.');
     } else {
       for (const [key, value] of logFilters) query.set(key, value);
       if (reportFilters.has('listing')) {
         query.set('listing', reportFilters.get('listing'));
         scope.push('매물 ' + query.get('listing'));
       }
-      scope.push('방문 ID를 선택하면 해당 기간의 방문 전체 행동을 볼 수 있습니다.');
+      scope.push(grouped
+        ? '같은 브라우저의 30일 익명 ID로 묶습니다. 필터에 맞는 활동을 집계하며, ID가 없는 과거 방문은 각각 표시합니다.'
+        : '방문 ID를 선택하면 해당 기간의 방문 전체 행동을 볼 수 있습니다.');
     }
     $('#log-scope').textContent = scope.join(' · ');
     if (append) query.set('before', nextLog);
@@ -208,7 +249,7 @@
     try {
       const result = await api('events?' + query, {signal: controller.signal});
       if (controller.signal.aborted) return;
-      body.append(...result.events.map(activityRow));
+      body.append(...(grouped ? result.visitors.map(visitorRow) : result.events.map(activityRow)));
       logTable.hidden = !body.children.length;
       nextLog = result.next;
       logMore.hidden = !nextLog;
@@ -223,15 +264,21 @@
   for (const [selector, labels] of [['#channel', channels], ['#event-name', events]]) {
     for (const [value, label] of Object.entries(labels)) $(selector).add(new Option(label, value));
   }
+  $('#log-view').addEventListener('change', () => {
+    if ($('#log-view').value === 'visitors' && $('#event-name').value === 'agent_view') $('#event-name').value = '';
+    logForm.requestSubmit();
+  });
   logForm.addEventListener('submit', event => {
     event.preventDefault();
+    if ($('#event-name').value === 'agent_view') $('#log-view').value = 'log';
     logFilters = filterQuery(logForm);
     loadLog();
   });
   logBack.addEventListener('click', () => {
-    selectedVisit = null;
+    if (selectedVisit) selectedVisit = null;
+    else selectedVisitor = null;
     loadLog();
-    $('#channel').focus();
+    (selectedVisitor ? logBack : $('#log-view')).focus();
   });
   logMore.addEventListener('click', () => loadLog(true));
 
@@ -251,8 +298,9 @@
     const tableBody = table.tBodies[0];
     const query = filterQuery(reportForm);
     reportFilters = query;
+    if ($('#event-name').value === 'agent_view') $('#log-view').value = 'log';
     logFilters = filterQuery(logForm);
-    selectedVisit = null;
+    selectedVisitor = selectedVisit = null;
     loadLog();
     const sources = $('#acquisition');
     const agents = $('#agents');

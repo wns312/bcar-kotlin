@@ -63,7 +63,7 @@ before(async () => {
   await migrate(db);
 });
 
-async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql"]) {
+async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql"]) {
   for (const file of files) {
     const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8");
     const statements = sql.replace(/^--.*$/gm, "").trim().split(/;\s*\n(?=CREATE |DROP |ALTER |INSERT )/);
@@ -138,11 +138,19 @@ test("production routes use only the approved release and restrict admin access"
       const grouped = Map.groupBy(entries, ([name]) => digest(name).slice(0, 2));
       const routes = Object.fromEntries(await Promise.all([...grouped].map(async ([key, group]) =>
         [key, await upload(JSON.stringify(Object.fromEntries(group)))])));
-      await bucket.put(`${prefix}/current.json`, JSON.stringify({ version: 1, routes }));
+      const entrypoints = { "app.js": await upload("test script"), "assets/pretendard.woff2": await upload("test font") };
+      await bucket.put(`${prefix}/current.json`, JSON.stringify({ version: 1, routes, entrypoints }));
     };
     await switchRelease(true);
     const index = await production.dispatchFetch(host + "/");
     assert.equal(await index.text(), "BCAR Motors");
+    assert.equal(index.headers.get("Cache-Control"), "private, no-store");
+    const versionedScript = await production.dispatchFetch(host + "/app.js?v=123");
+    assert.equal(await versionedScript.text(), "test script");
+    assert.equal(versionedScript.headers.get("Cache-Control"), "private, max-age=86400");
+    assert.equal((await production.dispatchFetch(host + "/app.js")).headers.get("Cache-Control"), "private, no-store");
+    const font = await production.dispatchFetch(host + "/assets/pretendard.woff2");
+    assert.equal(font.headers.get("Cache-Control"), "private, max-age=2592000");
     assert.equal(index.headers.get("X-Robots-Tag"), "noindex, nofollow");
     assert.equal((await production.dispatchFetch("https://legacy.example.test/")).status, 404);
     assert.equal(await (await production.dispatchFetch(host + path)).text(), "approved photo");
@@ -537,4 +545,39 @@ test("migration preserves historical receipts and events without inferring visit
   assert.deepEqual(await history(), before);
   assert.equal(await legacy.prepare("SELECT COUNT(visit_id) AS n FROM events").first("n"), 0);
   assert.equal(await legacy.prepare("SELECT receipt FROM consultations").first("receipt"), "old-receipt");
+});
+
+test("visitor groups show the last matching action across visits and paginate without splitting a browser", async () => {
+  const visitorId = crypto.randomUUID();
+  const first = { id: crypto.randomUUID(), visitorId, entryPage: "home", medium: "search", channel: "google", step: 1 };
+  const repeat = { ...first, id: crypto.randomUUID(), channel: "naver" };
+  const other = { ...first, id: crypto.randomUUID(), visitorId: crypto.randomUUID() };
+  const send = (visit, name = "listing_view") => post("/api/events", {
+    ...validEvent, name, version: 2, id: crypto.randomUUID(), listingId: "return1", visit,
+  });
+  assert.equal((await send({ ...first, visitorId: inquiry.contact })).status, 400);
+  for (const visit of [first, other, repeat]) assert.equal((await send(visit)).status, 202);
+  assert.equal((await send({ ...repeat, step: 2 }, "favorite_add")).status, 202);
+  const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const read = async (params: string) => {
+    const r = await runtime.dispatchFetch(host + "/api/admin/events?listing=return1&" + params, { headers });
+    assert.equal(r.status, 200);
+    return r.json();
+  };
+  const summary = await read("view=visitors");
+  assert.deepEqual(summary.visitors.map(v => [v.visitorId, v.visitCount, v.actionCount, v.channel, v.name]), [
+    [visitorId, 2, 3, "naver", "favorite_add"], [other.visitorId, 1, 1, "google", "listing_view"],
+  ]);
+  const filtered = await read("view=visitors&channel=google");
+  assert.deepEqual(filtered.visitors.map(v => v.visitorId), [other.visitorId, visitorId]);
+  assert.equal(filtered.visitors[1].actionCount, 1);
+  assert.equal((await read("view=log&visitor=" + visitorId)).events.length, 3);
+  assert.equal((await read("view=log&visitor=" + visitorId + "&visit=" + other.id)).events.length, 0);
+  for (let i = 0; i < 30; i++) await send({ ...first, id: crypto.randomUUID(), visitorId: crypto.randomUUID() });
+  const page1 = await read("view=visitors");
+  const page2 = await read("view=visitors&before=" + page1.next);
+  assert.equal(page1.visitors.length, 30);
+  assert.equal(page2.visitors.length, 2);
+  assert.equal(page2.next, null);
+  assert.equal(new Set([...page1.visitors, ...page2.visitors].map(v => v.visitorId)).size, 32);
 });

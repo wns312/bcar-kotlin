@@ -153,6 +153,8 @@ class RefreshTest(unittest.TestCase):
                 for entry in json.loads(bucket.objects[f"geo-preview/inventory/objects/{index}"])
             }
             self.assertEqual({"index.html"}, routes)
+            self.assertEqual({"index.html"}, set(pointer["entrypoints"]))
+            self.assertEqual(b"new homepage", bucket.objects[f"{PREFIX}/objects/{pointer['entrypoints']['index.html']}"])
 
 
 if __name__ == "__main__":
