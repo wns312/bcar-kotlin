@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BillingMode
 import software.amazon.awssdk.services.dynamodb.model.KeyType
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType
+import software.amazon.awssdk.services.dynamodb.model.ScanRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
 import java.net.URI
@@ -98,6 +99,8 @@ class DynamoDbDraftLocalTest {
         val source = DraftCarSource { existing.map { it.copy(price = 2000) } }
         val failing = object : DynamoDbClient by client {
             var writes = 0
+
+            override fun scan(request: ScanRequest) = client.scan(request)
 
             override fun updateItem(builder: Consumer<UpdateItemRequest.Builder>): UpdateItemResponse {
                 check(++writes < 2) { "Interrupted write" }
