@@ -2,6 +2,24 @@
 
 from collections import Counter
 import boto3
+import re
+import unicodedata
+from collections import defaultdict
+
+
+def simple(text):
+    return "".join(unicodedata.normalize("NFKC", text).split()).casefold()
+
+
+def normalize(text):
+    return re.sub(r"주식회사|\(주\)|[^가-힣a-z0-9]", "", simple(text))
+
+
+matches = defaultdict(set)
+methods = defaultdict(set)
+pending = Counter()
+check = Counter()
+
 
 region = "ap-northeast-2"
 if (
@@ -85,6 +103,29 @@ while True:
             "sellingDealer"
         ):
             totals["complete"] += 1
+            observed = detail["sellingDealer"]
+            matches[agency].add(observed)
+            methods[agency].add(detail["tradeType"])
+            if simple(agency) == simple(observed):
+                check["consistent"] += 1
+            elif normalize(agency) == normalize(observed):
+                check["legal_form_or_spacing"] += 1
+            elif normalize(agency) in normalize(observed) or normalize(
+                observed
+            ) in normalize(agency):
+                check["substring_only"] += 1
+            else:
+                check["distinct"] += 1
+            if (
+                detail["tradeType"] == "직접매도"
+                and simple(observed) != "더베스트자동차"
+            ):
+                check["direct_other"] += 1
+            if (
+                detail["tradeType"] == "매매알선"
+                and simple(observed) == "더베스트자동차"
+            ):
+                check["broker_self"] += 1
             method = "direct" if detail["tradeType"] == "직접매도" else "broker"
             if agency == detail["sellingDealer"]:
                 comparison[method + "_exact"] += 1
@@ -98,8 +139,20 @@ while True:
             totals["partial"] += 1
         else:
             totals["both_missing"] += 1
+            pending[agency] += 1
     if not page.get("LastEvaluatedKey"):
         break
 print("TRADE totals", dict(totals), "sources", dict(origins))
 
 print("TRADE comparison", dict(comparison), "distinct_agencies", len(unique))
+
+print("TRADE check", dict(check))
+print(
+    "TRADE mapping", dict(Counter((len(matches[a]), len(methods[a])) for a in unique))
+)
+print(
+    "TRADE varying parties",
+    sum(pending[a] for a in pending if len(matches[a]) > 1),
+    "varying types",
+    sum(pending[a] for a in pending if len(methods[a]) > 1),
+)
