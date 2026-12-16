@@ -717,7 +717,9 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
 }
 
 .card-link {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
 }
 
 .card-link:focus-visible {
@@ -807,6 +809,9 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
 }
 
 .card-body {
+  display: flex;
+  flex-direction: column;
+  flex: auto;
   padding: 18px 18px 16px;
 }
 
@@ -814,7 +819,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
   font-size: 22px;
   line-height: 1.2;
   letter-spacing: -.043em;
-  margin: 0 0 5px;
+  margin: 0;
   font-weight: 755;
 }
 
@@ -823,7 +828,11 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
   font-size: 14px;
   line-height: 1.3;
   letter-spacing: -.015em;
-  margin: 0;
+  margin: 0 0 auto;
+}
+
+.card-trim:not(:empty) {
+  margin-top: 5px;
 }
 
 .card-specs {
@@ -1989,7 +1998,9 @@ body:has(.photo-dialog[open]) {
   }
   .card h3 {
     font-size: 17px;
-    margin-bottom: 4px;
+  }
+  .card-trim:not(:empty) {
+    margin-top: 4px;
   }
   .card-trim {
     font-size: 12px;
