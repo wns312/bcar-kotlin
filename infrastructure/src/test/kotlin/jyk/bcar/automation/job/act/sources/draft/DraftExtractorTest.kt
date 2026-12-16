@@ -34,6 +34,13 @@ class DraftExtractorTest {
     }
 
     @Test
+    fun rejectLoginAndEmptyPages() = runTest {
+        for (html in listOf("<form>Login</form>", "<table class='t_list mycar'><tbody></tbody></table>")) {
+            kotlin.test.assertFailsWith<IllegalStateException> { extractor.doAct(requestOf(html)) }
+        }
+    }
+
+    @Test
     fun mapGenesisCompanyToHyundai() = runTest {
         val parsed = extractor.doAct(requestOf(singleRowHtml(title = "제네시스 G80", price = "3,500")))
         val first = parsed.first()

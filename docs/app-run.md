@@ -123,6 +123,8 @@ docker run --rm bcar-kotlin:local --job=collect-draft --next=false --spring.prof
 
 ## 4) `collect-draft` 실행 예시
 
+[차량 목록 수집 안정화 설계와 로컬 실험 결과](collect-draft-reliability.md)
+
 ### 후속 잡 제출 비활성화(로컬 검증용)
 
 ```bash

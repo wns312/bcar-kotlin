@@ -37,6 +37,26 @@ class CollectDraftJobTest {
     }
 
     @Test
+    fun lastSourceRowWinsForOverlappingSearches() = runTest {
+        val cars = RecordingCars(emptyList())
+        val first = draftCar("one")
+        val last = first.copy(price = 1200)
+        CollectDraftJob(DraftCarSource { listOf(first, last) }, cars, RecordingControl()).execute()
+        assertEquals(listOf(last), cars.saved)
+    }
+
+    @Test
+    fun emptySnapshotCannotDeactivateAllCars() = runTest {
+        val cars = RecordingCars(listOf(draftCar("old")))
+        val control = RecordingControl()
+        val job = CollectDraftJob(DraftCarSource { emptyList() }, cars, control)
+        assertFailsWith<IllegalStateException> { job.execute() }
+        assertTrue(cars.scans.isEmpty())
+        assertTrue(cars.writes.isEmpty())
+        assertEquals(0, control.resets)
+    }
+
+    @Test
     fun sourceFailureDoesNotSaveOrResetPipeline() = runTest {
         val cars = RecordingCars(listOf(draftCar("one")))
         val control = RecordingControl()
