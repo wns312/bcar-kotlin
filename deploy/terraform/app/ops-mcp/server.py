@@ -1,0 +1,134 @@
+"""Stateless MCP Streamable HTTP, JSON responses only (API Gateway payload v2)."""
+import base64
+import json
+import os
+import re
+
+import operations
+
+VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+UUID = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+ID = {"type": "string", "pattern": UUID}
+SCOPE = "bcar/ops"
+
+
+def tool(name, description, properties=None, required=None):
+    read = name != "run_batch"
+    return {
+        "name": name, "description": description,
+        "inputSchema": {"type": "object", "properties": properties or {}, "required": required or [],
+                        "additionalProperties": False},
+        "annotations": {"readOnlyHint": read, "destructiveHint": not read,
+                        "idempotentHint": read, "openWorldHint": True},
+        "securitySchemes": [{"type": "oauth2", "scopes": [SCOPE]}],
+    }
+
+
+TOOLS = [
+    tool("get_batch_status", "최근 BCAR 배치 상태. 작업 ID 또는 종류 하나만 지정. 기본은 차량 목록.",
+         {"job_id": ID, "kind": {"type": "string", "enum": list(operations.KINDS)}}),
+    tool("get_batch_logs", "배치 실행별 오류 유형과 처리량 요약. 원문·개인정보 제외.", {"job_id": ID}, ["job_id"]),
+    tool("get_collection_stats", "최근 성공한 차량 목록 수집의 중복 제거·신규·변경·비활성화·재시도 건수."),
+    tool("get_geo_status", "GEO 자동 갱신과 승인 반영 작업 각각의 최신 CodeBuild 실행 상태."),
+    tool("run_batch", "사용자가 명시적으로 승인한 경우에만 운영 차량 목록 1회 수집. 매물을 변경하며 상세·업로드는 실행하지 않음. 재시도 시 같은 UUID 사용.",
+         {"request_id": ID, "confirm": {"type": "string", "enum": ["collect-draft"]}}, ["request_id", "confirm"]),
+]
+
+
+def valid(schema, args):
+    if not isinstance(args, dict) or not set(schema["required"]) <= args.keys() <= schema["properties"].keys():
+        return False
+    for key, value in args.items():
+        spec = schema["properties"][key]
+        if not isinstance(value, str) or ("enum" in spec and value not in spec["enum"]):
+            return False
+        if "pattern" in spec and not re.fullmatch(spec["pattern"], value):
+            return False
+    return not ("job_id" in args and "kind" in args)
+
+
+def response(status, body=None, **headers):
+    return {"statusCode": status, "headers": {"content-type": "application/json", "cache-control": "no-store", **headers},
+            "body": "" if body is None else json.dumps(body, ensure_ascii=False)}
+
+
+def rpc(message, operator):
+    if not isinstance(message, dict):
+        message = {}
+    rid, method, params = message.get("id"), message.get("method"), message.get("params", {})
+
+    def send(**values):
+        return response(200, {"jsonrpc": "2.0", "id": rid, **values})
+
+    def error(code, reason):
+        return send(error={"code": code, "message": reason})
+
+    if message.get("jsonrpc") != "2.0" or not isinstance(method, str):
+        return error(-32600, "Invalid request")
+    if "id" not in message:
+        return response(202) if method.startswith("notifications/") else error(-32600, "Missing request ID")
+    if type(rid) not in (int, str) or not isinstance(params, dict):
+        return error(-32600, "Invalid request")
+    if method == "initialize":
+        version = params.get("protocolVersion")
+        return send(result={"protocolVersion": version if version in VERSIONS else VERSIONS[0],
+                            "capabilities": {"tools": {"listChanged": False}},
+                            "serverInfo": {"name": "bcar-ops", "version": "1.0.0"}})
+    if method == "ping":
+        return send(result={})
+    if method in ("resources/list", "resources/templates/list", "prompts/list"):
+        return send(result={("resourceTemplates" if "templates" in method else method.split("/")[0]): []})
+    allowed = [t for t in TOOLS if operator or t["name"] != "run_batch"]
+    if method == "tools/list":
+        return send(result={"tools": allowed})
+    if method != "tools/call":
+        return error(-32601, "Method not found")
+    name, args = params.get("name"), params.get("arguments", {})
+    spec = next((t for t in allowed if t["name"] == name), None)
+    if not spec or not valid(spec["inputSchema"], args):
+        return error(-32602, "Unknown tool or invalid parameters")
+    try:
+        data = operations.call(name, args)
+        print("tool", name, "ok")
+        return send(result={"content": [{"type": "text", "text": json.dumps(data)}],
+                            "structuredContent": data, "isError": False})
+    except operations.Rejected as exc:
+        reason = str(exc)
+    except Exception as exc:
+        print("tool", name, "failed", type(exc).__name__)
+        reason = "AWS operation unavailable. Check job status before retrying."
+    return send(result={"content": [{"type": "text", "text": reason}], "isError": True})
+
+
+def handler(event, context):
+    resource = os.environ["RESOURCE"]
+    if event["routeKey"] in ("GET /.well-known/oauth-protected-resource/mcp", "GET /.well-known/oauth-protected-resource"):
+        return response(200, {"resource": resource, "authorization_servers": [os.environ["ISSUER"]],
+                              "scopes_supported": [SCOPE], "bearer_methods_supported": ["header"]})
+    if event["routeKey"] == "GET /mcp":
+        # Stateless JSON transport doesn't open a server-initiated SSE stream.
+        return response(405, allow="POST")
+    # Only the API Gateway JWT authorizer populates these claims. Never decode a caller's headers as claims.
+    claims = event.get("requestContext", {}).get("authorizer", {}).get("jwt", {}).get("claims", {})
+    if (event["routeKey"] != "POST /mcp" or claims.get("token_use") != "access"
+            or claims.get("iss") != os.environ["ISSUER"] or claims.get("client_id") != os.environ["CLIENT_ID"]
+            or claims.get("aud", resource) != resource or SCOPE not in claims.get("scope", "").split()):
+        return response(403)
+    headers = {k.lower(): v for k, v in event.get("headers", {}).items()}
+    if headers.get("origin") not in (None, "https://chatgpt.com"):
+        return response(403)
+    if headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        return response(415)
+    if headers.get("mcp-protocol-version", VERSIONS[0]) not in VERSIONS:
+        return response(400)
+    body = event.get("body") or ""
+    if len(body) > 32768:
+        return response(413)
+    try:
+        message = json.loads(base64.b64decode(body, validate=True) if event.get("isBase64Encoded") else body)
+    except (ValueError, RecursionError):
+        return response(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+    groups = claims.get("cognito:groups", "")
+    if isinstance(groups, str):
+        groups = re.split(r"[,\s]+", groups.strip("[]"))
+    return rpc(message, "operators" in groups)
