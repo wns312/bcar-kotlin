@@ -264,13 +264,13 @@ test("production routes use only the approved release and restrict admin access"
     };
     const updated = await reviewData();
     assert.deepEqual(updated.business, business);
-    const fields = {trade: "직접매도"};
+    const fields = {options: "열선,후방 카메라"};
     const sale = {...edit, scope: "seller", page: 0, ids: [candidateId], fields, editVersion: updated.editVersion};
-    for (const key of ["agent", "card", "association", "dealer"]) {
+    for (const key of ["agent", "card", "association", "dealer", "trade", "ownerDealer"]) {
       assert.equal((await approval({...sale, fields: {...fields, [key]: "타인"}})).status, 400);
     }
     assert.equal((await approval({...sale, fields: {...fields, options: "<script>"}})).status, 400);
-    assert.equal((await approval({...sale, fields: {...fields, ownerDealer: "다른 업체"}})).status, 400);
+    assert.equal((await approval({...sale, fields: {trade: "매매알선", ownerDealer: "다른 업체"}})).status, 400);
     assert.equal((await approval(sale)).status, 200);
     const changed = await reviewData();
     assert.deepEqual(changed.candidates[0].seller, fields);

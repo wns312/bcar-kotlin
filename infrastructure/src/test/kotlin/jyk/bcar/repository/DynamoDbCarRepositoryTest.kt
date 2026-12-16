@@ -89,6 +89,8 @@ class DynamoDbCarRepositoryTest {
         assertEquals(withoutDetail, itemToCar(carToItem(withoutDetail)))
         assertEquals(withDetail, itemToCar(carToItem(withDetail)))
         assertEquals(assigned, itemToCar(carToItem(assigned)))
+        val advertised = withDetail.copy(detail = withDetail.detail!!.copy(tradeType = "매매알선", sellingDealer = "(주)예시카"))
+        assertEquals(advertised, itemToCar(carToItem(advertised)))
     }
 
     @Test

@@ -32,6 +32,9 @@ class DetailExtractor(
         private const val FALLBACK_IMAGE_SELECTOR = "a img[src]"
         private const val PRIMARY_CAR_CHECK_SELECTOR = "div:nth-child(21) iframe[src]"
         private const val FALLBACK_CAR_CHECK_SELECTOR = "iframe[src]"
+        private val TRADE_LABELS = setOf("판매방식/동의여부", "판매방식", "매매유형")
+        private val SELLING_DEALER = Regex("""^판매상사\s*[:：]\s*(.+)$""")
+        private val DEALER_NAME = Regex("""[가-힣a-zA-Z0-9㈜()（）.·& +_-]{1,80}""")
         private val DETAIL_KEYS = listOf(
             "차종",
             "배기량",
@@ -66,6 +69,7 @@ class DetailExtractor(
         }
 
         val topValues = parseTopValues(detailBox)
+        val (tradeType, sellingDealer) = extractTrade(detailBox)
         val images = extractImages(detailBox)
         val carCheckSrc = extractCarCheckSrc(detailBox)
 
@@ -85,7 +89,41 @@ class DetailExtractor(
             hasMortgage = topValues.hasMortgage,
             carCheckSrc = carCheckSrc,
             images = images,
+            tradeType = tradeType,
+            sellingDealer = sellingDealer,
         )
+    }
+
+    // 도움말의 광고동의 문구나 다른 상사의 연락처는 매매유형과 분리한다.
+    private fun extractTrade(detailBox: Element): Pair<String?, String?> {
+        val value = detailBox
+            .select(TOP_KEY_SELECTOR)
+            .singleOrNull { it.text().filterNot(Char::isWhitespace) in TRADE_LABELS }
+            ?.parent()
+            ?.selectFirst("span.txt") ?: return null to null
+        val type = value.ownText().filterNot(Char::isWhitespace)
+        val dealer = when (type) {
+            "매매알선" ->
+                value
+                    .selectFirst(".help_cont")
+                    ?.wholeText()
+                    ?.lineSequence()
+                    ?.mapNotNull { SELLING_DEALER.matchEntire(it.trim())?.groupValues?.get(1) }
+                    ?.singleOrNull()
+            "직접매도" ->
+                detailBox
+                    .select(".seller p")
+                    .singleOrNull { it.selectFirst("span")?.text() == "상사명" }
+                    ?.text()
+                    ?.removePrefix("상사명")
+            else -> return null to null
+        }
+        return type to dealer?.trim()?.takeIf {
+            DEALER_NAME.matches(it) &&
+                it.any(Char::isLetter) &&
+                it.count(Char::isDigit) < 9 &&
+                it.filterNot(Char::isWhitespace) !in setOf("개인", "개인판매자", "개인소유", "없음", "미확인")
+        }
     }
 
     private fun parseTopValues(detailBox: Element): ParsedTopValues {

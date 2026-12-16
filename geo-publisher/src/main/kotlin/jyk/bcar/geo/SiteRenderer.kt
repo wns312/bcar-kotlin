@@ -360,7 +360,7 @@ internal class SiteRenderer(
         val trade = listingFields["trade"]
         val rows = listOf(
             "매매유형" to trade,
-            "소유 매매업자" to listingFields["ownerDealer"]?.takeIf { trade == "매매알선" },
+            "판매상사" to listingFields["ownerDealer"]?.takeIf { trade == "매매알선" },
             "매매업자" to shared["name"],
             "상사 전화" to shared["phone"],
             "상사 주소" to shared["address"],

@@ -3,6 +3,7 @@ package jyk.bcar.automation.job.act.sources.detail
 import jyk.bcar.automation.job.act.sources.CharSet
 import jyk.bcar.port.TakeoverListing
 import kotlinx.coroutines.test.runTest
+import org.jsoup.Jsoup
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -110,6 +111,41 @@ class DetailExtractorTest {
         }
 
         assertTrue(exception.message?.contains("missing #detail_box") == true)
+    }
+
+    @Test
+    fun readsBrokerageFromTheLabeledRowOnly() {
+        val html = detailHtml().replace(
+            "</ul>",
+            """
+            <li><span class="tit">판매방식 / 동의여부</span>
+            <span class="txt">매매알선<button>도움말<div class="help_cont">판매상사 : (주)예시카<br>
+            광고동의여부 : 동의</div></button></span></li></ul>
+            """.trimIndent(),
+        )
+        val result = extractor.extract(Jsoup.parse(html))
+        assertEquals("매매알선", result.tradeType)
+        assertEquals("(주)예시카", result.sellingDealer)
+        for (invalid in listOf("개인", "개인 판매자", "예시상사 010-0000-0000")) {
+            assertEquals(null, extractor.extract(Jsoup.parse(html.replace("(주)예시카", invalid))).sellingDealer)
+        }
+        assertEquals(null, extractor.extract(Jsoup.parse(html.replace("매매알선", "미정"))).tradeType)
+        assertEquals(null, extractor.extract(Jsoup.parse(html.replace("판매방식 / 동의여부", "설명"))).tradeType)
+        assertEquals(null, extractor.extract(Jsoup.parse(detailHtml())).tradeType)
+    }
+
+    @Test
+    fun directSalesRetainTheAdvertisingBusinessForPublisherMatching() {
+        val html = detailHtml().replace(
+            "</ul>",
+            """
+            <li><span class="tit">매매유형</span><span class="txt">직접매도</span></li></ul>
+            <div class="seller"><p><span>상사명</span><span>예시상사</span></p></div>
+            """.trimIndent(),
+        )
+        val result = extractor.extract(Jsoup.parse(html))
+        assertEquals("직접매도", result.tradeType)
+        assertEquals("예시상사", result.sellingDealer)
     }
 
     private fun detailHtml(): String {

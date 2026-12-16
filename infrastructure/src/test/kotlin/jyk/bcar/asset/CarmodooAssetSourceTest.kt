@@ -110,6 +110,8 @@ class CarmodooAssetSourceTest {
         assertEquals("2019-03", collected.modelYear)
         assertEquals(listOf(photo, rear), collected.images)
         assertEquals(report, collected.carCheckSrc)
+        assertEquals("매매알선", collected.tradeType)
+        assertEquals("예시모터스", collected.sellingDealer)
     }
 
     @Test
@@ -153,6 +155,7 @@ class CarmodooAssetSourceTest {
             "등록번호" to "등록-77",
             "제시일" to "2025-02-01",
             "압류 / 저당" to "있음 / 없음",
+            "판매방식/동의여부" to """매매알선<button><div class="help_cont">판매상사 : 예시모터스<br>광고동의여부 : 동의</div></button>""",
         )
         val rows = fields.entries.joinToString("") { (key, value) ->
             """<li><span class="tit">$key</span><span class="txt">$value</span></li>"""

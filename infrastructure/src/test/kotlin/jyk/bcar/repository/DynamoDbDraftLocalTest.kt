@@ -46,6 +46,8 @@ class DynamoDbDraftLocalTest {
         "/report",
         listOf("/photo"),
         "source",
+        tradeType = "매매알선",
+        sellingDealer = "예시상사",
     )
 
     @Test

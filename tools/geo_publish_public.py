@@ -55,11 +55,26 @@ def read_approvals(client, bucket):
     return data["listings"], groups, response["ETag"].strip('"'), data.get("business", {}), data.get("sellers", {})
 
 
-def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None, *, preview=None, cached=None, sellers=None):
+def trade_details(detail, business_name):
+    """A mirror's direct sale need not be a direct sale by our dealership."""
+    trade = detail.get("tradeType")
+    dealer = detail.get("sellingDealer")
+    dealer = dealer.strip() if isinstance(dealer, str) else ""
+    same_business = bool(dealer) and "".join(dealer.split()) == "".join(business_name.split())
+    if trade == "직접매도":
+        return {"trade": trade} if same_business else {}
+    if trade == "매매알선" and not same_business:
+        return {"trade": trade, "ownerDealer": dealer} if dealer else {"trade": trade}
+    return {}
+
+
+def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None, *,
+                    preview=None, cached=None, sellers=None, business=None):
     vehicles, pointers, photos, reports = inventory
     groups = groups or {}
     cached = cached or {}
     renderer_digest = report_renderer_digest()
+    profile = json.loads(BUSINESS_DEFAULTS.read_text(encoding="utf-8")) | (business or {})
 
     def project(key):
         vehicle = vehicles[key]
@@ -88,11 +103,10 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
         for field in ("hasSeizure", "hasMortgage"):
             if isinstance(detail.get(field), bool):
                 listing[field] = detail[field]
+        listing["seller"] = trade_details(detail, profile["name"])
         seller = (sellers or {}).get(public_id)
         if seller and seller.get("source") == source:
-            fields = seller["fields"]
-            listing["seller"] = {key: fields[key] for key in ("trade", "ownerDealer") if key in fields}
-            listing["options"] = fields.get("options", "").split(",")
+            listing["options"] = seller["fields"].get("options", "").split(",")
         return listing, reused
 
     with ThreadPoolExecutor(max_workers=16) as pool:
@@ -101,7 +115,7 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
             key=lambda item: item[0]["publicId"],
         )
     return {
-        "site": {"baseUrl": ORIGIN, "consultationInbox": True, "analyticsEnabled": True},
+        "site": {"baseUrl": ORIGIN, "consultationInbox": True, "analyticsEnabled": True, "business": profile},
         "listings": [listing for listing, _ in projected],
         "reusedInspectionViews": [listing["publicId"] for listing, reused in projected if reused],
     }
@@ -164,10 +178,8 @@ def publish_inventory(options, client, bucket):
         cached = released_json(client, bucket, preview, REPORT_CACHE)
         catalog = prepare_catalog(
             inventory, approvals, read_object, assets, id_key(client, bucket), group_members,
-            preview=preview, cached=cached, sellers=sellers,
+            preview=preview, cached=cached, sellers=sellers, business=business,
         )
-        # Keep one profile for all listings, including group approvals without per-car edits.
-        catalog["site"]["business"] = json.loads(BUSINESS_DEFAULTS.read_text(encoding="utf-8")) | business
         # Pin only the viewer hashes selected above. Never follow a moving preview pointer at request time.
         report_routes = {
             path: preview.routes[path]
@@ -196,6 +208,8 @@ def publish_inventory(options, client, bucket):
         if viewers != {f"reports/{public_id}/index.html" for public_id in published}:
             raise ValueError("Every public listing must have exactly one verified ZIP viewer")
         reports = len(viewers)
+        trade_count = sum(1 for row in catalog["listings"] if row["publicId"] in published and row.get("seller", {}).get("trade"))
+        print(f"Collected trade type available for {trade_count}/{listing_count} public listings.")
         progress("publishing", count=listing_count)
         (output / RELEASE_INPUT).write_bytes(json_bytes(rendered_input))
         photo_routes = {

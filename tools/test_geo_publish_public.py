@@ -12,15 +12,28 @@ from botocore.exceptions import ClientError
 from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
 from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, publish, switch_release
-from geo_publish_public import APPROVALS, PREFIX, prepare_catalog, publish_inventory
+from geo_publish_public import APPROVALS, PREFIX, prepare_catalog, publish_inventory, trade_details
 from geo_refresh_preview import public_listing_id, report_renderer_digest, report_view
 from test_geo_refresh_preview import Bucket, car
 
 
 class PublicLaunchTest(unittest.TestCase):
+    def test_only_trades_attributable_to_the_public_dealer_are_shown(self):
+        self.assertEqual({}, trade_details({}, "테스트상사"))
+        self.assertEqual({}, trade_details({"tradeType": "상담"}, "테스트상사"))
+        direct = {"tradeType": "직접매도", "sellingDealer": "테스트상사"}
+        self.assertEqual({"trade": "직접매도"}, trade_details(direct, "테스트상사"))
+        self.assertEqual({}, trade_details(direct, "다른상사"))
+        self.assertEqual({}, trade_details({"tradeType": "직접매도"}, "테스트상사"))
+        brokered = {"tradeType": "매매알선", "sellingDealer": "테스트상사"}
+        self.assertEqual({}, trade_details(brokered, "테스트상사"))
+        self.assertEqual({"trade": "매매알선"}, trade_details({"tradeType": "매매알선"}, "다른상사"))
+
     def test_scheduled_and_manual_publications_include_visit_tracking(self):
         catalog = prepare_catalog(({}, {}, {}, {}), {}, None, None, b"x" * 32)
         self.assertTrue(catalog["site"]["analyticsEnabled"])
+        self.assertEqual("경기도자동차매매사업조합", catalog["site"]["business"]["association"])
+        self.assertEqual("GC23-00901", catalog["site"]["business"]["card"])
 
     def test_racing_releases_succeed_only_if_the_live_pointer_matches(self):
         storage = Bucket()
@@ -171,14 +184,18 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual([], catalog([snapshot])["listings"])
             vehicle["detail"].update(presentationNumber="제시-001", hasSeizure=False, hasMortgage=True)
             seller = {"source": "thebestcar", "fields": {"agent": "이전 담당자", "trade": "직접매도", "options": "내비,열선"}}
+            self.assertEqual({}, catalog(rows, sellers={public_id: seller})["listings"][0]["seller"])
+            vehicle["detail"].update(tradeType="매매알선", sellingDealer="테스트상사")
             with_seller, = catalog(rows, sellers={public_id: seller})["listings"]
             self.assertEqual("제시-001", with_seller["presentationNumber"])
             self.assertFalse(with_seller["hasSeizure"])
             self.assertTrue(with_seller["hasMortgage"])
-            self.assertEqual({"trade": "직접매도"}, with_seller["seller"])
+            self.assertEqual({"trade": "매매알선", "ownerDealer": "테스트상사"}, with_seller["seller"])
             self.assertEqual(["내비", "열선"], with_seller["options"])
             seller["source"] = "carmodoo:other"
-            self.assertNotIn("seller", catalog(rows, sellers={public_id: seller})["listings"][0])
+            other = catalog(rows, sellers={public_id: seller})["listings"][0]
+            self.assertNotIn("options", other)
+            self.assertEqual(with_seller["seller"], other["seller"])
             fresh = catalog(rows)
             listing, = fresh["listings"]
             self.assertEqual(snapshot["sha256"], listing["inspectionArchive"]["snapshot"]["sha256"])
@@ -208,7 +225,7 @@ class PublicLaunchTest(unittest.TestCase):
         storage.objects[APPROVALS] = json.dumps({"version": 1, "listings": {}, "business": business}).encode()
         ids = ["v" + ch * 21 for ch in "ab"]
         photos = [ch * 64 + ".jpg" for ch in "ab"]
-        catalog = {"site": {}, "reusedInspectionViews": [], "listings": [
+        catalog = {"site": {"business": business}, "reusedInspectionViews": [], "listings": [
             {"publicId": key, "photos": [{"file": photo}]} for key, photo in zip(ids, photos)
         ]}
 
@@ -216,8 +233,7 @@ class PublicLaunchTest(unittest.TestCase):
             site = Path(command[-1].split('"')[-2])
             profile = json.loads((site.parent / "catalog.json").read_text())["site"]["business"]
             self.assertEqual(business["name"], profile["name"])
-            self.assertEqual("경기도자동차매매사업조합", profile["association"])
-            self.assertEqual("GC23-00901", profile["card"])
+
             site.mkdir()
             (site / "_geo-listings.json").write_text(json.dumps(ids[:1]))
             if with_viewer:

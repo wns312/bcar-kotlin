@@ -481,10 +481,7 @@
       association: '매매사업조합', associationPhone: '조합 전화', associationAddress: '조합 주소',
       agent: '매매종사원 성명', card: '사원증번호',
     };
-    const sellerLabels = {
-      trade: '매매유형', ownerDealer: '소유 매매업자 상호 (해당 시)',
-      options: '차량 옵션 (쉼표로 구분, 선택)',
-    };
+    const optionLabels = {options: '차량 옵션 (쉼표로 구분)'};
     let editing;
 
     function openEditor(item) {
@@ -492,34 +489,24 @@
       editing = item;
       const values = item ? item.seller ?? {} : data.business;
       clearInfo.hidden = item ? !item.seller : !data.customBusiness;
-      clearInfo.textContent = item ? '매매 정보 삭제' : '기본 정보로 복원';
-      $('#disclosure-title').textContent = item ? '매매 정보' : '공통 사업자·판매자 정보';
+      clearInfo.textContent = item ? '차량 옵션 삭제' : '기본 정보로 복원';
+      $('#disclosure-title').textContent = item ? '차량 옵션' : '공통 사업자·판매자 정보';
       $('#disclosure-note').textContent = item
-        ? item.name + ' · ' + item.id + ' · 이 매물에만 적용됩니다. 소유자가 개인이면 성명을 입력하지 마세요.'
+        ? item.name + ' · ' + item.id + ' · 매매유형과 판매상사는 차량 상세에서 자동 수집합니다.'
         : '사업자 정보는 사이트 하단에, 상사·조합·종사원 정보는 모든 매물 상세에 표시됩니다.';
-      const fields = Object.entries(item ? sellerLabels : businessLabels).map(([key, title]) => {
+      const fields = Object.entries(item ? optionLabels : businessLabels).map(([key, title]) => {
         const label = element('label', title);
-        const field = document.createElement(key === 'trade' ? 'select' : 'input');
+        const field = document.createElement('input');
         field.name = key;
-        field.required = !['fax', 'email', 'options', 'ownerDealer'].includes(key);
-        if (key === 'trade') {
-          field.append(new Option('선택', ''), new Option('직접매도'), new Option('매매알선'));
-        } else {
-          field.maxLength = key === 'options' ? 500 : 120;
-          if (key === 'email') field.type = 'email';
-          if (key === 'number') field.pattern = '[0-9]{3}-[0-9]{2}-[0-9]{5}';
-        }
+        field.required = !['fax', 'email'].includes(key);
+        field.maxLength = key === 'options' ? 500 : 120;
+        if (key === 'email') field.type = 'email';
+        if (key === 'number') field.pattern = '[0-9]{3}-[0-9]{2}-[0-9]{5}';
         field.value = values[key] ?? '';
         label.append(field);
         return label;
       });
       $('#disclosure-fields').replaceChildren(...fields);
-      if (item) {
-        const { trade, ownerDealer } = editor.elements;
-        const toggleOwner = () => { ownerDealer.disabled = trade.value !== '매매알선'; };
-        trade.addEventListener('change', toggleOwner);
-        toggleOwner();
-      }
       editMessage.textContent = '';
       $('#disclosure-confirm').checked = false;
       dialog.showModal();
@@ -563,7 +550,7 @@
       saveInfo(Object.fromEntries(new FormData(editor)));
     });
     clearInfo.addEventListener('click', () => {
-      const message = editing ? '이 매물의 매매 정보와 옵션을 삭제할까요?' : '모든 매물의 공통 정보와 하단을 기본값으로 복원할까요?';
+      const message = editing ? '이 매물의 차량 옵션을 삭제할까요?' : '모든 매물의 공통 정보와 하단을 기본값으로 복원할까요?';
       if (window.confirm(message)) saveInfo(null);
     });
 
@@ -670,7 +657,7 @@
         const info = document.createElement('td');
         const edit = element('button', item.seller ? '수정' : '입력');
         edit.type = 'button';
-        edit.setAttribute('aria-label', item.name + ' 매매 정보 ' + edit.textContent);
+        edit.setAttribute('aria-label', item.name + ' 차량 옵션 ' + edit.textContent);
         edit.addEventListener('click', () => openEditor(item));
         info.append(edit);
         row.append(info);
