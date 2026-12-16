@@ -1,13 +1,19 @@
 name: Admin
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        options: [audit, pilot]
+        default: audit
 permissions:
   contents: read
 concurrency:
   group: bcar-prod-trade-backfill
   cancel-in-progress: false
 jobs:
-  audit:
+  trade:
     if: github.ref == 'refs/heads/ops/trade-backfill-20261217'
     environment: prod
     timeout-minutes: 15
@@ -16,12 +22,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python -m pip install -q boto3
+      - run: python -m pip install -q boto3 requests beautifulsoup4 lxml
+      - run: PYTHONPATH=tools python -m unittest tools/test_trade_backfill.py
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
           allowed-account-ids: '313736530215'
+      - name: Collect and verify up to two active listings per source
+        if: inputs.mode == 'pilot'
+        run: python -u tools/trade_backfill.py pilot
       - name: Count active trade metadata only
+        if: always()
         run: python tools/trade_audit.py
