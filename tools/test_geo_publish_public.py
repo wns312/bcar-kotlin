@@ -18,6 +18,10 @@ from test_geo_refresh_preview import Bucket, car
 
 
 class PublicLaunchTest(unittest.TestCase):
+    def test_scheduled_and_manual_publications_include_visit_tracking(self):
+        catalog = prepare_catalog(({}, {}, {}, {}), {}, None, None, b"x" * 32)
+        self.assertTrue(catalog["site"]["analyticsEnabled"])
+
     def test_racing_releases_succeed_only_if_the_live_pointer_matches(self):
         storage = Bucket()
         previous = current_release(storage, "private", prefix=PREFIX)

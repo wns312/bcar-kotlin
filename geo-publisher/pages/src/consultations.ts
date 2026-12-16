@@ -1,5 +1,6 @@
 import { error, isSiteOrigin, json, listingIdPattern, readJson, receiptPattern, uuidPattern } from "./http.ts";
 import type { Env } from "./http.ts";
+import { consultationVisit, saveVisit } from "./visits.ts";
 import { siteAsset } from "./preview.ts";
 
 const statuses = ["new", "in_progress", "complete"] as const;
@@ -41,12 +42,15 @@ export async function receiveConsultation(request: Request, env: Env): Promise<R
     const existing = await lookup.first<SavedRequest>();
     return existing ? receiptResponse(existing, listing, contact, message, false) : error(400, "unknown_listing");
   }
-  const [insert, saved] = await db.batch<SavedRequest>([
-    db.prepare(`INSERT INTO consultations (idempotency_key, receipt, listing_id, contact, message, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(idempotency_key) DO NOTHING`)
-      .bind(key, receipt, listing, contact, message, now, now),
+  const visit = env.GEO_EVENTS_ENABLED === "true" ? consultationVisit(request) : undefined;
+  const results = await db.batch<SavedRequest>([
+    ...(visit ? [saveVisit(db, visit, now)] : []),
+    db.prepare(`INSERT INTO consultations (idempotency_key, receipt, listing_id, contact, message, created_at, updated_at, pending_visit, pending_step)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(idempotency_key) DO NOTHING`)
+      .bind(key, receipt, listing, contact, message, now, now, visit?.id ?? null, visit?.step ?? null),
     lookup,
   ]);
+  const [insert, saved] = results.slice(-2);
   const row = saved.results[0];
   if (!row) throw new Error("Consultation insert did not produce a row");
   return receiptResponse(row, listing, contact, message, Boolean(insert.meta.changes));

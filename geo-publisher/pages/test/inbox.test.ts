@@ -34,7 +34,10 @@ before(async () => {
     cf: false,
     scriptPath: join(temporary, "index.js"),
     compatibilityDate: "2026-12-06",
-    d1Databases: { GEO_DB: "00000000-0000-4000-8000-000000000001" },
+    d1Databases: {
+      GEO_DB: "00000000-0000-4000-8000-000000000001",
+      LEGACY_DB: "00000000-0000-4000-8000-000000000004",
+    },
     bindings: {
       ACCESS_TEAM_DOMAIN: issuer,
       ACCESS_AUD: application,
@@ -57,10 +60,16 @@ before(async () => {
     },
   }));
   db = (await runtime.getBindings<{ GEO_DB: typeof db }>()).GEO_DB;
-  const migration = readFileSync(new URL("../migrations/0001_inbox.sql", import.meta.url), "utf8");
-  const statements = migration.trim().split(/;\n\s*(?=CREATE )/);
-  await db.batch(statements.map(sql => db.prepare(sql)));
+  await migrate(db);
 });
+
+async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql"]) {
+  for (const file of files) {
+    const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8");
+    const statements = sql.replace(/^--.*$/gm, "").trim().split(/;\s*\n(?=CREATE |DROP |ALTER |INSERT )/);
+    await database.batch(statements.map(statement => database.prepare(statement)));
+  }
+}
 
 after(async () => {
   await runtime?.dispose();
@@ -91,7 +100,7 @@ test("production routes use only the approved release and restrict admin access"
     d1Databases: { GEO_DB: "00000000-0000-4000-8000-000000000003" },
     bindings: {
       ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: application, ACCESS_ADMIN_EMAILS: adminEmail,
-      GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true",
+      GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true", GEO_EVENTS_ENABLED: "true",
     },
     outboundService: () => Response.json({ keys: [publicJwk] }),
     serviceBindings: { ASSETS: () => new Response("old static deployment") },
@@ -106,8 +115,7 @@ test("production routes use only the approved release and restrict admin access"
   try {
     const bucket = await production.getR2Bucket("GEO_PUBLIC_BUCKET");
     const database = (await production.getBindings<{ GEO_DB: D1Database }>()).GEO_DB;
-    const migration = readFileSync(new URL("../migrations/0001_inbox.sql", import.meta.url), "utf8");
-    await database.batch(migration.trim().split(/;\n\s*(?=CREATE )/).map(sql => database.prepare(sql)));
+    await migrate(database);
     const upload = async (value: string) => {
       const hash = digest(value);
       await bucket.put(`${prefix}/objects/${hash}`, value);
@@ -122,6 +130,7 @@ test("production routes use only the approved release and restrict admin access"
     const switchRelease = async (showPhoto: boolean) => {
       const entries = Object.entries({
         "index.html": await upload("BCAR Motors"),
+        "cars/test001/index.html": await upload("vehicle"),
         "admin/index.html": await upload("consultation inbox"),
         "_geo-listings.json": await upload(JSON.stringify([listing])),
         ...(showPhoto ? { [path.slice(1)]: approved, [report]: viewer } : {}),
@@ -150,6 +159,30 @@ test("production routes use only the approved release and restrict admin access"
     assert.equal((await production.dispatchFetch(host + "/api/admin/consultations")).status, 401);
     const adminHeaders = { "Cf-Access-Jwt-Assertion": await jwt() };
     assert.equal(await (await production.dispatchFetch(host + "/admin/", { headers: adminHeaders })).text(), "consultation inbox");
+    const agents = ["ChatGPT-User", "GPTBot", "PerplexityBot", "Gemini", "Googlebot", "PickleBot", "OAI-SearchBot", "CustomBot"];
+    for (const agent of agents) {
+      const headers = { "User-Agent": "Mozilla/5.0 (compatible; " + agent + "/1.0; private-value)" };
+      const read = await production.dispatchFetch(host + "/cars/test001/?q=secret", { headers });
+      assert.equal(read.status, 200);
+      await read.text();
+      await (await production.dispatchFetch(host + path, { headers })).arrayBuffer();
+      await (await production.dispatchFetch(host + "/cars/unknown/", { headers })).arrayBuffer();
+      await (await production.dispatchFetch(host + "/", { method: "HEAD", headers })).arrayBuffer();
+    }
+    const script = await production.dispatchFetch(host + "/api/events", {
+      method: "POST", headers: { Origin: host, "Content-Type": "application/json", "User-Agent": "GPTBot/1.0" },
+      body: JSON.stringify({ ...validEvent, id: crypto.randomUUID() }),
+    });
+    assert.equal(script.status, 202);
+    const summary = await (await production.dispatchFetch(host + "/api/admin/events", { headers: adminHeaders })).json();
+    assert.equal(summary.status.visits, 0);
+    assert.deepEqual(summary.totals, [{ name: "agent_view", count: agents.length }]);
+    assert.deepEqual(summary.listings, []);
+    assert.deepEqual(summary.agents.map(row => row.agent).sort(), [...agents.slice(0, -1), "other-bot"].sort());
+    const agentLog = await (await production.dispatchFetch(host + "/api/admin/events?view=log&name=agent_view", { headers: adminHeaders })).json();
+    assert.equal(agentLog.events.length, agents.length);
+    assert.ok(agentLog.events.every(row => !row.visitId && row.listingId === listing));
+    assert.doesNotMatch(JSON.stringify(agentLog), /private-value|secret|CustomBot/);
     const source = "thebestcar";
     const approvalPath = host + "/api/admin/approvals";
     assert.equal((await production.dispatchFetch(approvalPath)).status, 401);
@@ -270,8 +303,7 @@ test("private R2 refresh removes old detail pages and keeps demo access read onl
   try {
     const bucket = await review.getR2Bucket("GEO_PREVIEW_BUCKET");
     const testDatabase = (await review.getBindings<{ GEO_DB: D1Database }>()).GEO_DB;
-    const migration = readFileSync(new URL("../migrations/0001_inbox.sql", import.meta.url), "utf8");
-    await testDatabase.batch(migration.trim().split(/;\n\s*(?=CREATE )/).map(sql => testDatabase.prepare(sql)));
+    await migrate(testDatabase);
     const upload = async (value: string) => {
       const hash = digest(value);
       await bucket.put(`${prefix}/objects/${hash}`, value);
@@ -409,4 +441,100 @@ test("consultation, duplicate receipt, catalog removal, status updates and redac
   assert.equal(rows.results.length, 3);
   const rendered = JSON.stringify({ result, events: rows.results });
   for (const secret of [inquiry.contact, inquiry.message, receipt, key]) assert.ok(!rendered.includes(secret));
+});
+
+test("a visit keeps its first source through receipt and filters, without exposing inquiry data", async () => {
+  const visit = {
+    id: crypto.randomUUID(), step: 1, channel: "naver", medium: "cpc", campaign: "bcar-spring",
+    entryPage: "detail", entryListing: otherListing,
+  };
+  const viewed = { ...validEvent, listingId: otherListing, version: 2, id: crypto.randomUUID(), visit };
+  for (const invalid of [
+    { visit: { ...visit, step: 0 } }, { visit: undefined }, { visit: { ...visit, referrer: "https://example.test/private" } },
+    { visit: { ...visit, channel: inquiry.contact } }, { visit: { ...visit, campaign: "bcar-test01012345678" } },
+    { visit: { ...visit, entryListing: undefined } }, { visit: { ...visit, entryPage: "home" } },
+    { name: "consultation_received" }, { detail: inquiry.message }, { name: "favorite_add", listingId: undefined },
+    { name: "filter_change", page: "inventory", listingId: undefined, detail: "free-text" },
+  ]) {
+    assert.equal((await post("/api/events", { ...viewed, ...invalid })).status, 400);
+  }
+  for (const event of [
+    viewed, viewed,
+    { ...viewed, id: crypto.randomUUID(), name: "favorite_add", visit: { ...visit, step: 2, channel: "google" } },
+    { ...viewed, id: crypto.randomUUID(), name: "search_submit", page: "saved", listingId: undefined, detail: "few", visit: { ...visit, step: 3 } },
+  ]) assert.equal((await post("/api/events", event)).status, 202);
+
+  const key = crypto.randomUUID();
+  const submit = (context: unknown) => runtime.dispatchFetch(host + "/api/consultations", {
+    method: "POST", body: JSON.stringify({ ...inquiry, listingId: otherListing }),
+    headers: { Origin: host, "Content-Type": "application/json", "Idempotency-Key": key, "X-Geo-Visit": JSON.stringify(context) },
+  });
+  const attempt = { ...visit, step: 4 };
+  const received = await submit(attempt);
+  assert.equal(received.status, 201);
+  const { receipt } = await received.json();
+  assert.equal((await submit(attempt)).status, 200);
+  // Simulate the browser event arriving after the server has already accepted the request.
+  assert.equal((await post("/api/events", { ...viewed, id: crypto.randomUUID(), name: "consultation_submit", visit: attempt })).status, 202);
+  const saved = await db.prepare("SELECT pending_visit, pending_step FROM consultations WHERE receipt = ?").bind(receipt).first();
+  assert.deepEqual(saved, { pending_visit: null, pending_step: null });
+
+  const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const read = (query: string) => runtime.dispatchFetch(host + "/api/admin/events?" + query, { headers });
+  const report = await (await read("days=7")).json();
+  assert.equal(report.status.visits, 1);
+  assert.deepEqual(report.acquisition, [
+    { channel: "naver", medium: "cpc", campaign: "bcar-spring", visits: 1, views: 1, opens: 0, receipts: 1 },
+  ]);
+  const path = "view=log&visit=" + visit.id;
+  const log = await read(path);
+  assert.equal(log.headers.get("Cache-Control"), "private, no-store");
+  const data = await log.json();
+  assert.equal(data.next, null);
+  assert.deepEqual(data.events.map(event => event.name), [
+    "listing_view", "favorite_add", "search_submit", "consultation_submit", "consultation_received",
+  ]);
+  assert.equal(data.events[0].entryListing, otherListing);
+  assert.equal(data.events[2].detail, "few");
+  assert.equal((await (await read(path + "&listing=" + otherListing)).json()).events.length, 4);
+  assert.equal((await (await read(path + "&channel=google")).json()).events.length, 0);
+  assert.equal((await (await read(path + "&channel=naver&name=favorite_add")).json()).events.length, 1);
+  for (const filter of ["channel=bogus", "name=toString", "before=0", "visit=abc", "listing=!", "days=0"]) {
+    assert.equal((await read("view=log&" + filter)).status, 400);
+  }
+  const rendered = JSON.stringify({ report, data });
+  for (const secret of [key, receipt, inquiry.contact, inquiry.message, viewed.id]) assert.ok(!rendered.includes(secret));
+});
+
+test("activity pagination is stable even for events received in the same millisecond", async () => {
+  const at = Date.now();
+  await db.batch(Array.from({length: 31}, () =>
+    db.prepare(`INSERT INTO events (source, event_id, schema_version, name, page, listing_id, received_at)
+      VALUES ('browser', ?, 1, 'listing_view', 'detail', 'legacy1', ?)`).bind(crypto.randomUUID(), at)));
+  const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const path = host + "/api/admin/events?view=log&listing=legacy1";
+  const first = await (await runtime.dispatchFetch(path, { headers })).json();
+  assert.equal(first.events.length, 30);
+  assert.equal(first.events[0].visitId, null);
+  assert.equal(first.events[0].channel, null);
+  const second = await (await runtime.dispatchFetch(path + "&before=" + first.next, { headers })).json();
+  assert.equal(second.events.length, 1);
+  assert.equal(second.next, null);
+  assert.equal(new Set([...first.events, ...second.events].map(item => item.id)).size, 31);
+});
+
+test("migration preserves historical receipts and events without inferring visits", async () => {
+  const legacy = (await runtime.getBindings<{ LEGACY_DB: D1Database }>()).LEGACY_DB;
+  await migrate(legacy, ["0001_inbox.sql"]);
+  await legacy.prepare(`INSERT INTO consultations (idempotency_key, receipt, listing_id, contact, message, created_at, updated_at)
+    VALUES ('key', 'old-receipt', 'test001', 'contact', 'message', 100, 100)`).run();
+  await legacy.prepare(`INSERT INTO events VALUES ('browser', 'old-event', 1, 'page_view', 'home', NULL, 50)`).run();
+  const history = async () => (await legacy.prepare(`SELECT source, event_id, schema_version, name, page, listing_id,
+    received_at FROM events ORDER BY received_at`).all()).results;
+  const before = await history();
+  assert.equal(before.length, 2);
+  await migrate(legacy, ["0002_visits.sql"]);
+  assert.deepEqual(await history(), before);
+  assert.equal(await legacy.prepare("SELECT COUNT(visit_id) AS n FROM events").first("n"), 0);
+  assert.equal(await legacy.prepare("SELECT receipt FROM consultations").first("receipt"), "old-receipt");
 });

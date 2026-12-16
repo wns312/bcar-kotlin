@@ -4,7 +4,22 @@
 
 `/admin/`에서 담당자는 신규, 상담 중, 완료로 문의 상태를 바꾼다. D1은 변경 시각과 담당자, 변경 버전을 남긴다. 오래 열린 화면에서 다른 담당자가 바꾼 상태를 덮어쓰려 하면 관리자에게 다시 조회하라고 안내한다. Pages Functions는 관리 화면과 관리 API 모두에서 Cloudflare Access가 서명한 애플리케이션 토큰의 발급자, 대상, 만료 시각, 서명을 검증하고, 토큰의 이메일을 담당자 허용 목록과 비교한다. 응답은 브라우저와 CDN에 캐시하지 않는다. [Cloudflare Access 애플리케이션 토큰](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/) · [토큰 검증](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
 
-브라우저 방문 수집은 카탈로그와 함수에서 각각 켤 수 있다. 브라우저는 홈·목록 조회, 상세 조회, 검색, 사진 열기, 실제로 연결된 기록부 노출, 상담창 열기, 제출 시도를 보낸다. 이벤트 테이블은 임의 이벤트 ID, 시각, 화면 구분, 해당하는 경우 공개 매물번호만 동작과 함께 저장한다. 검색어, 연락처, 문의 내용, 접수번호, IP 주소, 리퍼러는 이벤트에 포함하지 않는다. D1은 문의를 처음 저장한 트랜잭션에서 서버 접수 이벤트 한 건을 생성한다. 대시보드에서는 오늘·최근 7일·30일을 한국시간 기준으로 조회한다. 규모를 확인할 수 있도록 전체 건수와 활동 상위 25개 매물 또는 지정한 한 매물을 표시한다. [D1 트랜잭션과 batch](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)
+## 방문 분석과 행동 로그
+
+관리자 화면의 **방문 분석**에서 오늘·최근 7일·30일을 한국시간 기준으로 조회한다. 방문 수는 기간 내 활동한 임시 방문 ID의 개수다. 전체 페이지 조회는 홈·목록·관심 매물·상세 조회의 합이다. 유입 경로 표에는 방문 수 기준 상위 50개 유입처·유형·캠페인 조합과 각 경로의 조회, 상담창 열기, 실제 접수 건수가 나온다. 방문 ID가 없는 과거 이벤트와 미연결 서버 접수도 전체 건수와 행동 로그에는 남는다. 매물번호 입력은 매물 표와 행동 로그에 적용한다.
+
+**행동 로그**에서 유입처와 행동으로 필터링하고 방문 ID를 누르면 선택한 기간에 해당 방문이 처음 본 화면과 다른 매물을 포함한 행동 흐름을 볼 수 있다. 전체 로그는 서버 수신 최신순, 방문 상세는 브라우저에서 매긴 순번을 기준으로 처음부터 30건씩 읽는다. 각 행의 시각은 서버 수신 시각이다. 문의를 처음 저장할 때 D1 트리거가 제출과 같은 순번으로 실제 접수 이벤트를 한 번만 만들고 문의함의 임시 방문 정보는 즉시 비운다. 수신 순서가 바뀌어도 방문 상세에는 제출 뒤에 접수가 나온다. 접수 미확인은 브라우저에서 성공을 확인하지 못한 경우로, 실제 접수와 동시에 기록될 수 있다. [D1 트랜잭션과 batch](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)
+
+- 탭의 `sessionStorage`에 임의 ID와 첫 유입 정보, 순번, 마지막 활동 시각을 둔다. 30분 이상 활동이 없거나 새 외부 유입이 확인되면 새 방문으로 센다. 탭 저장소가 차단되면 해당 문서 안에서만 연결된다. 고유 사용자 수나 기기 간 재방문을 측정하지 않는다.
+- 화면 이동, 매물 선택, 검색 결과 구간, 차종 필터·정렬·초기화, 관심 매물 추가·삭제, 사진 열기·넘기기·닫기, 기록부 노출·열기, 상담창 열기·차량 선택·제출·접수 미확인·닫기를 기록한다. 원본 검색어, 연락처, 상담 내용, 접수번호, IP, 전체 URL, 광고 클릭 ID는 분석 테이블에 저장하지 않는다. 브라우저 전송은 비동기이므로 차단 또는 네트워크 오류 시 누락될 수 있다.
+- 유입은 UTM, 광고 식별자 유무, 외부 리퍼러 도메인 순으로 분류한다. 예를 들어 `/?utm_source=naver&utm_medium=cpc&utm_campaign=bcar-spring`은 네이버 클릭 광고로 나온다. `utm_source`는 naver, google, daum, bing, kakao, instagram, facebook, youtube, chatgpt, gemini, claude, copilot, perplexity, pickle을 구분한다. 알려진 도메인 형태의 태그도 인식한다. 그 외 태그는 기타 캠페인, 미등록 외부 도메인은 기타 외부 사이트, 단서가 없으면 직접·미확인이다. 도메인 기반 분류는 추정치다.
+- 캠페인은 `bcar-` 다음에 영문자로 시작하는 1~24자의 영문·숫자·하이픈·밑줄 코드만 소문자로 저장하며 숫자 5자리 이상이 연속되면 제외한다. 개인별 식별자나 자유 입력값을 태그에 넣지 않는다.
+
+### AI와 봇 분류
+
+AI 검색·대화 서비스에서 링크를 따라온 브라우저 방문은 일반 방문으로 집계한다. `gemini.google.com`은 Google 검색과 따로 분류한다. `utm_source=chatgpt.com`은 ChatGPT로, `utm_source=pickle`은 피클로 표시한다. 서비스가 단서를 제공하지 않으면 해당 서비스로 추정하지 않는다.
+
+Pages가 정상 응답한 홈·목록·상세 GET 중 식별 가능한 자동 요청은 자바스크립트 실행과 무관하게 `agent_view`로 기록한다. ChatGPT-User, GPTBot, OAI-SearchBot, PerplexityBot, Googlebot 등 User-Agent에 표시된 제품 토큰을 분리한다. 알려지지 않은 봇 토큰은 기타 봇으로 표시한다. 원본 User-Agent는 저장하지 않는다. 토큰은 요청자가 선언한 값이므로 실제 운영 주체를 보증하지 않는다. 차단된 요청, 정적 자산, 리다이렉트와 오류 응답은 집계하지 않는다. 관리자 화면의 **AI·봇 요청** 표와 행동 로그에서 확인할 수 있다.
 
 ## 로컬 검증
 
@@ -25,6 +40,10 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 브라우저에서 `http://127.0.0.1:8788/`의 테스트 문의를 제출한다. 로컬 서버에 Access 환경을 설정하지 않으면 관리자 화면과 API가 닫혀 있다. `npm test`는 Wrangler로 변환한 Pages Functions, 로컬 workerd·D1, 임시 RSA 서명 키와 모의 Access 공개 키 응답으로 승인·거부, 접수·중복, 상태 변경, 이벤트 집계를 검증한다.
 
 ## 운영 연결
+
+1. 기존 D1은 백업 후 `0002_visits.sql`까지 마이그레이션을 먼저 적용한다. 신규 D1에는 `0001_inbox.sql`부터 순서대로 적용한다. 이벤트 원장 복사와 상담 트리거 교체가 포함되므로 적용 완료 후 Functions를 배포한다.
+2. 운영 Pages Functions는 모든 경로에서 실행하도록 배포한다. `GEO_EVENTS_ENABLED=true`로 수집을 켜고 **Refresh BCAR Motors inventory**를 실행해 HTML과 JS를 다시 발행한다. 운영용 생성기는 수동·정기 발행 모두 `site.analyticsEnabled=true`를 적용한다. 외부 공개 여부는 `GEO_PUBLIC_LIVE`와 Cloudflare Access에서 별도로 제어한다.
+3. 운영 전 아래 개인정보 안내·동의 및 요청 제한 설정을 점검한다. 유입 태그가 있는 테스트 링크로 들어가 방문 상세에서 첫 화면과 상담 접수 연결, 비관리자 차단 여부를 확인한다.
 
 - Pages에서 `GEO_DB` D1 바인딩과 마이그레이션을 환경별로 구성한다. 인증된 검토 환경의 데이터베이스는 운영과 분리한다. 로컬 설정의 데이터베이스 ID는 모의 값이다. 페이지에서 상담을 활성화할 때 함수에 `GEO_PUBLIC_ORIGIN`을 정확한 HTTPS origin으로 지정하고 `GEO_INBOX_ENABLED=true`를 설정한다. 이 구성을 통해 미리보기와 기본 프로젝트 호스트에서 운영 문의를 받는 일을 막는다. 이벤트 운영 수집은 별도로 `GEO_EVENTS_ENABLED=true`를 설정한다. [Pages Functions 바인딩](https://developers.cloudflare.com/pages/functions/bindings/)
 - 관리자 Access 앱이 `/admin`, `/admin/*`, `/api/admin/*`를 보호하도록 설정하고 기본 Pages 도메인과 다른 배포 주소에서 접근을 확인한다. 함수에는 `ACCESS_TEAM_DOMAIN`에 팀의 HTTPS origin, `ACCESS_AUD`에 앱 대상 ID, `ACCESS_ADMIN_EMAILS`에 쉼표로 구분한 실제 담당자 주소를 설정한다. 검토 중에는 프로젝트 미리보기 자체도 Access로 제한한다. Pages **Fail closed** 설정을 선택해 함수 한도에 도달한 경로도 접근 검사를 건너뛰지 않게 한다. 테스트·운영별 바인딩, JWT, 주소를 배포 설정에서 관리한다. [Access를 적용한 자체 호스팅 앱](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) · [Pages Fail open / closed](https://developers.cloudflare.com/pages/functions/routing/#fail-open--closed)

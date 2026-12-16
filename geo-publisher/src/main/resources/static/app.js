@@ -8,17 +8,122 @@
   const notice = select('.toast');
   let saved = new Set();
   const currentListing = document.body.dataset.vehicle;
-  const pageType = currentListing ? 'detail' : searchForm ? 'inventory' : 'home';
+  const params = () => new URLSearchParams(location.search);
+  const isSavedView = () => Boolean(searchForm) && params().get('view') === 'saved';
+  const page = () => currentListing ? 'detail' : !searchForm ? 'home' : isSavedView() ? 'saved' : 'inventory';
+  const visitKey = 'bcar-geo-visit-v2';
+  const providers = [
+    ['naver', 'search', 'naver.com', 'naver.me'],
+    ['gemini', 'ai', 'gemini.google.com', 'bard.google.com'], ['claude', 'ai', 'claude.ai'],
+    ['copilot', 'ai', 'copilot.microsoft.com'], ['pickle', 'referral'],
+    ['google', 'search', 'google.com', 'google.co.kr'],
+    ['daum', 'search', 'daum.net'], ['bing', 'search', 'bing.com'],
+    ['kakao', 'social', 'kakao.com', 'kakao.link'], ['instagram', 'social', 'instagram.com'],
+    ['facebook', 'social', 'facebook.com', 'fb.com'], ['youtube', 'social', 'youtube.com', 'youtu.be'],
+    ['chatgpt', 'ai', 'chatgpt.com', 'chat.openai.com'], ['perplexity', 'ai', 'perplexity.ai']
+  ];
+  let activeVisit;
+  let firstEvent = true;
 
-  function recordEvent(name, listingId = currentListing) {
-    if (!document.body.hasAttribute('data-geo-events') || !globalThis.crypto?.randomUUID) return;
-    const body = JSON.stringify({id: crypto.randomUUID(), version: 1, name, page: pageType, listingId});
-    fetch('/api/events', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body, keepalive: true
-    }).catch(() => {});
+  function providerFor(host) {
+    return providers.find(([, , ...domains]) => domains.some(domain => host === domain || host.endsWith('.' + domain)));
   }
 
-  recordEvent(currentListing ? 'listing_view' : 'page_view');
+  function attribution() {
+    const query = params();
+    const source = query.get('utm_source')?.toLowerCase();
+    const medium = query.get('utm_medium')?.toLowerCase();
+    const code = query.get('utm_campaign')?.toLowerCase();
+    if (source || medium || code) {
+      const aliases = {cpc: 'cpc', ppc: 'cpc', paid: 'cpc', display: 'display', social: 'social', organic: 'search',
+        search: 'search', email: 'email', referral: 'referral', qr: 'qr', ai: 'ai'};
+      const tagged = providers.find(([key]) => key === source) ?? providerFor(source ?? '');
+      return {
+        channel: tagged?.[0] ?? 'other',
+        medium: Object.hasOwn(aliases, medium) ? aliases[medium] : tagged?.[1] === 'ai' ? 'ai' : 'campaign',
+        campaign: validCampaign(code) ? code : undefined
+      };
+    }
+    if (query.has('gclid')) return {channel: 'google', medium: 'cpc'};
+    if (query.has('n_media') && query.has('n_ad')) return {channel: 'naver', medium: 'cpc'};
+    if (!document.referrer) return;
+    const referrer = new URL(document.referrer);
+    if (referrer.origin === location.origin) return;
+    if (/^(?:m\.)?(?:blog|cafe)\.naver\.com$/.test(referrer.hostname)) return {channel: 'naver', medium: 'referral'};
+    const match = providerFor(referrer.hostname);
+    return match ? {channel: match[0], medium: match[1]} : {channel: 'external', medium: 'referral'};
+  }
+
+  function storedVisit() {
+    try {
+      const raw = sessionStorage.getItem(visitKey);
+      if (!raw || raw.length > 400) return;
+      const {last, visit} = JSON.parse(raw);
+      // Only forward metadata from the fixed schema, even if tab storage was changed.
+      if (!Number.isSafeInteger(last) || !Number.isInteger(visit?.step) || visit.step < 1 || visit.step >= 1e9 ||
+          typeof visit.id !== 'string' ||
+          !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(visit.id) ||
+          !['home', 'inventory', 'saved', 'detail'].includes(visit.entryPage) ||
+          (visit.entryPage === 'detail'
+            ? typeof visit.entryListing !== 'string' || !/^[a-z][a-z0-9]{5,23}$/.test(visit.entryListing)
+            : visit.entryListing !== undefined) ||
+          (!['direct', 'other', 'external'].includes(visit.channel) && !providers.some(([key]) => key === visit.channel)) ||
+          !['unknown', 'search', 'social', 'referral', 'ai', 'cpc', 'display', 'email', 'qr', 'campaign'].includes(visit.medium) ||
+          (visit.campaign !== undefined && !validCampaign(visit.campaign))) return;
+      const {id, step, entryPage, entryListing, channel, medium, campaign} = visit;
+      return {last, visit: {id, step, entryPage, entryListing, channel, medium, campaign}};
+    } catch { /* Use the page's in-memory visit when tab storage is unavailable. */ }
+  }
+
+  function validCampaign(code) {
+    return typeof code === 'string' && /^bcar-[a-z][a-z0-9_-]{0,23}$/.test(code) && !/\d{5}/.test(code);
+  }
+
+  function visitForEvent() {
+    const now = Date.now();
+    activeVisit = storedVisit() ?? activeVisit;
+    const entry = firstEvent && attribution();
+    const newNavigation = entry && performance.getEntriesByType('navigation')[0]?.type === 'navigate';
+    firstEvent = false;
+    if (!activeVisit || now < activeVisit.last || now - activeVisit.last >= 30 * 60 * 1000 || newNavigation) {
+      activeVisit = {visit: {
+        id: crypto.randomUUID(), step: 0, entryPage: page(), entryListing: currentListing,
+        ...(entry || {channel: 'direct', medium: 'unknown'})
+      }};
+    }
+    activeVisit.last = now;
+    activeVisit.visit.step++;
+    try { sessionStorage.setItem(visitKey, JSON.stringify(activeVisit)); } catch {}
+    return activeVisit.visit;
+  }
+
+  function recordEvent(name, listingId = currentListing, detail) {
+    if (!document.body.hasAttribute('data-geo-events') || !globalThis.crypto?.randomUUID) return;
+    try {
+      const visit = visitForEvent();
+      const body = JSON.stringify({id: crypto.randomUUID(), version: 2, name, page: page(), listingId, detail, visit});
+      fetch('/api/events', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body, keepalive: true, referrerPolicy: 'no-referrer'
+      }).catch(() => {});
+      return visit;
+    } catch { /* Analytics must not block browsing or submission. */ }
+  }
+
+  const recordView = () => recordEvent(currentListing ? 'listing_view' : 'page_view');
+  recordView();
+  window.addEventListener('pageshow', event => { if (event.persisted) recordView(); });
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[href]:not(.skip)');
+    if (!link) return;
+    if (link.closest('[data-inspection-available]')) {
+      recordEvent('inspection_open');
+      return;
+    }
+    const listing = link.pathname.match(/^\/cars\/([a-z][a-z0-9]{5,23})\/$/);
+    if (listing) recordEvent('listing_click', listing[1], link.matches('.card-link') ? 'card' : 'feature');
+    else if (link.pathname === '/cars/') recordEvent('navigation', currentListing, link.matches('.nav-saved') ? 'saved' : 'inventory');
+    else if (link.pathname === '/' && !link.hash) recordEvent('navigation', currentListing, 'home');
+  });
   const inspection = select('[data-inspection-available]');
   if (inspection && 'IntersectionObserver' in window) {
     const observer = new IntersectionObserver((entries) => {
@@ -51,8 +156,6 @@
   }
 
   const normalize = (value) => value.replace(/\s+/g, '').toLocaleLowerCase('ko-KR');
-  const params = () => new URLSearchParams(location.search);
-  const isSavedView = () => Boolean(searchForm) && params().get('view') === 'saved';
 
   function paintNav() {
     const savedView = isSavedView();
@@ -120,7 +223,10 @@
       const reset = document.createElement('button');
       reset.type = 'button';
       reset.textContent = '조건 초기화';
-      reset.addEventListener('click', () => updateQuery({q: '', budget: '', km: '', kind: ''}));
+      reset.addEventListener('click', () => {
+        updateQuery({q: '', budget: '', km: '', kind: ''});
+        recordEvent('filter_reset');
+      });
       criteriaRow.append(summary, reset);
     }
     select('#empty').hidden = found > 0;
@@ -155,6 +261,7 @@
       try { localStorage.setItem(storageKey, JSON.stringify([...saved])); } catch {}
       paintSavedButtons();
       renderInventory();
+      recordEvent(saved.has(id) ? 'favorite_add' : 'favorite_remove', id);
       notice.textContent = button.dataset.label + (saved.has(id) ? ' 관심 매물에 저장했습니다.' : ' 관심 매물에서 삭제했습니다.');
       if (isSavedView() && !button.getClientRects().length) {
         const next = select('#cards [data-car]:not([hidden]) [data-save]') || select('#empty-reset');
@@ -171,16 +278,22 @@
         budget: select('#budget').value,
         km: select('#distance').value
       }, true);
-      recordEvent('search_submit');
+      const found = initialCards.filter(card => !card.hidden).length;
+      recordEvent('search_submit', undefined, found === 0 ? 'none' : found < 10 ? 'few' : 'many');
     });
     for (const chip of selectAll('[data-kind]')) {
-      chip.addEventListener('click', () => updateQuery({kind: chip.dataset.kind}));
+      chip.addEventListener('click', () => {
+        updateQuery({kind: chip.dataset.kind});
+        const kinds = {'': 'all', '세단': 'sedan', SUV: 'suv', '경차': 'compact', '전기': 'electric'};
+        recordEvent('filter_change', undefined, kinds[chip.dataset.kind]);
+      });
     }
     select('#sort').addEventListener('change', (event) => {
       const value = event.target.value;
       updateQuery({sort: value === 'recent' ? '' : value});
+      recordEvent('sort_change', undefined, value);
     });
-    window.addEventListener('popstate', renderInventory);
+    window.addEventListener('popstate', () => { renderInventory(); recordView(); });
   }
   const sync = () => {
     readSaved();
@@ -204,6 +317,10 @@
   let lastAttempt;
   let submitting = false;
 
+  consult.addEventListener('close', () => recordEvent('consultation_close'));
+  consultVehicle.addEventListener('change', () => {
+    if (consultVehicle.value) recordEvent('consultation_select', consultVehicle.value);
+  });
   if (inbox) consultMessage.maxLength = 1500;
   consultContact?.addEventListener('input', () => consultContact.setCustomValidity(''));
   consultMessage.addEventListener('input', () => consultMessage.setCustomValidity(''));
@@ -221,7 +338,8 @@
         consultResult.hidden = true;
       }
       consult.showModal();
-      recordEvent('consultation_open');
+      const placement = button.matches('.header-contact') ? 'header' : currentListing ? 'summary' : 'hero';
+      recordEvent('consultation_open', currentListing, placement);
     });
   });
 
@@ -293,11 +411,12 @@
     if (lastAttempt?.body !== body) lastAttempt = {body, id: crypto.randomUUID()};
     setConsultFeedback('상담을 접수하고 있습니다.');
     submitting = consultSubmit.disabled = consultVehicle.disabled = consultMessage.readOnly = consultContact.readOnly = true;
-    recordEvent('consultation_submit', listingId);
+    const visit = recordEvent('consultation_submit', listingId);
     try {
       const response = await fetch(inbox, {
         method: 'POST',
-        headers: {'Content-Type': 'application/json', 'Idempotency-Key': lastAttempt.id},
+        headers: {'Content-Type': 'application/json', 'Idempotency-Key': lastAttempt.id,
+          ...(visit ? {'X-Geo-Visit': JSON.stringify(visit)} : {})},
         body,
         redirect: 'error',
         signal: AbortSignal.timeout(12000)
@@ -305,6 +424,7 @@
       const result = await response.json();
       if (!response.ok || !/^BCAR-[0-9A-F]{16}$/.test(result.receipt)) {
         if (result.error === 'unknown_listing') {
+          recordEvent('consultation_failed', listingId, 'unavailable');
           setConsultFeedback('현재 매물에 문의할 수 없습니다. 매물 목록에서 다시 선택해 주세요.');
           return;
         }
@@ -314,6 +434,7 @@
       consultForm.reset();
       showConsultResult('상담이 접수되었습니다', 'BCAR가 남겨주신 연락처로 답변드립니다.', [['접수번호', result.receipt]]);
     } catch {
+      recordEvent('consultation_failed', listingId, 'unconfirmed');
       setConsultFeedback('접수 결과를 확인하지 못했습니다. 같은 내용으로 다시 눌러 확인해 주세요.');
     } finally {
       submitting = consultSubmit.disabled = consultVehicle.disabled = consultMessage.readOnly = consultContact.readOnly = false;
@@ -331,6 +452,7 @@
       if (next === photoIndex) return;
       thumbnails[photoIndex].setAttribute('aria-pressed', 'false');
       photoIndex = next;
+      recordEvent('photo_change');
       const thumbnail = thumbnails[photoIndex];
       thumbnail.setAttribute('aria-pressed', 'true');
       for (const frame of photoFrames) {
@@ -362,6 +484,7 @@
     }
   }
 
+  select('#photo-dialog')?.addEventListener('close', () => recordEvent('gallery_close'));
   select('#zoom')?.addEventListener('click', () => {
     select('#photo-dialog').showModal();
     recordEvent('gallery_open');

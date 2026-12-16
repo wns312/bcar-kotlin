@@ -4,13 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
-  <title>BCAR GEO 관리자</title>
+  <title>BCAR 관리자 대시보드</title>
   <link rel="stylesheet" href="/admin.css">
   <script src="/admin.js" defer></script>
 </head>
 <body>
 <main>
-  <h1>GEO 관리자</h1>
+  <h1>BCAR 관리자 대시보드</h1>
+  <nav aria-label="관리 메뉴">
+    <a href="#inbox-title">문의함</a>
+    <a href="#reports-title">방문 분석</a>
+    <a href="#acquisition-title">유입 경로</a>
+    <a href="#log-title">행동 로그</a>
+  </nav>
   <section id="approval-review" hidden aria-labelledby="approval-title">
     <h2 id="approval-title">매물 공개 승인</h2>
     <div id="publication" hidden>
@@ -64,7 +70,7 @@
     <button type="button" id="more" hidden>문의 더 보기</button>
   </section>
   <section aria-labelledby="reports-title">
-    <h2 id="reports-title">방문 및 접수 건수</h2>
+    <h2 id="reports-title">방문 분석</h2>
     <form id="report-filter">
       <label for="period">기간 (한국시간)</label>
       <select id="period" name="days">
@@ -73,18 +79,62 @@
         <option value="30">최근 30일</option>
       </select>
       <label for="listing">매물번호</label>
-      <input id="listing" name="listing" pattern="[a-z][a-z0-9]{5,23}" placeholder="매물별 조회">
+      <input id="listing" name="listing" pattern="[a-z][a-z0-9]{5,23}" placeholder="매물 표와 로그에 적용" maxlength="24">
       <button type="submit">조회</button>
     </form>
     <p id="report-feedback" role="status"></p>
     <dl id="totals"></dl>
+    <details id="breakdown" hidden>
+      <summary>행동별 전체 건수</summary>
+      <dl id="event-totals"></dl>
+    </details>
+    <h3 id="acquisition-title">유입 경로</h3>
+    <p class="hint">같은 탭에서 30분 동안 활동이 없으면 새 방문으로 셉니다. 유입 정보가 있는 방문 중 상위 50개 경로를 표시합니다.</p>
+    <div class="report-table">
+      <table id="acquisition" hidden aria-labelledby="acquisition-title">
+        <thead><tr><th scope="col">유입처</th><th scope="col">유형</th><th scope="col">캠페인</th><th scope="col">방문</th><th scope="col">페이지 조회</th><th scope="col">상담창 열기</th><th scope="col">실제 접수</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p id="acquisition-empty" class="hint" hidden>유입 경로가 기록된 방문이 없습니다.</p>
+    <h3 id="agents-title">AI·봇 요청</h3>
+    <p class="hint">요청에 표시된 User-Agent로 추정합니다. 브라우저 방문·조회 수와 별도로 집계합니다.</p>
+    <div class="report-table">
+      <table id="agents" hidden aria-labelledby="agents-title">
+        <thead><tr><th scope="col">요청 주체</th><th scope="col">홈·목록</th><th scope="col">매물 상세</th><th scope="col">전체 요청</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p id="agents-empty" class="hint" hidden>이 기간에 식별된 AI·봇 요청이 없습니다.</p>
+    <h3>매물별 성과</h3>
+    <p id="listing-empty" class="hint" hidden>해당 매물의 기록이 없습니다.</p>
     <div class="report-table">
       <table id="listing-totals" hidden>
-        <caption id="listing-caption">매물별 방문 및 접수 건수</caption>
+        <caption id="listing-caption">매물별 방문 분석</caption>
         <thead><tr><th scope="col">매물번호</th><th scope="col">상세 조회</th><th scope="col">사진 열기</th><th scope="col">기록부 노출</th><th scope="col">제출 시도</th><th scope="col">실제 접수</th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
+  </section>
+  <section aria-labelledby="log-title">
+    <h2 id="log-title">행동 로그</h2>
+    <p class="hint" id="log-scope"></p>
+    <form id="log-filter">
+      <label for="channel">유입처</label>
+      <select id="channel" name="channel"><option value="">전체</option></select>
+      <label for="event-name">행동</label>
+      <select id="event-name" name="name"><option value="">전체</option></select>
+      <button type="submit">로그 조회</button>
+    </form>
+    <button type="button" id="log-back" hidden>← 필터 목록으로 돌아가기</button>
+    <p id="log-feedback" role="status"></p>
+    <div class="report-table">
+      <table id="activity" hidden aria-labelledby="log-title">
+        <thead><tr><th scope="col">수신 시각 (KST)</th><th scope="col">방문 ID</th><th scope="col">유입 경로</th><th scope="col">화면</th><th scope="col">행동</th><th scope="col">매물번호</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <button type="button" id="log-more" hidden>이전 기록 더 보기</button>
   </section>
 </main>
 </body>

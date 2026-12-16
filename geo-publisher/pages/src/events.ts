@@ -1,36 +1,71 @@
+import { agentName } from "./agents.ts";
 import { error, isSiteOrigin, json, listingIdPattern, readJson, uuidPattern } from "./http.ts";
 import type { Env } from "./http.ts";
+import { channels, isVisit, saveVisit } from "./visits.ts";
 
-const pageEvents = {
-  page_view: ["home", "inventory"],
+const inventory = ["inventory", "saved"];
+const publicPages = ["home", ...inventory, "detail"];
+const pageEvents: Record<string, string[]> = {
+  page_view: ["home", ...inventory],
   listing_view: ["detail"],
-  search_submit: ["inventory"],
+  listing_click: ["home", ...inventory],
+  navigation: publicPages,
+  favorite_add: publicPages,
+  favorite_remove: publicPages,
+  search_submit: inventory,
+  filter_change: inventory,
+  filter_reset: inventory,
+  sort_change: inventory,
   gallery_open: ["detail"],
+  gallery_close: ["detail"],
+  photo_change: ["detail"],
   inspection_view: ["detail"],
-  consultation_open: ["home", "inventory", "detail"],
-  consultation_submit: ["home", "inventory", "detail"],
-} as const;
+  inspection_open: ["detail"],
+  consultation_open: publicPages,
+  consultation_select: publicPages,
+  consultation_close: publicPages,
+  consultation_submit: publicPages,
+  consultation_failed: publicPages,
+};
+const details: Record<string, string[]> = {
+  navigation: ["home", "inventory", "saved"],
+  listing_click: ["card", "feature"],
+  consultation_open: ["header", "hero", "summary"],
+  filter_change: ["all", "sedan", "suv", "compact", "electric"],
+  sort_change: ["price", "km", "recent"],
+  search_submit: ["none", "few", "many"],
+  consultation_failed: ["unavailable", "unconfirmed"],
+};
+const listingEvents = ["listing_click", "favorite_add", "favorite_remove", "consultation_select", "consultation_submit", "consultation_failed"];
+const legacyEvents = ["page_view", "listing_view", "search_submit", "gallery_open", "inspection_view", "consultation_open", "consultation_submit"];
 
 export async function recordEvent(request: Request, env: Env): Promise<Response> {
   if (env.GEO_EVENTS_ENABLED !== "true" || !env.GEO_DB || !isSiteOrigin(request, env)) return error(404, "events_disabled");
   const fields = await readJson(request, 1024);
-  const { id, name, page, listingId, version } = fields;
-  if (Object.keys(fields).some(field => !["id", "name", "page", "listingId", "version"].includes(field)) ||
-      version !== 1 || typeof id !== "string" || !uuidPattern.test(id) ||
-      typeof name !== "string" || !Object.hasOwn(pageEvents, name) || typeof page !== "string") {
-    return error(400, "invalid_event");
-  }
-  const allowedPages: readonly string[] = pageEvents[name as keyof typeof pageEvents];
-  const requiresListing = page === "detail" || name === "consultation_submit";
-  if (!allowedPages.includes(page) ||
-      (requiresListing
+  const { id, name, page, listingId, version, visit, detail } = fields;
+  if (Object.keys(fields).some(field => !["id", "name", "page", "listingId", "version", "visit", "detail"].includes(field)) ||
+      typeof id !== "string" || !uuidPattern.test(id) ||
+      typeof name !== "string" || !Object.hasOwn(pageEvents, name) ||
+      typeof page !== "string" || !pageEvents[name].includes(page) ||
+      (visit !== undefined && !isVisit(visit)) ||
+      (version === 1
+        ? visit !== undefined || detail !== undefined || page === "saved" || !legacyEvents.includes(name)
+        : version !== 2 || visit === undefined) ||
+      (detail !== undefined && (typeof detail !== "string" || !details[name]?.includes(detail))) ||
+      (page === "detail" || listingEvents.includes(name)
         ? typeof listingId !== "string" || !listingIdPattern.test(listingId)
         : listingId !== undefined)) {
     return error(400, "invalid_event");
   }
-  await env.GEO_DB.prepare(`INSERT INTO events (source, event_id, schema_version, name, page, listing_id, received_at)
-    VALUES ('browser', ?, 1, ?, ?, ?, ?) ON CONFLICT(source, event_id) DO NOTHING`)
-    .bind(id, name, page, listingId ?? null, Date.now()).run();
+  // Script-capable crawlers have already been counted by the document handler.
+  if (env.GEO_PUBLIC_BUCKET && agentName(request)) return json({ accepted: true }, 202);
+  const db = env.GEO_DB;
+  const now = Date.now();
+  const insert = db.prepare(`INSERT INTO events (source, event_id, schema_version, name, page, listing_id, received_at, visit_id, detail, step)
+    VALUES ('browser', ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, event_id) DO NOTHING`)
+    .bind(id, version, name, page, listingId ?? null, now, visit?.id ?? null, detail ?? null, visit?.step ?? null);
+  if (visit) await db.batch([saveVisit(db, visit, now), insert]);
+  else await insert.run();
   return json({ accepted: true }, 202);
 }
 
@@ -47,19 +82,71 @@ export async function reportEvents(request: Request, db: D1Database): Promise<Re
   const until = Math.floor((Date.now() + kstOffset) / day) * day - kstOffset + day;
   const since = until - Number(period) * day;
   const bounds = [since, until];
+  if (query.get("view") === "log") return activityLog(db, query, bounds, listing);
   const byListing = listing === null ? "listing_id IS NOT NULL" : "listing_id = ?";
-  const [summary, listings, status] = await db.batch([
+  const [summary, listings, status, acquisition, agents] = await db.batch([
     db.prepare(`SELECT name, COUNT(*) AS count FROM events WHERE received_at >= ? AND received_at < ? GROUP BY name`).bind(...bounds),
     db.prepare(`WITH top_listings AS (
-      SELECT listing_id FROM events WHERE received_at >= ? AND received_at < ? AND ${byListing}
+      SELECT listing_id FROM events WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND ${byListing}
       GROUP BY listing_id ORDER BY COUNT(*) DESC, listing_id LIMIT 25
     )
     SELECT listing_id AS listingId, name, COUNT(*) AS count FROM events
-    WHERE received_at >= ? AND received_at < ? AND listing_id IN (SELECT listing_id FROM top_listings)
+    WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND listing_id IN (SELECT listing_id FROM top_listings)
     GROUP BY listing_id, name ORDER BY listing_id, name`)
       .bind(...bounds, ...(listing === null ? [] : [listing]), ...bounds),
-    db.prepare(`SELECT MAX(received_at) AS lastReceivedAt, COUNT(*) AS count FROM events
-      WHERE received_at >= ? AND received_at < ?`).bind(...bounds),
+    db.prepare(`SELECT MAX(received_at) AS lastReceivedAt, COUNT(*) AS count, COUNT(DISTINCT visit_id) AS visits
+      FROM events WHERE received_at >= ? AND received_at < ?`).bind(...bounds),
+    db.prepare(`SELECT v.channel, v.medium, v.campaign, COUNT(DISTINCT e.visit_id) AS visits,
+      SUM(e.name IN ('page_view', 'listing_view')) AS views,
+      SUM(e.name = 'consultation_open') AS opens, SUM(e.name = 'consultation_received') AS receipts
+      FROM events e JOIN visits v ON v.id = e.visit_id
+      WHERE e.received_at >= ? AND e.received_at < ?
+      GROUP BY v.channel, v.medium, v.campaign ORDER BY visits DESC, v.channel, v.medium, v.campaign LIMIT 50`).bind(...bounds),
+    db.prepare(`SELECT detail AS agent, COUNT(*) AS count, SUM(page = 'detail') AS listings
+      FROM events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
+      GROUP BY detail ORDER BY count DESC, detail`).bind(...bounds),
   ]);
-  return json({ since, until, totals: summary.results, listings: listings.results, status: status.results[0] });
+  return json({ agents: agents.results, since, until, totals: summary.results, listings: listings.results, status: status.results[0], acquisition: acquisition.results });
+}
+
+async function activityLog(db: D1Database, query: URLSearchParams, bounds: number[], listing: string | null) {
+  const visit = query.get("visit");
+  const name = query.get("name");
+  const channel = query.get("channel");
+  const cursor = query.get("before");
+  if ((visit !== null && !uuidPattern.test(visit)) ||
+      (name !== null && name !== "agent_view" && name !== "consultation_received" && !Object.hasOwn(pageEvents, name)) ||
+      (channel !== null && !channels.includes(channel)) ||
+      (cursor !== null && !/^\d{1,15}-[1-9]\d{0,14}$/.test(cursor))) {
+    return error(400, "invalid_filter");
+  }
+
+  const conditions = ["e.received_at >= ?", "e.received_at < ?"];
+  const bindings: (string | number)[] = [...bounds];
+  for (const [column, value] of [["e.listing_id", listing], ["e.visit_id", visit], ["e.name", name], ["v.channel", channel]]) {
+    if (value !== null) {
+      conditions.push(column + " = ?");
+      bindings.push(value);
+    }
+  }
+  // A submit and its server receipt share a step. Network arrival can be reversed.
+  const position = visit ? "(2 * e.step + (e.source = 'server'))" : "e.received_at";
+  const direction = visit ? "ASC" : "DESC";
+  if (cursor) {
+    conditions.push(`(${position}, e.id) ${visit ? ">" : "<"} (?, ?)`);
+    bindings.push(...cursor.split("-").map(Number));
+  }
+  const size = 30;
+  const { results } = await db.prepare(`SELECT e.id, ${position} AS position, e.received_at AS receivedAt, e.name, e.page,
+    e.listing_id AS listingId, e.detail, e.visit_id AS visitId, v.channel, v.medium, v.campaign,
+    v.entry_page AS entryPage, v.entry_listing AS entryListing
+    FROM events e LEFT JOIN visits v ON v.id = e.visit_id
+    WHERE ${conditions.join(" AND ")} ORDER BY position ${direction}, e.id ${direction} LIMIT ?`)
+    .bind(...bindings, size + 1).all<{ id: number; position: number }>();
+  const events = results.slice(0, size);
+  const last = events.at(-1);
+  return json({
+    events: events.map(({position, ...item}) => item),
+    next: results.length > size && last ? `${last.position}-${last.id}` : null,
+  });
 }

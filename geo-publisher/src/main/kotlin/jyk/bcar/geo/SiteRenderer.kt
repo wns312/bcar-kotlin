@@ -176,7 +176,11 @@ internal class SiteRenderer(
                 ""
             },
             "consultSubmit" to if (catalog.consultationInbox || catalog.consultationUrl != null) "문의 남기기" else "상담 내용 미리보기",
-            "footerNotice" to if (catalog.sample) "디자인 시안 · 차량 사진과 가격은 예시입니다." else "공개 검토본",
+            "footerNotice" to when {
+                catalog.sample -> "디자인 시안 · 차량 사진과 가격은 예시입니다."
+                catalog.analyticsEnabled -> "서비스 개선을 위해 탭별 임시 방문 ID로 유입 경로와 매물 조회·검색·상담 등 이용 기록을 수집합니다."
+                else -> "공개 검토본"
+            },
             "contents" to contents,
         ),
     )

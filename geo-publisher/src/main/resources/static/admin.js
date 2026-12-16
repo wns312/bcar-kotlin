@@ -7,10 +7,29 @@
   const kst = new Intl.DateTimeFormat('ko-KR', {dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul'});
   const statuses = {new: '신규', in_progress: '상담 중', complete: '완료'};
   const events = {
-    page_view: '홈·목록 조회', listing_view: '매물 상세 조회',
+    agent_view: 'AI·봇 요청', page_view: '홈·목록 조회', listing_view: '매물 상세 조회', listing_click: '매물 선택',
+    navigation: '화면 이동', filter_change: '차종 필터', filter_reset: '조건 초기화', sort_change: '정렬 변경',
+    favorite_add: '관심 매물 추가', favorite_remove: '관심 매물 삭제',
+    photo_change: '사진 넘기기', gallery_close: '사진 닫기', inspection_open: '기록부 열기',
+    consultation_select: '상담 차량 선택', consultation_close: '상담창 닫기', consultation_failed: '접수 미확인',
     search_submit: '검색', gallery_open: '사진 열기', inspection_view: '기록부 노출',
     consultation_open: '상담창 열기', consultation_submit: '제출 시도', consultation_received: '실제 접수'
   };
+  const channels = {
+    direct: '직접·미확인', naver: '네이버', google: '구글', daum: '다음', bing: '빙', kakao: '카카오',
+    instagram: '인스타그램', facebook: '페이스북', youtube: '유튜브', chatgpt: 'ChatGPT',
+    gemini: 'Gemini', claude: 'Claude', copilot: 'Copilot', pickle: '피클', perplexity: 'Perplexity', external: '기타 외부 사이트', other: '기타 캠페인'
+  };
+  const media = {unknown: '미확인', search: '검색', social: '소셜', referral: '외부 링크', ai: 'AI',
+    cpc: '클릭 광고', display: '디스플레이 광고', email: '이메일', qr: 'QR', campaign: '캠페인'};
+  const pages = {home: '홈', inventory: '전체 매물', saved: '관심 매물', detail: '매물 상세', receipt: '서버 접수'};
+  const details = {
+    home: '홈', inventory: '전체 매물', saved: '관심 매물', card: '목록 카드', feature: '추천 매물',
+    header: '상단 메뉴', hero: '홈 배너', summary: '매물 정보',
+    all: '전체', sedan: '세단', suv: 'SUV', compact: '경차', electric: '전기차',
+    price: '낮은 가격순', km: '낮은 주행거리순', recent: '최근 등록순',
+    none: '결과 없음', few: '결과 1~9대', many: '결과 10대 이상',
+    unavailable: '매물 없음', unconfirmed: '응답 미확인'};
   let nextPage = null;
   let inboxRequest;
   let reportRequest;
@@ -110,6 +129,118 @@
     }
   }
 
+  const logForm = $('#log-filter');
+  const logBack = $('#log-back');
+  const logMore = $('#log-more');
+  const logTable = $('#activity');
+  const logTime = new Intl.DateTimeFormat('ko-KR', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23', timeZone: 'Asia/Seoul'
+  });
+  let reportFilters;
+  let logFilters;
+  let logRequest;
+  let selectedVisit;
+  let nextLog;
+
+  const agentLabel = agent => agent === 'other-bot' ? '기타 봇' : agent;
+
+  function activityRow(item) {
+    const line = document.createElement('tr');
+    const visit = element('td', '—');
+    if (item.visitId) {
+      const short = item.visitId.slice(0, 8);
+      if (selectedVisit) visit.textContent = short;
+      else {
+        const button = element('button', short, 'visit-link');
+        button.type = 'button';
+        button.setAttribute('aria-label', '방문 ' + short + '의 전체 행동 보기');
+        button.addEventListener('click', () => {
+          selectedVisit = item;
+          loadLog();
+          logBack.focus();
+          $('#log-title').scrollIntoView();
+        });
+        visit.replaceChildren(button);
+      }
+    }
+    const agent = item.name === 'agent_view';
+    const origin = element('td', agent ? agentLabel(item.detail) : channels[item.channel] ?? '정보 없음');
+    if (item.medium) origin.append(element('small', [media[item.medium], item.campaign].filter(Boolean).join(' · ')));
+    const action = element('td', events[item.name] ?? item.name);
+    if (!agent && item.detail) action.append(element('small', details[item.detail]));
+    line.append(element('td', logTime.format(item.receivedAt)), visit, origin,
+      element('td', pages[item.page]), action, element('td', item.listingId ?? '—'));
+    return line;
+  }
+
+  async function loadLog(append = false) {
+    logRequest?.abort();
+    const controller = new AbortController();
+    logRequest = controller;
+    const query = new URLSearchParams({view: 'log', days: reportFilters.get('days')});
+    const note = $('#log-feedback');
+    const body = logTable.tBodies[0];
+    const scope = [query.get('days') === '1' ? '오늘' : '최근 ' + query.get('days') + '일', selectedVisit ? '행동 순서' : '수신 최신순'];
+    logForm.hidden = Boolean(selectedVisit);
+    logBack.hidden = !selectedVisit;
+    if (selectedVisit) {
+      query.set('visit', selectedVisit.visitId);
+      scope.push('방문 ' + selectedVisit.visitId.slice(0, 8), '첫 화면 ' +
+        [pages[selectedVisit.entryPage], selectedVisit.entryListing].filter(Boolean).join(' '));
+    } else {
+      for (const [key, value] of logFilters) query.set(key, value);
+      if (reportFilters.has('listing')) {
+        query.set('listing', reportFilters.get('listing'));
+        scope.push('매물 ' + query.get('listing'));
+      }
+      scope.push('방문 ID를 선택하면 해당 기간의 방문 전체 행동을 볼 수 있습니다.');
+    }
+    $('#log-scope').textContent = scope.join(' · ');
+    if (append) query.set('before', nextLog);
+    else {
+      body.replaceChildren();
+      logTable.hidden = true;
+    }
+    logMore.textContent = selectedVisit ? '다음 행동 더 보기' : '이전 기록 더 보기';
+    logMore.hidden = true;
+    note.textContent = '행동 로그를 불러오고 있습니다.';
+    try {
+      const result = await api('events?' + query, {signal: controller.signal});
+      if (controller.signal.aborted) return;
+      body.append(...result.events.map(activityRow));
+      logTable.hidden = !body.children.length;
+      nextLog = result.next;
+      logMore.hidden = !nextLog;
+      note.textContent = logTable.hidden ? '조건에 맞는 행동 기록이 없습니다.' : '';
+    } catch (code) {
+      if (controller.signal.aborted) return;
+      note.textContent = feedback(code);
+      logMore.hidden = !append;
+    }
+  }
+
+  for (const [selector, labels] of [['#channel', channels], ['#event-name', events]]) {
+    for (const [value, label] of Object.entries(labels)) $(selector).add(new Option(label, value));
+  }
+  logForm.addEventListener('submit', event => {
+    event.preventDefault();
+    logFilters = filterQuery(logForm);
+    loadLog();
+  });
+  logBack.addEventListener('click', () => {
+    selectedVisit = null;
+    loadLog();
+    $('#channel').focus();
+  });
+  logMore.addEventListener('click', () => loadLog(true));
+
+  function addMetric(container, label, count) {
+    const box = document.createElement('div');
+    box.append(element('dt', label), element('dd', (count ?? 0).toLocaleString('ko-KR')));
+    container.append(box);
+  }
+
   async function loadReport() {
     reportRequest?.abort();
     const controller = new AbortController();
@@ -119,18 +250,54 @@
     const counters = $('#totals');
     const tableBody = table.tBodies[0];
     const query = filterQuery(reportForm);
+    reportFilters = query;
+    logFilters = filterQuery(logForm);
+    selectedVisit = null;
+    loadLog();
+    const sources = $('#acquisition');
+    const agents = $('#agents');
+    agents.hidden = $('#agents-empty').hidden = true;
+    agents.tBodies[0].replaceChildren();
+    const actions = $('#event-totals');
+    sources.hidden = $('#breakdown').hidden = $('#acquisition-empty').hidden = $('#listing-empty').hidden = true;
+    sources.tBodies[0].replaceChildren();
+    actions.replaceChildren();
     note.textContent = '건수를 불러오고 있습니다.';
     counters.replaceChildren();
     tableBody.replaceChildren();
     table.hidden = true;
     try {
       const result = await api('events?' + query, {signal: controller.signal});
+      if (controller.signal.aborted) return;
       const totals = Object.fromEntries(result.totals.map(event => [event.name, event.count]));
-      for (const [name, label] of Object.entries(events)) {
-        const box = document.createElement('div');
-        box.append(element('dt', label), element('dd', (totals[name] ?? 0).toLocaleString('ko-KR') + '건'));
-        counters.append(box);
+      addMetric(counters, '방문', result.status.visits);
+      addMetric(counters, '전체 페이지 조회', (totals.page_view ?? 0) + (totals.listing_view ?? 0));
+      for (const name of ['listing_view', 'consultation_open', 'consultation_submit', 'consultation_received']) {
+        addMetric(counters, events[name], totals[name]);
       }
+      for (const [name, label] of Object.entries(events)) addMetric(actions, label, totals[name]);
+      $('#breakdown').hidden = false;
+      for (const source of result.acquisition) {
+        const row = document.createElement('tr');
+        row.append(element('th', channels[source.channel]), element('td', media[source.medium]),
+          element('td', source.campaign ?? '—'));
+        for (const value of [source.visits, source.views, source.opens, source.receipts]) {
+          row.append(element('td', value.toLocaleString('ko-KR')));
+        }
+        sources.tBodies[0].append(row);
+      }
+      sources.hidden = !result.acquisition.length;
+      $('#acquisition-empty').hidden = !sources.hidden;
+      for (const item of result.agents) {
+        const line = document.createElement('tr');
+        line.append(element('th', agentLabel(item.agent)));
+        for (const value of [item.count - item.listings, item.listings, item.count]) {
+          line.append(element('td', value.toLocaleString('ko-KR')));
+        }
+        agents.tBodies[0].append(line);
+      }
+      agents.hidden = !result.agents.length;
+      $('#agents-empty').hidden = !agents.hidden;
       const listings = new Map();
       for (const event of result.listings) {
         if (!listings.has(event.listingId)) listings.set(event.listingId, {});
@@ -148,6 +315,7 @@
       }
       $('#listing-caption').textContent = query.has('listing') ? '선택한 매물의 건수' : '활동 건수 상위 25개 매물';
       table.hidden = !tableBody.children.length;
+      $('#listing-empty').hidden = !table.hidden;
       const last = result.status.lastReceivedAt;
       note.textContent = last ? '기간 내 마지막 수집 ' + kst.format(last) : '선택한 기간에 수집된 이벤트가 없습니다.';
     } catch (code) {
@@ -176,7 +344,7 @@
     document.querySelector('main').append(section);
     const jump = element('a', '사진이 제외된 매물 보기');
     jump.href = '#photo-exclusions-title';
-    document.querySelector('main h1').after(jump);
+    document.querySelector('main nav').append(jump);
     const filter = $('#photo-exclusions-filter');
     const note = $('#photo-exclusions-feedback');
     const table = $('#photo-exclusions');

@@ -88,7 +88,7 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
             key=lambda item: item[0]["publicId"],
         )
     return {
-        "site": {"baseUrl": ORIGIN, "consultationInbox": True},
+        "site": {"baseUrl": ORIGIN, "consultationInbox": True, "analyticsEnabled": True},
         "listings": [listing for listing, _ in projected],
         "reusedInspectionViews": [listing["publicId"] for listing, reused in projected if reused],
     }
