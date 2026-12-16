@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "deploy/terraform/app/**"
+      - "tools/test_ops_mcp.py"
       - ".github/workflows/terraform.yaml"
   workflow_dispatch:
     inputs:
@@ -38,6 +39,10 @@ jobs:
         working-directory: deploy/terraform/app
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check MCP permissions and tool behavior
+        working-directory: .
+        run: python3 -m unittest discover -s tools -p test_ops_mcp.py
 
       - uses: hashicorp/setup-terraform@v3
         with:

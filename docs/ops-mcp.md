@@ -1,0 +1,39 @@
+# BCAR 운영 MCP
+
+운영 AWS 계정에 직접 로그인하지 않고 배치와 GEO 갱신 상태를 조회한다. API Gateway가 Cognito 액세스 토큰을 검사한 뒤 Lambda에 전달한다. 장기 AWS 키를 MCP 클라이언트에 저장하지 않는다. AWS 앱 로그인 세션과는 독립적이다.
+
+## 접속
+
+운영 Terraform 출력 `ops_mcp`의 `url`, `client_id`, `issuer`를 사용한다. OAuth 인증 코드와 PKCE를 쓰는 공개 클라이언트다. 클라이언트 시크릿은 없다. 권한 범위는 `bcar/ops`다. 처음 로그인할 때 임시 비밀번호를 변경하고 인증 앱을 등록한다. 액세스 토큰은 15분, 갱신 토큰은 30일이다. 클라이언트가 토큰을 자동 갱신할 수 있고 만료되거나 철회되면 다시 로그인한다.
+
+- ChatGPT 개발자 모드에서 원격 MCP 앱을 추가한다. URL과 OAuth 클라이언트 ID를 입력하고 앱이 표시한 리디렉션 URL을 확인한다. 자동 클라이언트 등록은 열어 두지 않는다.
+- Codex CLI에서는 `codex mcp add bcar --url "$MCP_URL" --oauth-client-id "$MCP_CLIENT_ID"`로 추가한다. 최초 동의가 필요하면 `codex mcp login bcar --scopes bcar/ops`로 진행한다.
+- 기본 콜백은 `https://chatgpt.com/connector_platform_oauth_redirect`와 `http://127.0.0.1/callback`이다. 클라이언트가 별도 ID를 붙이면 화면에 나온 정확한 `https://chatgpt.com/connector/oauth/<id>` 또는 `http://127.0.0.1/callback/<id>`를 운영 `ops_mcp_callbacks`에 추가하고 Terraform 계획을 확인한 뒤 반영한다. 토큰, 비밀번호, 인증 코드나 로그인 URL 전체를 커밋하지 않는다.
+
+## 권한과 동작
+
+서울 리전의 `bcar-prod-ops-mcp` 사용자 풀은 관리자 초대로만 가입할 수 있다. 기본 권한은 조회다. 수동 실행 담당자만 `operators` 그룹에 등록한다. 권한 회수 시 그룹에서 제외하고 세션을 철회한다. 이미 발급한 액세스 토큰은 최대 15분간 유효할 수 있다.
+
+| 도구 | 범위 |
+| --- | --- |
+| `get_batch_status` | 작업 ID 또는 종류별 최근 실행. 기본은 차량 목록이다. |
+| `get_batch_logs` | 작업 ID로 허용된 배치의 시도별 처리량과 오류 유형 조회. 최근 최대 3개 로그 스트림을 각 4페이지까지 읽는다. `truncated`가 참이면 일부 결과다. |
+| `get_collection_stats` | 최근 성공한 차량 목록 배치에서 확인한 신규·갱신·비활성·중복 제거·재시도 건수. 현재 차량 테이블 전체를 읽지 않는다. |
+| `get_geo_status` | 수집 후 갱신 및 승인 반영 프로젝트의 최근 CodeBuild 상태와 시각. 사이트의 현재 매물 수는 포함하지 않는다. |
+| `run_batch` | 운영자 전용. `confirm=collect-draft`와 새 소문자 UUID `request_id`가 필요하다. 목록만 1회 수집하고 작업 ID를 돌려준다. |
+
+로그 원문, 사용자 ID가 포함된 작업명, 환경 변수, 연락처는 반환하지 않는다. 배치 조회는 지정한 큐와 작업 정의만 허용한다. 조회 중인 작업은 해당 ID로 다시 확인한다. `get_collection_stats`의 성공 회차가 방금 실행한 배치인지 작업 ID도 대조한다.
+
+목록 수집은 운영 매물을 갱신하고 비활성화할 수 있다. 명시적인 실행 요청이 있을 때만 호출한다. `--next=false`로 상세 수집과 외부 업로드는 제출하지 않는다. 기존 EventBridge의 GEO 갱신은 동작할 수 있다.
+
+정기 실행 50분 전부터 15분 후까지와 파이프라인 실행 중에는 제출을 막는다. MCP 요청 간에는 DynamoDB 조건부 쓰기로 15분 동안 중복 제출을 차단한다. 같은 요청은 최소 24시간 동안 이전 작업 ID를 반환한다. 제출 응답이 끊기면 같은 ID로 조회하고 최근 배치 상태부터 확인한다. 다른 시스템이 직접 제출한 작업과의 동시성까지 잠그지는 않는다.
+
+## 배포와 확인
+
+`deploy/terraform/app`에서 기존 Terraform 경로로 관리한다. 운영에서만 `ops_mcp_enabled`를 켠다. 인증 없는 POST는 401이어야 하고 보호 리소스 메타데이터는 두 경로 모두 200이어야 한다. 읽기 계정은 도구 4개, 운영자는 5개를 확인한다. 테스트를 목적으로 운영 배치를 실행하지 않는다.
+
+```bash
+python3 -m unittest discover -s tools -p test_ops_mcp.py
+curl -fsS "${MCP_URL%/mcp}/.well-known/oauth-protected-resource/mcp"
+curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$MCP_URL"
+```
