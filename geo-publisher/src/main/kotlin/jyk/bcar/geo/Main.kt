@@ -41,7 +41,7 @@ fun main(args: Array<String>) {
             "Public R2 output requires the BCAR Motors host"
         }
     }
-    StaticPublisher(json, privateR2 = privateR2, publicR2 = publicR2) { file ->
+    val count = StaticPublisher(json, privateR2 = privateR2, publicR2 = publicR2) { file ->
         if (sample) {
             resource("sample/$file")
         } else {
@@ -50,5 +50,5 @@ fun main(args: Array<String>) {
             Files.newInputStream(asset, LinkOption.NOFOLLOW_LINKS)
         }
     }.write(catalog, output, input.reusedInspectionViews)
-    println("Generated ${catalog.listings.size} listing pages in ${output.toAbsolutePath().normalize()}")
+    println("Generated $count listing pages in ${output.toAbsolutePath().normalize()}")
 }

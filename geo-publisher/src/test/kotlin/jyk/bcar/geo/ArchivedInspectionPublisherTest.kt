@@ -103,9 +103,18 @@ class ArchivedInspectionPublisherTest {
         )
         val invalid = paired.copy(snapshot = InspectionArchiveFile("bad.zip", hash(broken), "application/zip"))
         val input = CatalogInput(
-            SiteInput("https://bcarmotors.com/"),
+            SiteInput(
+                "https://bcarmotors.com/",
+                consultationInbox = true,
+                business = mapOf("name" to "가상 상사", "email" to "test@example.org"),
+            ),
             listOf(paired, paired, paired.copy(snapshot = null), invalid).mapIndexed { index, archive ->
                 listing("car10$index", archive).copy(
+                    presentationNumber = "제시-1234",
+                    registrationNumber = "12가3456",
+                    hasSeizure = true,
+                    hasMortgage = false,
+                    seller = mapOf("trade" to "매매알선", "agent" to "<script>담당자</script>"),
                     photos = listOf(PhotoInput("a".repeat(64) + ".jpg", "앞 사진", approvedForPublicDisplay = true)),
                 )
             },
@@ -114,12 +123,26 @@ class ArchivedInspectionPublisherTest {
         val output = directory.resolve("public")
         val files = mapOf("inspection.html" to original, "inspection.zip" to zip, "bad.zip" to broken)
         val publisher = StaticPublisher(jacksonObjectMapper(), publicR2 = true) { files.getValue(it).inputStream() }
-        publisher.write(catalog, output, setOf("car101"))
-        for (index in 0..3) {
+        assertEquals(2, publisher.write(catalog, output, setOf("car101")))
+        for (index in 0..1) {
             val detail = Jsoup.parse(output.resolve("cars/car10$index/index.html").readText())
-            assertEquals(index <= 1, detail.select("#inspection-report iframe.inspection-viewer").isNotEmpty())
+            assertTrue(detail.select("#inspection-report iframe.inspection-viewer").isNotEmpty())
             assertEquals(index == 0, output.resolve("reports/car10$index/index.html").exists())
+            assertContains(detail.select("footer").text(), "test@example.org")
+            assertContains(detail.select(".seller").text(), "매매알선")
+            assertTrue(detail.select(".seller script").isEmpty())
+            assertContains(detail.select(".spec-table").text(), "제시-1234")
+            assertContains(detail.select(".spec-table").text(), "12가3456")
+            assertContains(detail.select(".spec-table").text(), "저당 없음")
         }
+        for (index in 2..3) {
+            assertFalse(output.resolve("cars/car10$index/index.html").exists())
+            assertFalse(output.resolve("reports/car10$index/index.html").exists())
+            for (file in listOf("index.html", "cars/index.html", "sitemap.xml", "_geo-listings.json")) {
+                assertFalse("car10$index" in output.resolve(file).readText())
+            }
+        }
+        assertContains(output.resolve("_geo-listings.json").readText(), "car101")
         assertFalse(output.resolve("reports/car100/inspection.html").exists())
         assertFalse(output.resolve("reports/car100/inspection.zip").exists())
         assertFailsWith<IllegalArgumentException> {

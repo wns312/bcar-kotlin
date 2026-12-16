@@ -35,6 +35,8 @@ interface Approval {
 interface ApprovalManifest {
   version: number;
   listings: Record<string, Approval>;
+  business?: Record<string, string>;
+  sellers?: Record<string, {source: string; fields: Record<string, string>}>;
   groups?: Record<string, string>;
 }
 
@@ -56,7 +58,7 @@ async function reviewObject<T>(bucket: R2Bucket, hash: string): Promise<T> {
 
 async function readApprovals(bucket: R2Bucket) {
   const object = await bucket.get(approvalsKey);
-  const data = object ? await object.json<ApprovalManifest>() : { version: 1, listings: {}, groups: {} };
+  const data: ApprovalManifest = object ? await object.json<ApprovalManifest>() : { version: 1, listings: {}, groups: {} };
   if (data.version !== 1 || !data.listings || Array.isArray(data.listings)) throw new Error("Invalid approvals");
   return { data, etag: object?.httpEtag };
 }
@@ -87,14 +89,15 @@ export async function reviewCandidates(request: Request, bucket: R2Bucket): Prom
   if ((source !== null && !sourcePattern.test(source)) || !Number.isSafeInteger(page) || page < 0) {
     return error(400, "invalid_review_filter");
   }
-  const [index, { data }] = await Promise.all([reviewIndex(bucket), readApprovals(bucket)]);
+  const [index, { data, etag }] = await Promise.all([reviewIndex(bucket), readApprovals(bucket)]);
+  const metadata = { business: data.business ?? {}, editVersion: etag ?? null };
   const groups = Object.entries(index.groups).map(([key, group]) => ({
     source: key, count: group.count,
     approval: data.groups?.[key] === group.revision ? "current" : data.groups?.[key] ? "previous" : null,
   }));
   const selected = source ?? groups[0]?.source;
   const summary = selected ? index.groups[selected] : undefined;
-  if (!selected || !summary) return json({ groups, source: null, page: 0, pages: 0, candidates: [] });
+  if (!selected || !summary) return json({ ...metadata, groups, source: null, page: 0, pages: 0, candidates: [] });
   const group = await reviewObject<ReviewGroup>(bucket, summary.revision);
   if (group.source !== selected || page >= group.pages.length) return error(400, "invalid_review_filter");
   const rows = await reviewObject<Candidate[]>(bucket, group.pages[page]);
@@ -104,20 +107,58 @@ export async function reviewCandidates(request: Request, bucket: R2Bucket): Prom
     const status = direct
       ? (!direct.source || direct.source === selected) && photos.some(photo => direct.photos.includes(photo))
       : groupApproval === summary.revision ? true : groupApproval ? null : false;
-    return { id, name, priceManwon, photoCount: photos.length, approved: status };
+    const seller = data.sellers?.[id];
+    return { id, name, priceManwon, photoCount: photos.length, approved: status,
+      seller: seller?.source === selected ? seller.fields : null };
   });
-  return json({ groups, source: selected, revision: summary.revision, page, pages: group.pages.length, candidates });
+  return json({ ...metadata, groups, source: selected, revision: summary.revision, page, pages: group.pages.length, candidates });
+}
+
+const businessKeys = ["name", "representative", "number", "address", "phone", "email", "fax"];
+const sellerKeys = ["dealer", "dealerAddress", "dealerPhone", "association", "associationAddress",
+  "associationPhone", "agent", "card", "trade", "ownerDealer", "options"];
+
+function validatedFields(value: unknown, business: boolean): Record<string, string> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const fields: Record<string, string> = {};
+  const keys = business ? businessKeys : sellerKeys;
+  if (Object.keys(value).some(key => !keys.includes(key))) return null;
+  for (const key of keys) {
+    const raw = Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : "";
+    if (typeof raw !== "string" || raw.length > (key === "options" ? 500 : 120) || /[\u0000-\u001f<>]/u.test(raw)) return null;
+    if (raw.trim()) fields[key] = raw.trim();
+    else if (!["ownerDealer", "options", "fax"].includes(key)) return null;
+  }
+  if (business) {
+    if (!/^\d{3}-\d{2}-\d{5}$/.test(fields.number) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fields.email)) return null;
+  } else if (!["직접매도", "매매알선"].includes(fields.trade) || (fields.trade === "직접매도" && fields.ownerDealer)) {
+    return null;
+  }
+  return fields;
 }
 
 export async function saveApprovals(request: Request, bucket: R2Bucket, actor: string): Promise<Response> {
-  const { source, revision, action, scope, page, ids, confirmed } = await readJson(request, 8192);
-  if (
-    typeof source !== "string" || !sourcePattern.test(source) || typeof revision !== "string" || !hashPattern.test(revision)
-    || (action !== "approve" && action !== "revoke") || (scope !== "source" && scope !== "listings")
+  const { source, revision, action, scope, page, ids, confirmed, fields, editVersion } = await readJson(request, 8192);
+  const editing = action === "disclose";
+  if (editing) {
+    if (confirmed !== true || (scope !== "business" && scope !== "seller")) return error(400, "invalid_disclosure");
+  } else if (
+    (action !== "approve" && action !== "revoke") || (scope !== "source" && scope !== "listings")
     || (action === "approve" && confirmed !== true)
   ) return error(400, "approval_confirmation_required");
 
-  const [index, { data, etag }] = await Promise.all([reviewIndex(bucket), readApprovals(bucket)]);
+  const { data, etag } = await readApprovals(bucket);
+  if (editing && (etag ?? null) !== editVersion) return error(409, "approvals_changed");
+  const details = editing && fields !== null ? validatedFields(fields, scope === "business") : null;
+  if (editing && fields !== null && !details) return error(400, "invalid_disclosure");
+  if (scope === "business") {
+    data.business = details ?? undefined;
+    return persist(bucket, data, etag, actor, 1, action);
+  }
+  if (typeof source !== "string" || !sourcePattern.test(source) || typeof revision !== "string" || !hashPattern.test(revision)) {
+    return error(400, "invalid_review_filter");
+  }
+  const index = await reviewIndex(bucket);
   const summary = index.groups[source];
   if (summary?.revision !== revision) return error(409, "approval_candidates_changed");
   let count = summary.count;
@@ -136,6 +177,15 @@ export async function saveApprovals(request: Request, bucket: R2Bucket, actor: s
     const rows = await reviewObject<Candidate[]>(bucket, group.pages[page]);
     const selected = rows.filter(row => ids.includes(row.id));
     if (selected.length !== ids.length) return error(409, "approval_candidates_changed");
+    if (editing) {
+      if (selected.length !== 1) return error(400, "invalid_disclosure");
+      const id = selected[0].id;
+      data.sellers ??= {};
+      if (details) data.sellers[id] = { source, fields: details };
+      else delete data.sellers[id];
+      // Disclosure edits must never approve a listing or widen its photo grant.
+      return persist(bucket, data, etag, actor, 1, action);
+    }
     for (const row of selected) {
       if (action === "revoke") data.listings[row.id] = { source, photos: [] };
       else {
@@ -146,8 +196,13 @@ export async function saveApprovals(request: Request, bucket: R2Bucket, actor: s
     }
     count = selected.length;
   }
+  data.groups = groups;
+  return persist(bucket, data, etag, actor, count, action);
+}
+
+async function persist(bucket: R2Bucket, data: ApprovalManifest, etag: string | undefined, actor: string, count: number, action: unknown) {
   const saved = await bucket.put(approvalsKey, JSON.stringify({
-    ...data, groups, updatedAt: Date.now(), updatedBy: actor,
+    ...data, updatedAt: Date.now(), updatedBy: actor,
   }), {
     onlyIf: new Headers(etag ? { "If-Match": etag } : { "If-None-Match": "*" }),
     httpMetadata: { contentType: "application/json", cacheControl: "no-store" },

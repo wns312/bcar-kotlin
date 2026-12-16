@@ -422,6 +422,104 @@
     let data;
     let busy = false;
 
+    const dialog = $('#disclosure');
+    const editor = $('#disclosure-form');
+    const editBusiness = $('#edit-business');
+    const clearInfo = $('#disclosure-clear');
+    const editMessage = $('#disclosure-feedback');
+    const businessLabels = {
+      name: '상호', representative: '대표자', number: '사업자등록번호 (000-00-00000)',
+      address: '영업소 주소', phone: '대표전화', email: '공개 이메일', fax: '팩스 (선택)',
+    };
+    const sellerLabels = {
+      dealer: '매매업자 상호', dealerPhone: '상사 전화', dealerAddress: '상사 주소',
+      association: '매매사업조합', associationPhone: '조합 전화', associationAddress: '조합 주소',
+      agent: '매매종사원 성명', card: '사원증번호', trade: '매매유형', ownerDealer: '소유 매매업자 상호 (해당 시)',
+      options: '차량 옵션 (쉼표로 구분, 선택)',
+    };
+    let editing;
+
+    function openEditor(item) {
+      if (busy || !data) return;
+      editing = item;
+      const saved = item ? item.seller : data.business;
+      clearInfo.hidden = !saved || !Object.keys(saved).length;
+      const values = !item && clearInfo.hidden
+        ? {name: '더베스트자동차', number: '159-58-00322', phone: '031-296-7766', fax: '031-296-8111'}
+        : saved ?? {};
+      $('#disclosure-title').textContent = item ? '판매자 정보' : '하단 사업자 정보';
+      $('#disclosure-note').textContent = item
+        ? item.name + ' · ' + item.id + ' · 이 매물에만 적용됩니다. 소유자가 개인이면 성명을 입력하지 마세요.'
+        : '모든 운영 페이지 하단에 표시됩니다. 사업자등록증과 연락처를 대조한 후 저장해 주세요.';
+      const fields = Object.entries(item ? sellerLabels : businessLabels).map(([key, title]) => {
+        const label = element('label', title);
+        const field = document.createElement(key === 'trade' ? 'select' : 'input');
+        field.name = key;
+        field.required = !['fax', 'options', 'ownerDealer'].includes(key);
+        if (key === 'trade') {
+          field.append(new Option('선택', ''), new Option('직접매도'), new Option('매매알선'));
+        } else {
+          field.maxLength = key === 'options' ? 500 : 120;
+          if (key === 'email') field.type = 'email';
+          if (key === 'number') field.pattern = '[0-9]{3}-[0-9]{2}-[0-9]{5}';
+        }
+        field.value = values[key] ?? '';
+        label.append(field);
+        return label;
+      });
+      $('#disclosure-fields').replaceChildren(...fields);
+      if (item) {
+        const { trade, ownerDealer } = editor.elements;
+        const toggleOwner = () => { ownerDealer.disabled = trade.value !== '매매알선'; };
+        trade.addEventListener('change', toggleOwner);
+        toggleOwner();
+      }
+      editMessage.textContent = '';
+      $('#disclosure-confirm').checked = false;
+      dialog.showModal();
+    }
+
+    async function saveInfo(fields) {
+      if (busy) return;
+      busy = true;
+      controls();
+      try {
+        await api('approvals', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            action: 'disclose', scope: editing ? 'seller' : 'business', editVersion: data.editVersion,
+            source: data.source, revision: data.revision, page: data.page, ids: editing ? [editing.id] : [],
+            confirmed: true, fields,
+          }),
+        });
+        dialog.close();
+        showProgress({stage: 'queued', requestedAt: Date.now()});
+        refreshProgress();
+        await load(data.source, data.page);
+        resultNote.textContent = '표시 정보 변경을 저장했습니다. 매물 공개 승인 상태는 그대로입니다.';
+        resultNote.hidden = false;
+      } catch (code) {
+        if (code === 409) {
+          dialog.close();
+          await load(data.source);
+          status.textContent = '목록이나 표시 정보가 바뀌었습니다. 다시 확인해 주세요.';
+        } else editMessage.textContent = code === 400 ? '입력 항목과 형식을 확인해 주세요.' : feedback(code);
+      } finally {
+        busy = false;
+        controls();
+      }
+    }
+
+    editBusiness.addEventListener('click', () => openEditor(null));
+    $('#disclosure-close').addEventListener('click', () => dialog.close());
+    editor.addEventListener('submit', event => {
+      event.preventDefault();
+      saveInfo(Object.fromEntries(new FormData(editor)));
+    });
+    clearInfo.addEventListener('click', () => {
+      if (window.confirm('저장된 표시 정보를 삭제할까요? 매물 공개 승인은 유지됩니다.')) saveInfo(null);
+    });
+
     function showProgress(state) {
       const labels = {
         idle: '승인된 매물이 없습니다',
@@ -476,6 +574,8 @@
 
     const selected = () => [...body.querySelectorAll('input:checked')].map(input => input.value);
     const controls = () => {
+      editBusiness.disabled = busy || !data;
+      for (const button of editor.querySelectorAll('button')) button.disabled = busy;
       source.disabled = busy || !data?.groups.length;
       previous.disabled = busy || !data?.page;
       next.disabled = busy || !data || data.page + 1 >= data.pages;
@@ -520,6 +620,13 @@
         const approved = item.approved === null ? '이전 승인 대조' : item.approved ? '승인됨' : '검토 대기';
         row.append(selection, name, element('td', number.format(item.priceManwon) + '만원'),
           element('td', number.format(item.photoCount) + '장'), element('td', approved));
+        const info = document.createElement('td');
+        const edit = element('button', item.seller ? '수정' : '입력');
+        edit.type = 'button';
+        edit.setAttribute('aria-label', item.name + ' 판매자 정보 ' + edit.textContent);
+        edit.addEventListener('click', () => openEditor(item));
+        info.append(edit);
+        row.append(info);
         return row;
       }));
       confirmed.checked = false;

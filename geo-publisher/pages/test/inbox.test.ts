@@ -234,7 +234,31 @@ test("production routes use only the approved release and restrict admin access"
     assert.equal((await progress()).stage, "queued");
     assert.equal((await progress()).published, 1);
     const revoked = await production.dispatchFetch(approvalPath, { headers: adminHeaders });
-    assert.equal((await revoked.json() as {candidates: {approved: boolean}[]}).candidates[0].approved, false);
+    const current = await revoked.json() as {editVersion: string; candidates: {approved: boolean}[]};
+    assert.equal(current.candidates[0].approved, false);
+    const business = {name: "테스트상사", representative: "담당자", number: "123-45-67890",
+      address: "테스트 주소", phone: "031-000-0000", email: "contact@example.org"};
+    const edit = {action: "disclose", scope: "business", fields: business, editVersion: current.editVersion};
+    assert.equal((await approval({...edit, confirmed: false})).status, 400);
+    assert.equal((await approval({...edit, fields: {...business, email: "bad"}})).status, 400);
+    assert.equal((await approval(edit)).status, 200);
+    assert.equal((await approval(edit)).status, 409);
+    const reviewData = async () => (await (await production.dispatchFetch(approvalPath, {headers: adminHeaders})).json()) as {
+      editVersion: string; business: unknown; candidates: {approved: boolean; seller: unknown}[];
+    };
+    const updated = await reviewData();
+    assert.deepEqual(updated.business, business);
+    const fields = {trade: "직접매도", dealer: "예시", dealerPhone: "031-000-0000", dealerAddress: "수원시",
+      association: "가상 조합", associationPhone: "031-000-0001", associationAddress: "경기도", agent: "직원", card: "A100"};
+    const sale = {...edit, scope: "seller", page: 0, ids: [candidateId], fields, editVersion: updated.editVersion};
+    assert.equal((await approval({...sale, fields: {...fields, agent: "<script>"}})).status, 400);
+    assert.equal((await approval({...sale, fields: {...fields, ownerDealer: "다른 업체"}})).status, 400);
+    assert.equal((await approval(sale)).status, 200);
+    const changed = await reviewData();
+    assert.deepEqual(changed.candidates[0].seller, fields);
+    assert.equal(changed.candidates[0].approved, false);
+    assert.equal((await approval({...sale, fields: null, editVersion: changed.editVersion})).status, 200);
+    assert.equal((await reviewData()).candidates[0].seller, null);
     const sent = await production.dispatchFetch(host + "/api/consultations", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Origin": host, "Idempotency-Key": crypto.randomUUID() },

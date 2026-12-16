@@ -35,7 +35,7 @@ def is_hash(value):
 def read_approvals(client, bucket):
     response = get_optional(client, bucket, APPROVALS)
     if response is None:
-        return {}, {}, None
+        return {}, {}, None, {}, {}
     data = json.loads(read_body(response))
     if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("listings"), dict):
         raise ValueError("Invalid public approval manifest")
@@ -51,10 +51,10 @@ def read_approvals(client, bucket):
     groups = data.get("groups", {})
     if not isinstance(groups, dict) or any(not SOURCE.fullmatch(source) or not is_hash(value) for source, value in groups.items()):
         raise ValueError("Invalid source approval snapshots")
-    return data["listings"], groups, response["ETag"].strip('"')
+    return data["listings"], groups, response["ETag"].strip('"'), data.get("business", {}), data.get("sellers", {})
 
 
-def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None, *, preview=None, cached=None):
+def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None, *, preview=None, cached=None, sellers=None):
     vehicles, pointers, photos, reports = inventory
     groups = groups or {}
     cached = cached or {}
@@ -78,8 +78,19 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
         archive, _, reused, _ = report_view(
             listing, reports.get(key, ()), read_object, assets, renderer_digest, preview, cached,
         )
-        if archive:
-            listing["inspectionArchive"] = archive
+        if not archive or not archive.get("snapshot"):
+            return None
+        listing["inspectionArchive"] = archive
+        detail = vehicle["detail"]
+        listing["registrationNumber"] = vehicle["carNumber"]
+        listing["presentationNumber"] = detail.get("presentationNumber")
+        for field in ("hasSeizure", "hasMortgage"):
+            if isinstance(detail.get(field), bool):
+                listing[field] = detail[field]
+        seller = (sellers or {}).get(public_id)
+        if seller and seller.get("source") == source:
+            listing["seller"] = seller["fields"]
+            listing["options"] = seller["fields"].get("options", "").split(",")
         return listing, reused
 
     with ThreadPoolExecutor(max_workers=16) as pool:
@@ -108,7 +119,7 @@ def main():
 
 
 def publish_inventory(options, client, bucket):
-    approvals, groups, revision = read_approvals(client, bucket)
+    approvals, groups, revision, business, sellers = read_approvals(client, bucket)
     requested = os.environ.get("GEO_APPROVAL_REVISION")
     if requested and requested != revision:
         print("A newer approval request superseded this build.")
@@ -135,7 +146,7 @@ def publish_inventory(options, client, bucket):
     previous = current_release(client, bucket, prefix=PREFIX)
 
     def check_approvals():
-        _, _, current = read_approvals(client, bucket)
+        _, _, current, _, _ = read_approvals(client, bucket)
         if current != revision:
             raise ValueError("Public approvals changed during this build. Run it again with the current manifest.")
 
@@ -151,8 +162,9 @@ def publish_inventory(options, client, bucket):
         cached = released_json(client, bucket, preview, REPORT_CACHE)
         catalog = prepare_catalog(
             inventory, approvals, read_object, assets, id_key(client, bucket), group_members,
-            preview=preview, cached=cached,
+            preview=preview, cached=cached, sellers=sellers,
         )
+        catalog["site"]["business"] = business
         # Pin only the viewer hashes selected above. Never follow a moving preview pointer at request time.
         report_routes = {
             path: preview.routes[path]
@@ -175,13 +187,17 @@ def publish_inventory(options, client, bucket):
         output = root / "site"
         arguments = f'--public-r2 "{source}" "{assets}" "{output}"'
         subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
-        listing_count = len(json.loads((output / "_geo-listings.json").read_bytes()))
-        reports = len(report_routes) + sum(1 for _ in (output / "reports").glob("*/index.html"))
+        published = set(json.loads((output / "_geo-listings.json").read_bytes()))
+        listing_count = len(published)
+        viewers = set(report_routes) | {file.relative_to(output).as_posix() for file in (output / "reports").glob("*/index.html")}
+        if viewers != {f"reports/{public_id}/index.html" for public_id in published}:
+            raise ValueError("Every public listing must have exactly one verified ZIP viewer")
+        reports = len(viewers)
         progress("publishing", count=listing_count)
         (output / RELEASE_INPUT).write_bytes(json_bytes(rendered_input))
         photo_routes = {
             f"photos/{photo['file']}": photo["file"].split(".", 1)[0]
-            for listing in catalog["listings"] for photo in listing["photos"]
+            for listing in catalog["listings"] if listing["publicId"] in published for photo in listing["photos"]
         }
         publish(
             client, bucket, output, prefix=PREFIX, previous=previous,
