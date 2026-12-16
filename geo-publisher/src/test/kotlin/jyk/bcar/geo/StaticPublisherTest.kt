@@ -2,6 +2,7 @@ package jyk.bcar.geo
 
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.jsoup.Jsoup
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
@@ -270,7 +271,10 @@ class StaticPublisherTest {
         assertTrue("성능·상태점검기록부" in html)
         assertTrue(html.indexOf("차량 기본 정보") in 0 until html.indexOf("차량 옵션"))
         assertTrue(html.indexOf("차량 옵션") in 0 until html.indexOf("성능·상태점검기록부"))
-        assertFalse("<details" in html)
+        val reportSection = checkNotNull(Jsoup.parse(html).selectFirst("details#inspection-report[open][data-inspection-available]"))
+        assertEquals(1, reportSection.select("summary").size)
+        assertEquals(pages.size, reportSection.select(".inspection-pages img").size)
+        assertTrue(reportSection.select("a, button, details details").isEmpty())
         assertTrue(html.indexOf(pages.first()) in 0 until html.indexOf(pages.last()))
         for (page in pages) {
             assertTrue(output.resolve("reports/car42x/$page").exists())

@@ -332,50 +332,42 @@ internal class SiteRenderer(
     }
 
     private fun inspectionReport(listing: PublicListing, base: String): String {
-        if (listing.inspectionArchive != null) {
-            val path = base + listing.inspectionViewerPath
-            val openPath = if (listing.inspectionArchive.original.contentType == "application/pdf") {
-                base + listing.inspectionPagePath("original.pdf")
-            } else {
-                path
+        val archive = listing.inspectionArchive
+        val pages = when {
+            archive?.original?.contentType == "application/pdf" -> {
+                val path = base + listing.inspectionPagePath("original.pdf")
+                """<a href="$path" target="_blank" rel="noopener">기록부 PDF 열기<span class="sr-only"> (새 탭)</span></a>"""
             }
-            return render(
-                "inspection-report",
-                base,
-                mapOf(
-                    "inspectionAvailable" to " data-inspection-available",
-                    "inspectionPages" to
-                        """
-                        <iframe class="inspection-viewer" data-src="$path" title="성능·상태점검기록부" loading="lazy" sandbox="allow-scripts"></iframe>
-                        <p><a href="$openPath" target="_blank" rel="noopener">기록부 크게 보기<span class="sr-only"> (새 탭)</span></a></p>
-                        """.trimIndent(),
-                ),
-            )
-        }
-        if (listing.inspectionReportPages.isEmpty()) {
-            if (hideUnavailableReports) return ""
-            return render(
-                "inspection-report",
-                base,
-                mapOf(
-                    "inspectionAvailable" to "",
-                    "inspectionPages" to "<p class=\"inspection-unavailable\">이 차량의 공식 성능·상태점검기록부가 아직 연결되지 않았습니다.</p>",
-                ),
-            )
-        }
-
-        val pages = listing.inspectionReportPages
-            .mapIndexed { index, page ->
-                val number = index + 1
-                val path = "$base${listing.inspectionPagePath(page.file)}"
+            archive != null && archive.original.contentType.startsWith("image/") -> {
+                val name = if (archive.original.contentType == "image/png") "original.png" else "original.jpg"
+                val path = base + listing.inspectionPagePath(name)
+                """<img src="$path" alt="발급된 성능·상태점검기록부" loading="lazy" decoding="async">"""
+            }
+            archive != null -> {
+                val path = base + listing.inspectionViewerPath
+                val textOnly = if (archive.snapshot == null) " data-text-only" else ""
                 """
-                <figure>
-                  <img src="$path" alt="성능·상태점검기록부 ${number}쪽" loading="lazy" decoding="async">
-                  <figcaption><a href="$path" target="_blank" rel="noopener">${number}쪽 크게 보기<span class="sr-only"> (새 탭)</span></a></figcaption>
-                </figure>
+                <div class="inspection-sheet" aria-busy="true">
+                  <iframe class="inspection-viewer" data-src="$path" title="성능·상태점검기록부" sandbox="allow-scripts" tabindex="-1"$textOnly></iframe>
+                  <p role="status">기록부를 불러오는 중입니다.</p>
+                </div>
                 """.trimIndent()
-            }.joinToString("\n")
-        return render("inspection-report", base, mapOf("inspectionAvailable" to " data-inspection-available", "inspectionPages" to pages))
+            }
+            listing.inspectionReportPages.isNotEmpty() ->
+                listing.inspectionReportPages
+                    .mapIndexed { index, page ->
+                        val path = "$base${listing.inspectionPagePath(page.file)}"
+                        """<img src="$path" alt="성능·상태점검기록부 ${index + 1}쪽" loading="lazy" decoding="async">"""
+                    }.joinToString("\n")
+            hideUnavailableReports -> return ""
+            else -> return """
+                <section id="inspection-report" class="inspection-report" aria-labelledby="inspection-title">
+                  <h2 id="inspection-title">성능·상태점검기록부</h2>
+                  <p class="inspection-unavailable">이 차량의 공식 성능·상태점검기록부가 아직 연결되지 않았습니다.</p>
+                </section>
+                """.trimIndent()
+        }
+        return render("inspection-report", base, mapOf("inspectionPages" to pages))
     }
 
     private fun specs(listing: PublicListing): String {
