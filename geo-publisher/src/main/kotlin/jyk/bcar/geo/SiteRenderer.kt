@@ -355,23 +355,24 @@ internal class SiteRenderer(
             }.joinToString("", "<dl class=\"business-info\">", "</dl>")
     }
 
-    private fun sellerDetails(fields: Map<String, String>): String {
-        if (fields.isEmpty()) return ""
-        val labels = listOf(
-            "trade" to "매매유형",
-            "ownerDealer" to "소유 매매업자",
-            "dealer" to "매매업자",
-            "dealerPhone" to "상사 전화",
-            "dealerAddress" to "상사 주소",
-            "association" to "매매사업조합",
-            "associationPhone" to "조합 전화",
-            "associationAddress" to "조합 주소",
-            "agent" to "매매종사원",
-            "card" to "사원증번호",
-        )
-        val rows = labels.mapNotNull { (key, label) ->
-            fields[key]?.takeIf(String::isNotBlank)?.let { "<div><dt>$label</dt><dd>${escape(it)}</dd></div>" }
+    private fun sellerDetails(listingFields: Map<String, String>): String {
+        val shared = catalog.business
+        val trade = listingFields["trade"]
+        val rows = listOf(
+            "매매유형" to trade,
+            "소유 매매업자" to listingFields["ownerDealer"]?.takeIf { trade == "매매알선" },
+            "매매업자" to shared["name"],
+            "상사 전화" to shared["phone"],
+            "상사 주소" to shared["address"],
+            "매매사업조합" to shared["association"],
+            "조합 전화" to shared["associationPhone"],
+            "조합 주소" to shared["associationAddress"],
+            "매매종사원" to shared["agent"],
+            "사원증번호" to shared["card"],
+        ).mapNotNull { (label, value) ->
+            value?.takeIf(String::isNotBlank)?.let { "<div><dt>$label</dt><dd>${escape(it)}</dd></div>" }
         }
+        if (rows.isEmpty()) return ""
         return """
             <section class="spec-section seller"><h2>판매자 정보</h2>
             <dl class="spec-table">${rows.joinToString("")}</dl></section>

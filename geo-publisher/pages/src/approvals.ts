@@ -1,3 +1,4 @@
+import defaultBusiness from "./business.json" with { type: "json" };
 import { error, json, readJson } from "./http.ts";
 
 const reviewPrefix = "geo-public/review";
@@ -90,7 +91,11 @@ export async function reviewCandidates(request: Request, bucket: R2Bucket): Prom
     return error(400, "invalid_review_filter");
   }
   const [index, { data, etag }] = await Promise.all([reviewIndex(bucket), readApprovals(bucket)]);
-  const metadata = { business: data.business ?? {}, editVersion: etag ?? null };
+  const metadata = {
+    business: { ...defaultBusiness, ...data.business },
+    customBusiness: !!data.business,
+    editVersion: etag ?? null,
+  };
   const groups = Object.entries(index.groups).map(([key, group]) => ({
     source: key, count: group.count,
     approval: data.groups?.[key] === group.revision ? "current" : data.groups?.[key] ? "previous" : null,
@@ -109,14 +114,14 @@ export async function reviewCandidates(request: Request, bucket: R2Bucket): Prom
       : groupApproval === summary.revision ? true : groupApproval ? null : false;
     const seller = data.sellers?.[id];
     return { id, name, priceManwon, photoCount: photos.length, approved: status,
-      seller: seller?.source === selected ? seller.fields : null };
+      seller: seller?.source === selected
+        ? Object.fromEntries(Object.entries(seller.fields).filter(([key]) => sellerKeys.includes(key))) : null };
   });
   return json({ ...metadata, groups, source: selected, revision: summary.revision, page, pages: group.pages.length, candidates });
 }
 
-const businessKeys = ["name", "representative", "number", "address", "phone", "email", "fax"];
-const sellerKeys = ["dealer", "dealerAddress", "dealerPhone", "association", "associationAddress",
-  "associationPhone", "agent", "card", "trade", "ownerDealer", "options"];
+const businessKeys = [...Object.keys(defaultBusiness), "email"];
+const sellerKeys = ["trade", "ownerDealer", "options"];
 
 function validatedFields(value: unknown, business: boolean): Record<string, string> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -126,11 +131,12 @@ function validatedFields(value: unknown, business: boolean): Record<string, stri
   for (const key of keys) {
     const raw = Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : "";
     if (typeof raw !== "string" || raw.length > (key === "options" ? 500 : 120) || /[\u0000-\u001f<>]/u.test(raw)) return null;
-    if (raw.trim()) fields[key] = raw.trim();
-    else if (!["ownerDealer", "options", "fax"].includes(key)) return null;
+    // An explicitly cleared fax must override the default number.
+    if (raw.trim() || key === "fax") fields[key] = raw.trim();
+    else if (!["ownerDealer", "options", "email"].includes(key)) return null;
   }
   if (business) {
-    if (!/^\d{3}-\d{2}-\d{5}$/.test(fields.number) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fields.email)) return null;
+    if (!/^\d{3}-\d{2}-\d{5}$/.test(fields.number) || (fields.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fields.email))) return null;
   } else if (!["직접매도", "매매알선"].includes(fields.trade) || (fields.trade === "직접매도" && fields.ownerDealer)) {
     return null;
   }

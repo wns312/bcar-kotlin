@@ -170,12 +170,12 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual([], catalog([original])["listings"])
             self.assertEqual([], catalog([snapshot])["listings"])
             vehicle["detail"].update(presentationNumber="제시-001", hasSeizure=False, hasMortgage=True)
-            seller = {"source": "thebestcar", "fields": {"agent": "담당자", "options": "내비,열선"}}
+            seller = {"source": "thebestcar", "fields": {"agent": "이전 담당자", "trade": "직접매도", "options": "내비,열선"}}
             with_seller, = catalog(rows, sellers={public_id: seller})["listings"]
             self.assertEqual("제시-001", with_seller["presentationNumber"])
             self.assertFalse(with_seller["hasSeizure"])
             self.assertTrue(with_seller["hasMortgage"])
-            self.assertEqual(seller["fields"], with_seller["seller"])
+            self.assertEqual({"trade": "직접매도"}, with_seller["seller"])
             self.assertEqual(["내비", "열선"], with_seller["options"])
             seller["source"] = "carmodoo:other"
             self.assertNotIn("seller", catalog(rows, sellers={public_id: seller})["listings"][0])
@@ -214,7 +214,10 @@ class PublicLaunchTest(unittest.TestCase):
 
         def render(command, **_):
             site = Path(command[-1].split('"')[-2])
-            self.assertEqual(business, json.loads((site.parent / "catalog.json").read_text())["site"]["business"])
+            profile = json.loads((site.parent / "catalog.json").read_text())["site"]["business"]
+            self.assertEqual(business["name"], profile["name"])
+            self.assertEqual("경기도자동차매매사업조합", profile["association"])
+            self.assertEqual("GC23-00901", profile["card"])
             site.mkdir()
             (site / "_geo-listings.json").write_text(json.dumps(ids[:1]))
             if with_viewer:

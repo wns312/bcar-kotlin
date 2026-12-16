@@ -477,12 +477,12 @@
     const editMessage = $('#disclosure-feedback');
     const businessLabels = {
       name: '상호', representative: '대표자', number: '사업자등록번호 (000-00-00000)',
-      address: '영업소 주소', phone: '대표전화', email: '공개 이메일', fax: '팩스 (선택)',
+      address: '영업소 주소', phone: '대표전화', email: '공개 이메일 (선택)', fax: '팩스 (선택)',
+      association: '매매사업조합', associationPhone: '조합 전화', associationAddress: '조합 주소',
+      agent: '매매종사원 성명', card: '사원증번호',
     };
     const sellerLabels = {
-      dealer: '매매업자 상호', dealerPhone: '상사 전화', dealerAddress: '상사 주소',
-      association: '매매사업조합', associationPhone: '조합 전화', associationAddress: '조합 주소',
-      agent: '매매종사원 성명', card: '사원증번호', trade: '매매유형', ownerDealer: '소유 매매업자 상호 (해당 시)',
+      trade: '매매유형', ownerDealer: '소유 매매업자 상호 (해당 시)',
       options: '차량 옵션 (쉼표로 구분, 선택)',
     };
     let editing;
@@ -490,20 +490,18 @@
     function openEditor(item) {
       if (busy || !data) return;
       editing = item;
-      const saved = item ? item.seller : data.business;
-      clearInfo.hidden = !saved || !Object.keys(saved).length;
-      const values = !item && clearInfo.hidden
-        ? {name: '더베스트자동차', number: '159-58-00322', phone: '031-296-7766', fax: '031-296-8111'}
-        : saved ?? {};
-      $('#disclosure-title').textContent = item ? '판매자 정보' : '하단 사업자 정보';
+      const values = item ? item.seller ?? {} : data.business;
+      clearInfo.hidden = item ? !item.seller : !data.customBusiness;
+      clearInfo.textContent = item ? '매매 정보 삭제' : '기본 정보로 복원';
+      $('#disclosure-title').textContent = item ? '매매 정보' : '공통 사업자·판매자 정보';
       $('#disclosure-note').textContent = item
         ? item.name + ' · ' + item.id + ' · 이 매물에만 적용됩니다. 소유자가 개인이면 성명을 입력하지 마세요.'
-        : '모든 운영 페이지 하단에 표시됩니다. 사업자등록증과 연락처를 대조한 후 저장해 주세요.';
+        : '사업자 정보는 사이트 하단에, 상사·조합·종사원 정보는 모든 매물 상세에 표시됩니다.';
       const fields = Object.entries(item ? sellerLabels : businessLabels).map(([key, title]) => {
         const label = element('label', title);
         const field = document.createElement(key === 'trade' ? 'select' : 'input');
         field.name = key;
-        field.required = !['fax', 'options', 'ownerDealer'].includes(key);
+        field.required = !['fax', 'email', 'options', 'ownerDealer'].includes(key);
         if (key === 'trade') {
           field.append(new Option('선택', ''), new Option('직접매도'), new Option('매매알선'));
         } else {
@@ -565,7 +563,8 @@
       saveInfo(Object.fromEntries(new FormData(editor)));
     });
     clearInfo.addEventListener('click', () => {
-      if (window.confirm('저장된 표시 정보를 삭제할까요? 매물 공개 승인은 유지됩니다.')) saveInfo(null);
+      const message = editing ? '이 매물의 매매 정보와 옵션을 삭제할까요?' : '모든 매물의 공통 정보와 하단을 기본값으로 복원할까요?';
+      if (window.confirm(message)) saveInfo(null);
     });
 
     function showProgress(state) {
@@ -671,7 +670,7 @@
         const info = document.createElement('td');
         const edit = element('button', item.seller ? '수정' : '입력');
         edit.type = 'button';
-        edit.setAttribute('aria-label', item.name + ' 판매자 정보 ' + edit.textContent);
+        edit.setAttribute('aria-label', item.name + ' 매매 정보 ' + edit.textContent);
         edit.addEventListener('click', () => openEditor(item));
         info.append(edit);
         row.append(info);

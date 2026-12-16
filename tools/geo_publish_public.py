@@ -23,6 +23,7 @@ from geo_refresh_preview import (
 )
 
 ORIGIN = "https://bcarmotors.com/"
+BUSINESS_DEFAULTS = Path(__file__).resolve().parents[1] / "geo-publisher/pages/src/business.json"
 PREFIX = "geo-public/inventory"
 APPROVALS = "geo-public/approvals.json"
 PUBLIC_ID = re.compile(r"v[a-f0-9]{21}")
@@ -89,8 +90,9 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
                 listing[field] = detail[field]
         seller = (sellers or {}).get(public_id)
         if seller and seller.get("source") == source:
-            listing["seller"] = seller["fields"]
-            listing["options"] = seller["fields"].get("options", "").split(",")
+            fields = seller["fields"]
+            listing["seller"] = {key: fields[key] for key in ("trade", "ownerDealer") if key in fields}
+            listing["options"] = fields.get("options", "").split(",")
         return listing, reused
 
     with ThreadPoolExecutor(max_workers=16) as pool:
@@ -164,7 +166,8 @@ def publish_inventory(options, client, bucket):
             inventory, approvals, read_object, assets, id_key(client, bucket), group_members,
             preview=preview, cached=cached, sellers=sellers,
         )
-        catalog["site"]["business"] = business
+        # Keep one profile for all listings, including group approvals without per-car edits.
+        catalog["site"]["business"] = json.loads(BUSINESS_DEFAULTS.read_text(encoding="utf-8")) | business
         # Pin only the viewer hashes selected above. Never follow a moving preview pointer at request time.
         report_routes = {
             path: preview.routes[path]

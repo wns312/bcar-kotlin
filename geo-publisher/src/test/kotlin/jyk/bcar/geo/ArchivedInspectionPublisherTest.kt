@@ -106,7 +106,13 @@ class ArchivedInspectionPublisherTest {
             SiteInput(
                 "https://bcarmotors.com/",
                 consultationInbox = true,
-                business = mapOf("name" to "가상 상사", "email" to "test@example.org"),
+                business = mapOf(
+                    "name" to "가상 상사",
+                    "email" to "test@example.org",
+                    "association" to "예시조합",
+                    "agent" to "<script>공통담당자</script>",
+                    "card" to "A-0001",
+                ),
             ),
             listOf(paired, paired, paired.copy(snapshot = null), invalid).mapIndexed { index, archive ->
                 listing("car10$index", archive).copy(
@@ -114,7 +120,11 @@ class ArchivedInspectionPublisherTest {
                     registrationNumber = "12가3456",
                     hasSeizure = true,
                     hasMortgage = false,
-                    seller = mapOf("trade" to "매매알선", "agent" to "<script>담당자</script>"),
+                    seller = if (index == 0) {
+                        mapOf("trade" to "매매알선", "ownerDealer" to "소유상사", "agent" to "이전 담당자")
+                    } else {
+                        emptyMap()
+                    },
                     photos = listOf(PhotoInput("a".repeat(64) + ".jpg", "앞 사진", approvedForPublicDisplay = true)),
                 )
             },
@@ -129,7 +139,11 @@ class ArchivedInspectionPublisherTest {
             assertTrue(detail.select("#inspection-report iframe.inspection-viewer").isNotEmpty())
             assertEquals(index == 0, output.resolve("reports/car10$index/index.html").exists())
             assertContains(detail.select("footer").text(), "test@example.org")
-            assertContains(detail.select(".seller").text(), "매매알선")
+            val seller = detail.select(".seller").text()
+            for (shared in listOf("가상 상사", "예시조합", "공통담당자", "A-0001")) assertContains(seller, shared)
+            assertFalse("이전 담당자" in seller)
+            assertEquals(index == 0, "매매알선" in seller)
+            assertEquals(index == 0, "소유상사" in seller)
             assertTrue(detail.select(".seller script").isEmpty())
             assertContains(detail.select(".spec-table").text(), "제시-1234")
             assertContains(detail.select(".spec-table").text(), "12가3456")
