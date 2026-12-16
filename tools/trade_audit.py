@@ -31,11 +31,13 @@ for site in ["no1-kcar", "jym", "pocari", "insaeng", "gojunyong", "eutteum", "ha
     ).get("Item")
     print("TRADE gate", site, gate)
 totals = Counter()
+comparison = Counter()
+unique = set()
 origins = Counter()
 page = {}
 while True:
     page = cars.scan(
-        ProjectionExpression="detailPageNum,#d.tradeType,#d.sellingDealer,#d.sourceKey,#d.modelYear",
+        ProjectionExpression="agency,detailPageNum,#d.tradeType,#d.sellingDealer,#d.sourceKey,#d.modelYear",
         FilterExpression="isActive=:active",
         ExpressionAttributeValues={":active": True},
         ExpressionAttributeNames={"#d": "detail"},
@@ -51,6 +53,14 @@ while True:
         if not detail:
             totals["no_detail"] += 1
             continue
+        agency = (row.get("agency") or "").strip()
+        if agency:
+            unique.add(agency)
+            comparison["agency_present"] += 1
+            if "".join(agency.split()) == "더베스트자동차":
+                comparison["operator"] += 1
+        else:
+            comparison["no_agency"] += 1
         source = detail.get("sourceKey", "legacy")
         origins[
             source
@@ -75,6 +85,13 @@ while True:
             "sellingDealer"
         ):
             totals["complete"] += 1
+            method = "direct" if detail["tradeType"] == "직접매도" else "broker"
+            if agency == detail["sellingDealer"]:
+                comparison[method + "_exact"] += 1
+            elif "".join(agency.split()) == "".join(detail["sellingDealer"].split()):
+                comparison[method + "_space"] += 1
+            else:
+                comparison[method + "_different"] += 1
             if detail.get("tradeType") == "직접매도":
                 totals["direct"] += 1
         elif detail.get("tradeType") or detail.get("sellingDealer"):
@@ -84,3 +101,5 @@ while True:
     if not page.get("LastEvaluatedKey"):
         break
 print("TRADE totals", dict(totals), "sources", dict(origins))
+
+print("TRADE comparison", dict(comparison), "distinct_agencies", len(unique))
