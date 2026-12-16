@@ -70,3 +70,40 @@ class TradeTest(unittest.TestCase):
             self.assertFalse(pacing.permit(None, "jym"))
             self.assertFalse(pacing.permit(None, "pocari"))
             self.assertEqual(gate.call_count, 1)
+
+    def test_parts_are_disjoint_and_complete(self):
+        from trade_backfill import segment, SITES, PARTS
+
+        parts = [segment(site, n) for n in range(PARTS) for site in SITES]
+        self.assertEqual(
+            sorted(p["Segment"] for p in parts), list(range(PARTS * len(SITES)))
+        )
+        self.assertEqual({len(parts)}, {p["TotalSegments"] for p in parts})
+        for n in [-1, PARTS]:
+            with self.assertRaises(ValueError):
+                segment("jym", n)
+
+    def test_no_source_requests_for_an_oversized_part(self):
+        from trade_backfill import check_size
+
+        self.assertEqual(0, check_size({}))
+        self.assertEqual(450, check_size({"jym": range(225), "pocari": range(225)}))
+        with self.assertRaises(SystemExit):
+            check_size({"jym": range(225), "pocari": range(226)})
+
+    def test_scan_follows_empty_pages_and_pins_part(self):
+        from trade_backfill import scan, segment
+
+        db = Mock()
+        table = db.Table.return_value
+        key = {"carNumber": "key"}
+        table.scan.side_effect = [
+            {"Items": [], "LastEvaluatedKey": key},
+            {"Items": [self.car]},
+        ]
+        self.assertEqual([self.car], scan(db, "pocari", "apply", 7))
+        self.assertEqual(key, table.scan.call_args.kwargs["ExclusiveStartKey"])
+        for call in table.scan.call_args_list:
+            for k, v in segment("pocari", 7).items():
+                self.assertEqual(v, call.kwargs[k])
+            self.assertTrue(call.kwargs["ConsistentRead"])

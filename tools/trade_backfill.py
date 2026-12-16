@@ -1,6 +1,8 @@
 """One-off, resumable trade-only collection. Never reset detail or submit chained jobs."""
 
 import argparse
+import json
+import os
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import re
@@ -25,6 +27,23 @@ SITES = {
     "hangisa": "xn--ok0bo46a57o.com",
 }
 FIELDS = ("tradeType", "sellingDealer")
+PARTS = 60
+MAX_REQUESTS = 450
+
+
+def segment(site, part):
+    if not 0 <= part < PARTS:
+        raise ValueError("Part out of range")
+    return dict(
+        Segment=list(SITES).index(site) * PARTS + part, TotalSegments=len(SITES) * PARTS
+    )
+
+
+def check_size(rows):
+    count = sum(map(len, rows.values()))
+    if count > MAX_REQUESTS:
+        raise SystemExit("Oversized part. No requests sent.")
+    return count
 
 
 def compact(s):
@@ -277,12 +296,12 @@ def run(site, rows, db, mode, pacing):
     return counts
 
 
-def scan(db, site, mode):
+def scan(db, site, mode, part):
     table = db.Table(CARS)
     rows = []
     args = dict(
-        Segment=list(SITES).index(site),
-        TotalSegments=len(SITES),
+        **segment(site, part),
+        ConsistentRead=True,
         FilterExpression="isActive=:on AND attribute_exists(#d.modelYear) AND (attribute_not_exists(#d.tradeType) OR attribute_not_exists(#d.sellingDealer))",
         ExpressionAttributeNames={"#d": "detail"},
         ExpressionAttributeValues={":on": True},
@@ -305,7 +324,9 @@ def scan(db, site, mode):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("pilot", "apply"))
-    mode = parser.parse_args().mode
+    parser.add_argument("--part", type=int, required=True, choices=range(PARTS))
+    args = parser.parse_args()
+    mode = args.mode
     if (
         boto3.client("sts", region_name=REGION).get_caller_identity()["Account"]
         != "313736530215"
@@ -318,17 +339,36 @@ def main():
     pacing = SharedPacing()
 
     def worker(site):
-        db = dbs[site]
-        return run(site, scan(db, site, mode), db, mode, pacing)
+        try:
+            return run(site, rows[site], dbs[site], mode, pacing)
+        except Exception:
+            pacing.halt.set()
+            raise
 
     with ThreadPoolExecutor(max_workers=len(SITES)) as pool:
+        rows = dict(
+            zip(
+                SITES,
+                pool.map(lambda site: scan(dbs[site], site, mode, args.part), SITES),
+            )
+        )
+        planned = check_size(rows)
+        print("TRADE plan", args.part, planned, flush=True)
         total = sum(pool.map(worker, SITES), Counter())
-    print("TRADE total", dict(total))
+    saved = total["saved_broker"] + total["saved_direct"]
+    print("TRADE total", args.part, planned, dict(total))
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            print(
+                f"구간 {args.part} · 대상 {planned}대 · 보완 {saved}대 · 미처리 {planned - saved}대",
+                file=summary,
+            )
+            print("\n`" + json.dumps(dict(total), sort_keys=True) + "`", file=summary)
     if (
         total["halted"]
         or total["paused"]
         or total["stopped"]
-        or not total["saved_broker"] + total["saved_direct"]
+        or (planned and not saved)
     ):
         raise SystemExit("Incomplete run. Check aggregate results before proceeding.")
 
