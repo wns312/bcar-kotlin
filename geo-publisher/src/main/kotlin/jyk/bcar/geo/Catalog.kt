@@ -132,6 +132,7 @@ internal data class PublicPhoto(
     val tile: PhotoTile?,
 ) {
     val path: String get() = "photos/$file"
+    fun cardFile(publicSite: Boolean): String = if (publicSite) "cards-v1/${file.substringBefore('.')}.webp" else file
 }
 
 internal enum class AccidentStatus(

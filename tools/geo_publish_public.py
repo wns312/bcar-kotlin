@@ -13,6 +13,7 @@ import time
 from botocore.exceptions import BotoCoreError, ClientError
 
 from geo_attach_inspection_archives import connect_storage, object_reader
+from geo_thumbnails import CARD_DIR, approved_covers, card_routes, prepare_home
 from geo_approval_candidates import SOURCE, approved_group_members, listing_source
 from geo_preview_release import (
     current_release, get_optional, id_key, json_bytes, publish, read_body, released_json, switch_release,
@@ -159,7 +160,7 @@ def publish_inventory(options, client, bucket):
             for public_id in catalog["reusedInspectionViews"]
             for path in [f"reports/{public_id}/index.html"]
         }
-        rendered_input = release_input(catalog, report_routes, {})
+        rendered_input = release_input(catalog, report_routes, {"cardProfile": CARD_DIR})
         if rendered_input == released_json(client, bucket, previous, RELEASE_INPUT, prefix=PREFIX):
             if revision and previous.pointer.get("approvalRevision") != revision:
                 # The current files already match, including when a decision
@@ -175,7 +176,10 @@ def publish_inventory(options, client, bucket):
         output = root / "site"
         arguments = f'--public-r2 "{source}" "{assets}" "{output}"'
         subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
-        listing_count = len(json.loads((output / "_geo-listings.json").read_bytes()))
+        published_ids = json.loads((output / "_geo-listings.json").read_bytes())
+        listing_count = len(published_ids)
+        covers = approved_covers(catalog["listings"], published_ids)
+        hot_paths = prepare_home(output, covers, read_object)
         reports = len(report_routes) + sum(1 for _ in (output / "reports").glob("*/index.html"))
         progress("publishing", count=listing_count)
         (output / RELEASE_INPUT).write_bytes(json_bytes(rendered_input))
@@ -183,12 +187,15 @@ def publish_inventory(options, client, bucket):
             f"photos/{photo['file']}": photo["file"].split(".", 1)[0]
             for listing in catalog["listings"] for photo in listing["photos"]
         }
-        publish(
-            client, bucket, output, prefix=PREFIX, previous=previous,
-            photo_routes=photo_routes, report_routes=report_routes, before_switch=check_approvals,
-            approval_revision=revision, listing_count=listing_count,
-            progress=lambda done, total: progress("publishing", count=listing_count, done=done, total=total),
-        )
+        with ThreadPoolExecutor(max_workers=40) as pool:
+            thumbnails = card_routes(client, bucket, PREFIX, previous, covers, read_object, pool)
+            publish(
+                client, bucket, output, prefix=PREFIX, previous=previous,
+                photo_routes=photo_routes, report_routes=report_routes, before_switch=check_approvals,
+                derived_routes=thumbnails, derived_count=len(covers), hot_paths=hot_paths,
+                approval_revision=revision, listing_count=listing_count,
+                progress=lambda done, total: progress("publishing", count=listing_count, done=done, total=total),
+            )
     print(f"BCAR Motors release has {listing_count} approved listings and {reports} ZIP viewers ({len(report_routes)} reused).")
 
 

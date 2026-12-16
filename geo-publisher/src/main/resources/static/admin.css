@@ -1,10 +1,5 @@
-@font-face {
-  font-family: Pretendard;
-  src: url("/assets/pretendard.woff2") format("woff2");
-  font-display: swap;
-}
 * { box-sizing: border-box; }
-body { margin: 0; color: #152638; background: #f5f7fa; font: 16px/1.5 Pretendard, system-ui, sans-serif; }
+body { margin: 0; color: #152638; background: #f5f7fa; font: 16px/1.5 system-ui, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif; }
 main { width: min(100% - 32px, 1140px); margin: 48px auto; }
 h1 { font-size: 2rem; }
 h2 { margin: 0 0 1rem; }

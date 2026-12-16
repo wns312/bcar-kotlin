@@ -31,6 +31,15 @@ internal class SiteRenderer(
     private val paged = catalog.listings.size > INVENTORY_PAGE_SIZE
     private val consultDisabled = if (catalog.listings.isEmpty()) " disabled" else ""
 
+    // Keep the hero separate. Prefer a mix of models, then fill any remaining places in catalog order.
+    private fun homeListings(): List<PublicListing> {
+        val others = catalog.listings.filterNot { it.id == featured?.id }
+        val names = mutableSetOf<String>()
+        featured?.let { names.add(it.name) }
+        val variety = others.asSequence().filter { names.add(it.name) }.take(HOME_CARD_COUNT).toList()
+        return (variety.asSequence() + others.asSequence()).distinctBy { it.id }.take(HOME_CARD_COUNT).toList()
+    }
+
     fun home(): String {
         val base = "./"
         val description = "BCAR에서 $SITE_LOCALITY 중고차의 가격, 차량 사진과 점검 정보를 확인하고 구매 상담을 남겨 보세요."
@@ -40,7 +49,13 @@ internal class SiteRenderer(
             mapOf(
                 "locality" to SITE_LOCALITY,
                 "homeFeature" to homeFeature(base),
-                "cards" to cards(catalog.listings.take(3), base),
+                "cards" to cards(homeListings(), base, home = true),
+                "total" to number(catalog.listings.size),
+                "allListings" to if (catalog.listings.size > HOME_CARD_COUNT) {
+                    """<a class="btn secondary home-all" href="${base}cars/#inventory">전체 ${number(catalog.listings.size)}대 보기</a>"""
+                } else {
+                    ""
+                },
                 "empty" to if (catalog.listings.isEmpty()) "<p class=\"home-empty\">현재 공개된 매물이 없습니다.</p>" else "",
                 "catalogLabel" to escapedCatalogLabel,
                 "consultDisabled" to consultDisabled,
@@ -155,6 +170,12 @@ internal class SiteRenderer(
         base,
         mapOf(
             "assetVersion" to assetVersion,
+            "stylesheet" to if (path.isEmpty() && publicSite) {
+                // Home can paint from its first response without blocking on a second authenticated request.
+                "<style>" + resource("static/styles.css").bufferedReader().use { it.readText() } + "</style>"
+            } else {
+                """<link rel="stylesheet" href="${base}styles.css?v=$assetVersion">"""
+            },
             "pageTitle" to "${escape(title)} | BCAR",
             "description" to escape(description),
             "canonical" to escape(canonical(path)),
@@ -198,8 +219,10 @@ internal class SiteRenderer(
         ),
     )
 
-    private fun cards(listings: List<PublicListing>, base: String): String =
-        listings.joinToString("\n") { render("card", base, vehicle(it, base, lazy = true)) }
+    private fun cards(listings: List<PublicListing>, base: String, home: Boolean = false): String =
+        listings.mapIndexed { index, listing ->
+            render("card", base, vehicle(listing, base, card = true, deferred = home && index >= 3))
+        }.joinToString("\n")
 
     private fun homeFeature(base: String): String {
         val listing = featured ?: catalog.listings.firstOrNull() ?: return ""
@@ -230,7 +253,12 @@ internal class SiteRenderer(
         return "<div class=\"hero-art\" aria-hidden=\"true\"$style></div>"
     }
 
-    private fun vehicle(listing: PublicListing, base: String, lazy: Boolean = false): Map<String, String> = mapOf(
+    private fun vehicle(
+        listing: PublicListing,
+        base: String,
+        card: Boolean = false,
+        deferred: Boolean = false,
+    ): Map<String, String> = mapOf(
         "id" to listing.id,
         "name" to escape(listing.name),
         "trim" to escape(listing.trim),
@@ -243,18 +271,21 @@ internal class SiteRenderer(
         "body" to escape(listing.body),
         "fuel" to escape(listing.fuel),
         "catalogLabel" to escapedCatalogLabel,
-        "primaryPhoto" to primaryPhoto(listing, base, lazy),
+        "primaryPhoto" to primaryPhoto(listing, base, card, deferred),
     )
 
-    private fun primaryPhoto(listing: PublicListing, base: String, lazy: Boolean = false): String =
-        listing.photos.firstOrNull()?.let { photo(it, base, lazy) }
+    private fun primaryPhoto(listing: PublicListing, base: String, card: Boolean = false, deferred: Boolean = false): String =
+        listing.photos.firstOrNull()?.let {
+            val image = if (card) it.copy(file = it.cardFile(publicSite)) else it
+            photo(image, base, lazy = card, deferred = deferred)
+        }
             ?: "<span class=\"vehicle-photo missing-photo\">차량 사진 준비 중</span>"
 
-    private fun photo(photo: PublicPhoto, base: String, lazy: Boolean = false, thumbnail: Boolean = false): String {
+    private fun photo(photo: PublicPhoto, base: String, lazy: Boolean = false, deferred: Boolean = false): String {
         val src = "$base${photo.path}"
         val alt = escape(photo.alt)
         val loading = if (lazy) " loading=\"lazy\"" else " fetchpriority=\"high\""
-        val source = if (thumbnail) "data-src" else "src"
+        val source = if (deferred) "data-src" else "src"
         val tile = photo.tile ?: return "<img class=\"vehicle-photo vehicle-image\" $source=\"$src\" alt=\"$alt\" decoding=\"async\"$loading>"
         return "<span class=\"vehicle-photo photo-tile ${tile.cssClass}\" role=\"img\" aria-label=\"$alt\" " +
             "style=\"background-image:url('$src')\"></span>"
@@ -280,7 +311,7 @@ internal class SiteRenderer(
             for ((index, image) in photos.withIndex()) {
                 append("  <button type=\"button\" class=\"gallery-thumbnail\" data-photo-index=\"$index\"")
                 append(" aria-pressed=\"${index == 0}\" aria-label=\"${index + 1}번째 사진\">")
-                append(photo(image, base, lazy = true, thumbnail = true))
+                append(photo(image, base, lazy = true, deferred = true))
                 appendLine("</button>")
             }
             append("</div>")
@@ -367,6 +398,7 @@ internal class SiteRenderer(
     private fun number(value: Int): String = NumberFormat.getIntegerInstance(Locale.KOREA).format(value)
 
     private companion object {
+        const val HOME_CARD_COUNT = 12
         const val SITE_LOCALITY = "수원"
         val consultSearch =
             """

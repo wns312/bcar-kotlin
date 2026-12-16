@@ -254,6 +254,7 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 
 - 운영 Pages 프로젝트 `bcarmotors`는 `https://bcarmotors.com`을 사용한다. `GEO_PUBLIC_BUCKET`은 비공개 R2의 `geo-public/inventory/` 릴리스를 읽고, 상담용 `GEO_DB`는 운영 D1 `bcar-motors-inbox`에 연결한다. 초기 검증에서는 `GEO_PUBLIC_LIVE=false`와 Cloudflare Access를 적용한다. 관리자 화면과 API는 기존 GEO 관리자 계정으로 확인한다.
 - 승인 목록은 비공개 R2의 `geo-public/approvals.json`에 `version: 1`과 공개 매물 ID를 키로 쓰는 `listings` 객체로 관리한다. 각 매물에는 승인된 현재 사진의 SHA-256을 `photos`에 넣는다. 2026-12-15부터 운영 매물에 현재 원본과 맞는 검증된 ZIP이 있으면 기록부 화면을 함께 연결한다. 건별 이미지 승인이나 별도 JPG·PNG 변환은 필요 없다.
+- 발행 시 `tools/geo_thumbnails.py`가 승인된 활성 매물의 첫 사진을 SHA-256으로 검증한 뒤 가로·세로 최대 480픽셀 WebP로 만든다. 같은 원본은 직전 배포의 변환본을 재사용한다. 홈 대표 이미지는 최대 960픽셀이며 상세 페이지에는 원본을 유지한다. 변환할 수 없는 사진은 검증된 원본으로 대체한다. 썸네일은 현재 배포의 경로표에서만 제공하고 매물을 내리면 다른 활성 매물이 사용하지 않는 썸네일 경로도 제거한다.
 - 운영 관리자 화면의 **매물 공개 승인**은 비공개 GEO에 표시된 매물과 사진을 원천별 검토 후보로 보여 준다. 매물 링크에서 자료를 확인하고 공개 권한을 확인한 범위만 선택해 승인한다. 원천 전체 승인은 표시된 후보 목록 버전에 있는 매물과 사진만 대상으로 하며, 목록이 바뀌면 새 후보를 확인한다. 매물을 승인하면 이후 수집된 해당 매물의 검증된 기록부도 함께 반영된다. 원본 HTML만 있거나 ZIP이 일치하지 않으면 매물은 유지하고 기록부 메뉴를 숨긴다.
 - 개별 승인 또는 철회는 승인 파일의 `listings`에 저장한다. 원천 전체 승인은 `groups`에 당시 후보 목록의 해시를 저장해 이후 수집된 새 차량과 사진을 구분한다. 개별 결정이 같은 매물의 원천 일괄 승인보다 우선한다.
 - 승인·철회가 저장되면 R2의 `geo-public/approvals.json` 쓰기 이벤트가 Cloudflare Queue `bcar-geo-approvals`로 전달된다. 큐 전용 Worker가 파일명을 확인하고 API Gateway의 `POST /approvals`로 Lambda에 알린다. Lambda는 인증 후 비공개 R2에서 최신 승인 파일과 운영 릴리스를 읽는다. ETag와 운영본의 `approvalRevision`이 다르면 전용 CodeBuild `bcar-prod-geo-refresh-approval`을 실행한다.

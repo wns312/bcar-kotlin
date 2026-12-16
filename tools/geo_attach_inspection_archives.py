@@ -167,7 +167,7 @@ def connect_storage(region, cars_table, reference_table, secret_id, *, for_write
         aws_access_key_id=secret[key_prefix + "access-key-id"],
         aws_secret_access_key=secret[key_prefix + "secret-access-key"],
         config=Config(
-            connect_timeout=5, read_timeout=15, max_pool_connections=24, s3={"addressing_style": "path"},
+            connect_timeout=5, read_timeout=15, max_pool_connections=64 if for_writes else 24, s3={"addressing_style": "path"},
             **({"request_checksum_calculation": "when_required"} if for_writes else {}),
         ),
     )

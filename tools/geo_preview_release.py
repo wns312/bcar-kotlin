@@ -163,11 +163,13 @@ def immutable(client, bucket, data, content_type, *, prefix=PREFIX):
 def publish(
     client, bucket, site, *, photo_exclusions=None, previous=None, reused_paths=(),
     prefix=PREFIX, photo_routes=None, report_routes=None, before_switch=None, approval_review=None,
-    approval_revision=None, listing_count=None, progress=None,
+    approval_revision=None, listing_count=None, progress=None, derived_routes=(), derived_count=0, hot_paths=(),
 ):
     previous = previous if previous is not None else current_release(client, bucket, prefix=prefix)
     buckets = {}
     files = sorted(path for path in site.rglob("*") if path.is_file() and path.name != "_routes.json")
+
+    total = len(files) + derived_count
 
     def store_file(name, data, content_type):
         value = fingerprint(data, content_type)
@@ -203,7 +205,13 @@ def publish(
         for done, (name, key) in enumerate(pool.map(index_file, files), start=1):
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
             if progress and (done % 500 == 0 or done == len(files)):
-                progress(done, len(files))
+                progress(done, total)
+        for done, (name, key) in enumerate(derived_routes, start=1):
+            buckets.setdefault(digest(name.encode())[:2], {})[name] = key
+            if progress and (done % 500 == 0 or done == derived_count):
+                progress(len(files) + done, total)
+            if done % 2000 == 0 or done == derived_count:
+                print(f"Prepared {done} listing thumbnails.", flush=True)
         if photo_exclusions is not None:
             name = "_geo-photo-exclusions.json"
             key = store_file(name, json_bytes(photo_exclusions), "application/json")
@@ -215,7 +223,7 @@ def publish(
     common = ("index.html", "cars/index.html", "cars/catalog.json", "styles.css", "app.js",
               "assets/pretendard.woff2", "admin/index.html", "admin.css", "admin.js", "_geo-listings.json")
     entrypoints = {}
-    for name in common:
+    for name in (*common, *sorted(hot_paths)):
         partition = buckets.get(digest(name.encode())[:2], {})
         if name in partition:
             entrypoints[name] = partition[name]
@@ -226,7 +234,7 @@ def publish(
         pointer.update(approvalRevision=approval_revision, listingCount=listing_count)
     if not switch_release(client, bucket, prefix, previous, pointer, before_switch):
         return False
-    print(f"Published {len(files) + len(reused_paths) + (photo_exclusions is not None)} GEO files.")
+    print(f"Published {total + len(reused_paths) + (photo_exclusions is not None)} GEO files.")
     return True
 
 
