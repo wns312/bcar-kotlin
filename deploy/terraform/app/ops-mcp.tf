@@ -20,7 +20,7 @@ locals {
   ops      = var.ops_mcp_enabled && local.geo_refresh
   ops_name = "${local.name_prefix}-ops-mcp"
   ops_routes = local.ops ? toset([
-    "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/mcp", "POST /mcp"
+    "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/mcp", "GET /mcp", "POST /mcp"
   ]) : toset([])
   ops_resource = local.ops ? "${aws_apigatewayv2_api.ops[0].api_endpoint}/mcp" : null
   ops_issuer   = local.ops ? "https://${aws_cognito_user_pool.ops[0].endpoint}" : null

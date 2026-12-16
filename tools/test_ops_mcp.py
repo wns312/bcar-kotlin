@@ -42,6 +42,7 @@ class ProtocolTests(unittest.TestCase):
         r = rpc(message("initialize", protocolVersion="2025-06-18"))
         self.assertEqual("2025-06-18", r["result"]["protocolVersion"])
         self.assertEqual(202, server.handler(event({"jsonrpc": "2.0", "method": "notifications/initialized"}), None)["statusCode"])
+        self.assertEqual(405, server.handler({"routeKey": "GET /mcp"}, None)["statusCode"])
         for path in ("", "/mcp"):
             r = server.handler({"routeKey": "GET /.well-known/oauth-protected-resource" + path}, None)
             self.assertEqual(ENV["RESOURCE"], json.loads(r["body"])["resource"])

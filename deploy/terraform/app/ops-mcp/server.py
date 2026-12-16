@@ -105,6 +105,9 @@ def handler(event, context):
     if event["routeKey"] in ("GET /.well-known/oauth-protected-resource/mcp", "GET /.well-known/oauth-protected-resource"):
         return response(200, {"resource": resource, "authorization_servers": [os.environ["ISSUER"]],
                               "scopes_supported": [SCOPE], "bearer_methods_supported": ["header"]})
+    if event["routeKey"] == "GET /mcp":
+        # Stateless JSON transport doesn't open a server-initiated SSE stream.
+        return response(405, allow="POST")
     # Only the API Gateway JWT authorizer populates these claims. Never decode a caller's headers as claims.
     claims = event.get("requestContext", {}).get("authorizer", {}).get("jwt", {}).get("claims", {})
     if (event["routeKey"] != "POST /mcp" or claims.get("token_use") != "access"
