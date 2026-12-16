@@ -50,3 +50,23 @@ class TradeTest(unittest.TestCase):
             "conflict",
         )
         db.update_item.assert_not_called()
+
+    def test_missing_and_denied_do_not_expose_payloads(self):
+        for body, code in [
+            ("", "empty"),
+            ("접근이 제한됩니다", "restricted"),
+            ("삭제된 차량", "removed"),
+            ("로그인", "login"),
+            ("<script></script>", "no_detail_small"),
+        ]:
+            self.assertEqual(parse(body.encode(), self.car), code)
+
+    def test_gate_stops_all_sources(self):
+        from trade_backfill import SharedPacing
+        from unittest.mock import patch
+
+        with patch("trade_backfill.acquire", return_value=False) as gate:
+            pacing = SharedPacing()
+            self.assertFalse(pacing.permit(None, "jym"))
+            self.assertFalse(pacing.permit(None, "pocari"))
+            self.assertEqual(gate.call_count, 1)

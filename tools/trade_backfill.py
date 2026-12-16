@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import re
+import threading
 import time
 
 import boto3
@@ -38,7 +39,19 @@ def parse(data, car):
     doc = BeautifulSoup(html, "lxml")
     box = doc.select_one("#detail_box")
     if not box:
-        return "no_detail"
+        if not html.strip():
+            return "empty"
+        if re.search(
+            r"접근.{0,8}(차단|제한)|과도한|접속.{0,8}제한|too many requests|forbidden|access denied|captcha|비정상적인|요청.{0,8}제한|인증이 필요",
+            html,
+            re.I,
+        ):
+            return "restricted"
+        if re.search(r"판매.{0,3}(완료|종료)|삭제된|등록되지 않은|존재하지 않", html):
+            return "removed"
+        if re.search(r"로그인|login", html, re.I):
+            return "login"
+        return "no_detail_small" if len(data) < 4096 else "no_detail"
     top = box.select_one(".carContTop")
     if not top or re.search("판매완료|판매종료|거래완료", compact(top.get_text())):
         return "inactive"
@@ -193,16 +206,34 @@ def read_page(http, origin, car):
         return type(error).__name__
 
 
-def run(site, rows, db, mode):
+class SharedPacing:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.halt = threading.Event()
+        self.next_request = 0
+
+    def permit(self, refs, site):
+        with self.lock:
+            if self.halt.wait(max(0, self.next_request - time.monotonic())):
+                return False
+            if not acquire(refs, site):
+                self.halt.set()
+                return False
+            self.next_request = time.monotonic() + 0.52
+            return not self.halt.is_set()
+
+
+def run(site, rows, db, mode, pacing):
     cars, refs = db.Table(CARS), db.Table(REFS)
     counts = Counter()
     streak = 0
     with requests.Session() as http:
         for i, car in enumerate(rows):
             if i % 20 == 0 and stopped(cars):
+                pacing.halt.set()
                 counts["stopped"] += 1
                 break
-            if not acquire(refs, site):
+            if not pacing.permit(refs, site):
                 counts["paused"] += 1
                 break
             observed = read_page(http, "https://" + SITES[site], car)
@@ -220,10 +251,22 @@ def run(site, rows, db, mode):
                 streak += 1
             counts[outcome] += 1
             if (
-                outcome in ("http_403", "http_429", "SSLError")
+                outcome
+                in (
+                    "http_401",
+                    "http_403",
+                    "http_429",
+                    "SSLError",
+                    "restricted",
+                    "login",
+                )
+                or (
+                    outcome in ("empty", "no_detail", "no_detail_small") and streak >= 2
+                )
                 or streak >= 8
                 or (outcome == "ConnectTimeout" and streak >= 2)
             ):
+                pacing.halt.set()
                 counts["halted"] += 1
                 break
             if (i + 1) % 250 == 0:
@@ -272,9 +315,11 @@ def main():
         site: boto3.Session(region_name=REGION).resource("dynamodb") for site in SITES
     }
 
+    pacing = SharedPacing()
+
     def worker(site):
         db = dbs[site]
-        return run(site, scan(db, site, mode), db, mode)
+        return run(site, scan(db, site, mode), db, mode, pacing)
 
     with ThreadPoolExecutor(max_workers=len(SITES)) as pool:
         total = sum(pool.map(worker, SITES), Counter())

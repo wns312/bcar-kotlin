@@ -16,7 +16,7 @@ jobs:
   trade:
     if: github.ref == 'refs/heads/ops/trade-backfill-20261217'
     environment: prod
-    timeout-minutes: 240
+    timeout-minutes: 350
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
