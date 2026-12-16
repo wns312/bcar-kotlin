@@ -135,10 +135,8 @@ class StaticPublisherTest {
         assertTrue("loading=\"lazy\"" in inventory && "consult-search" in home)
         val rows = json.readTree(output.resolve("cars/catalog.json").readText())
         assertEquals(49, rows.size())
-        assertEquals(
-            setOf("car", "name", "trim", "body", "fuel", "year", "price", "km", "photo"),
-            rows[0].fieldNames().asSequence().toSet(),
-        )
+        val publicFields = setOf("car", "name", "trim", "body", "fuel", "year", "price", "km", "photo")
+        assertEquals(publicFields, rows[0].fieldNames().asSequence().toSet())
         assertEquals(24, json.readTree(output.resolve("cars/pages/2.json").readText()).size())
         assertEquals("car049", json.readTree(output.resolve("cars/pages/3.json").readText())[0]["car"].asText())
         assertTrue(output.resolve("cars/car049/index.html").exists())

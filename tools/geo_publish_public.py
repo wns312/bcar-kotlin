@@ -224,7 +224,7 @@ def publish_inventory(options, client, bucket):
             raise ValueError("Every public listing must have exactly one verified ZIP viewer")
         reports = len(viewers)
         covers = approved_covers(catalog["listings"], published)
-        hot_paths = prepare_home(output, covers, read_object)
+        hot_paths = prepare_home(output, covers, read_object, client, bucket)
         progress("publishing", count=listing_count)
         (output / RELEASE_INPUT).write_bytes(json_bytes(rendered_input))
         photo_routes = {

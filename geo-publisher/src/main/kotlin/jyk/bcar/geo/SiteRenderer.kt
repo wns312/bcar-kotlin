@@ -293,8 +293,10 @@ internal class SiteRenderer(
         val alt = escape(photo.alt)
         val loading = if (lazy) " loading=\"lazy\"" else " fetchpriority=\"high\""
         val source = if (deferred) "data-src" else "src"
-        val tile =
-            photo.tile ?: return "<img class=\"vehicle-photo vehicle-image\" $source=\"$src\" alt=\"$alt\" decoding=\"async\"$loading>"
+        val tile = photo.tile
+        if (tile == null) {
+            return """<img class="vehicle-photo vehicle-image" $source="$src" alt="$alt" decoding="async"$loading>"""
+        }
         return "<span class=\"vehicle-photo photo-tile ${tile.cssClass}\" role=\"img\" aria-label=\"$alt\" " +
             "style=\"background-image:url('$src')\"></span>"
     }

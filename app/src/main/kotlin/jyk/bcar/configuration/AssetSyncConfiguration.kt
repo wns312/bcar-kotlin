@@ -359,7 +359,7 @@ class AssetSyncConfiguration {
                 hostRequestGates = siteGates,
             )
             val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
-            val storage = R2AssetArchiveStorage(s3, settings.r2.bucket)
+            val storage = R2AssetArchiveStorage.forPhotos(s3, settings.r2.bucket)
             val archive = ArchiveAsset({ it in approved }, storage, references)
             AssetIncrementalJob(queue, reader::findActiveByCarNumber) { vehicle, active, observedAt ->
                 require(site == null || vehicle.sourceKey == site.sourceKey)
@@ -726,7 +726,7 @@ class AssetSyncConfiguration {
                 val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
                 val archive = ArchiveAsset(
                     { it in approved },
-                    R2AssetArchiveStorage(s3, settings.r2.bucket),
+                    R2AssetArchiveStorage.forPhotos(s3, settings.r2.bucket),
                     references,
                 )
                 var cursor = after
@@ -809,7 +809,7 @@ class AssetSyncConfiguration {
         )
         val requests = imageRequests.filter(fetcher::accepts)
         val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
-        val storage = R2AssetArchiveStorage(s3, settings.r2.bucket)
+        val storage = R2AssetArchiveStorage.forPhotos(s3, settings.r2.bucket)
         val reusable = references.findReusablePhotos(vehicle, requests.map(AssetImageRequest::source)).filterValues { storage.hasPhoto(it) }
         if (dryRun) {
             return@use AssetLookupResult("photo repair preview: ${requests.size - reusable.size} gaps, ${reusable.size} reusable (dry run)")
@@ -853,7 +853,7 @@ class AssetSyncConfiguration {
         val references = DynamoDbAssetReferenceRepository(dynamo, settings.referenceTable)
         val archive = ArchiveAsset(
             { it in approved },
-            R2AssetArchiveStorage(s3, settings.r2.bucket),
+            R2AssetArchiveStorage.forPhotos(s3, settings.r2.bucket),
             references,
         )
         val completed: (suspend (Instant, List<AssetReference>) -> Unit)? = vehicle?.let {

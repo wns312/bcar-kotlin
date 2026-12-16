@@ -1,7 +1,9 @@
 package jyk.bcar.asset
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation
 import software.amazon.awssdk.core.sync.RequestBody
@@ -19,12 +21,13 @@ import java.util.Base64
 class R2AssetArchiveStorage(
     private val client: S3Client,
     private val bucket: String,
+    private val encodeThumbnail: ((ByteArray) -> ByteArray)? = null,
 ) : AssetArchiveStorage,
     AssetObjectReader {
     override suspend fun putIfAbsent(asset: ArchivedAsset, bytes: ByteArray): Unit = withContext(Dispatchers.IO) {
         require(bytes.size.toLong() == asset.sizeBytes)
         val contentMd5 = Base64.getEncoder().encodeToString(MessageDigest.getInstance("MD5").digest(bytes))
-        try {
+        val created = try {
             client.putObject(
                 {
                     it
@@ -37,6 +40,7 @@ class R2AssetArchiveStorage(
                 },
                 RequestBody.fromBytes(bytes),
             )
+            true
         } catch (ex: S3Exception) {
             if (ex.statusCode() != 412) throw ex
             val existing = client.headObject { it.bucket(bucket).key(asset.objectKey) }
@@ -45,6 +49,52 @@ class R2AssetArchiveStorage(
                     existing.contentType() == asset.contentType &&
                     existing.metadata()["sha256"] == asset.sha256,
             ) { "Existing archive object metadata conflicts with the requested asset" }
+            false
+        }
+        if (encodeThumbnail != null && valid(asset, inspection = false)) {
+            try {
+                storeThumbnail(asset.sha256, created) { encodeThumbnail.invoke(bytes) }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                // The original and its reference must survive a derivative failure.
+                logger.warn("Vehicle thumbnail deferred to publication ({})", ex.javaClass.simpleName)
+            }
+        }
+    }
+
+    private fun storeThumbnail(source: String, created: Boolean, encode: () -> ByteArray) {
+        val key = "assets/thumbnails/cards-v1/${source.take(2)}/$source.webp"
+        if (!created) {
+            try {
+                val existing = client.headObject {
+                    it.bucket(bucket).key(key).overrideConfiguration { config -> config.apiCallTimeout(Duration.ofSeconds(4)) }
+                }
+                check(existing.metadata()["source-sha256"] == source && existing.contentType() == "image/webp")
+                return
+            } catch (ex: S3Exception) {
+                if (ex.statusCode() != 404) throw ex
+            }
+        }
+        val thumbnail = encode()
+        check(thumbnail.size in 1..MAX_CARD_BYTES)
+        val md5 = Base64.getEncoder().encodeToString(MessageDigest.getInstance("MD5").digest(thumbnail))
+        try {
+            client.putObject(
+                {
+                    it
+                        .bucket(bucket)
+                        .key(key)
+                        .ifNoneMatch("*")
+                        .contentType("image/webp")
+                        .contentMD5(md5)
+                        .metadata(mapOf("source-sha256" to source, "sha256" to sha256Hex(thumbnail)))
+                        .overrideConfiguration { config -> config.apiCallTimeout(Duration.ofSeconds(5)) }
+                },
+                RequestBody.fromBytes(thumbnail),
+            )
+        } catch (ex: S3Exception) {
+            if (ex.statusCode() != 412) throw ex // Another collector created it first.
         }
     }
 
@@ -112,6 +162,10 @@ class R2AssetArchiveStorage(
     }
 
     companion object {
+        private val logger = LoggerFactory.getLogger(R2AssetArchiveStorage::class.java)
+
+        fun forPhotos(client: S3Client, bucket: String) = R2AssetArchiveStorage(client, bucket, ::encodeCardThumbnail)
+
         private val IMAGE_TYPES = setOf("image/jpeg", "image/png")
         private val INSPECTION_TYPES = IMAGE_TYPES + setOf("text/html", "application/xhtml+xml", "application/pdf", "application/zip")
 
