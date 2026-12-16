@@ -178,7 +178,7 @@ def read_page(http, origin, car):
             url,
             headers={"Referer": origin + "/car/carList.html"},
             allow_redirects=False,
-            timeout=(6, 12),
+            timeout=(15, 15),
             stream=True,
         ) as resp:
             if resp.status_code != 200:
@@ -219,7 +219,11 @@ def run(site, rows, db, mode):
                 outcome = observed
                 streak += 1
             counts[outcome] += 1
-            if outcome in ("http_403", "http_429", "SSLError") or streak >= 8:
+            if (
+                outcome in ("http_403", "http_429", "SSLError")
+                or streak >= 8
+                or (outcome == "ConnectTimeout" and streak >= 2)
+            ):
                 counts["halted"] += 1
                 break
             if (i + 1) % 250 == 0:
