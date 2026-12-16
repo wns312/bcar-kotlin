@@ -57,14 +57,29 @@
     return code === 401 || code === 403 ? '관리자 로그인을 확인해 주세요.' : '조회할 수 없습니다. 잠시 뒤 다시 시도해 주세요.';
   }
 
+  function listingLink(id) {
+    const link = element('a', id, 'listing-link');
+    link.href = '/cars/' + encodeURIComponent(id) + '/';
+    link.target = '_blank';
+    link.rel = 'noopener';
+    return link;
+  }
+
+  function labelCells(table) {
+    const headers = [...table.tHead.rows[0].cells].map(cell => cell.textContent);
+    for (const row of table.tBodies[0].rows) {
+      for (const cell of row.cells) cell.dataset.label = headers[cell.cellIndex];
+    }
+  }
+
   function row(item) {
     const entry = document.createElement('li');
-    entry.append(
-      element('p', item.receipt + ' · 매물번호 ' + item.listingId),
-      element('p', '접수 ' + kst.format(item.createdAt)),
-      element('p', '연락처 ' + item.contact),
-      element('p', item.message, 'message'),
-    );
+    const meta = element('div', '', 'inquiry-meta');
+    const badge = element('span', statuses[item.status], 'badge ' + item.status);
+    meta.append(badge, element('span', item.receipt), element('time', kst.format(item.createdAt)));
+    const contact = element('p', '', 'contact');
+    contact.append(element('strong', item.contact), listingLink(item.listingId));
+    entry.append(meta, contact, element('p', item.message, 'message'));
     const form = document.createElement('form');
     const label = element('label', '처리 상태');
     const status = document.createElement('select');
@@ -76,7 +91,7 @@
       status.append(option);
     }
     status.value = item.status;
-    const save = element('button', '변경 저장');
+    const save = element('button', '변경 저장', 'btn secondary');
     const note = element('span', '');
     note.setAttribute('role', 'status');
     form.append(label, status, save, note);
@@ -92,6 +107,8 @@
         });
         item.version = result.version;
         status.value = result.status;
+        badge.className = 'badge ' + result.status;
+        badge.textContent = statuses[result.status];
         if ($('#status').value && $('#status').value !== result.status) {
           await loadInbox();
           $('#inbox-feedback').textContent = '처리 상태를 저장했습니다.';
@@ -120,6 +137,7 @@
     note.textContent = '문의함을 불러오고 있습니다.';
     try {
       const result = await api('consultations?' + query, {signal: controller.signal});
+      if (controller.signal.aborted) return;
       inbox.append(...result.consultations.map(row));
       nextPage = result.next;
       more.hidden = nextPage === null;
@@ -137,8 +155,7 @@
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
     hourCycle: 'h23', timeZone: 'Asia/Seoul'
   });
-  let reportFilters;
-  let logFilters;
+  let logFilters = filterQuery(logForm);
   let logRequest;
   let selectedVisit;
   let selectedVisitor;
@@ -160,7 +177,7 @@
       selectedVisitor = item;
       loadLog();
       logBack.focus();
-      $('#log-title').scrollIntoView();
+      window.scrollTo(0, 0);
     });
     user.append(link);
     if (item.visitOnly) user.append(element('small', '단일 방문'));
@@ -187,7 +204,7 @@
           selectedVisit = item;
           loadLog();
           logBack.focus();
-          $('#log-title').scrollIntoView();
+          window.scrollTo(0, 0);
         });
         visit.replaceChildren(button);
       }
@@ -206,7 +223,7 @@
     logRequest?.abort();
     const controller = new AbortController();
     logRequest = controller;
-    const query = new URLSearchParams({view: 'log', days: reportFilters.get('days')});
+    const query = new URLSearchParams({view: 'log', days: period.value});
     const note = $('#log-feedback');
     const body = logTable.tBodies[0];
     const grouped = !selectedVisit && !selectedVisitor && logFilters.get('view') === 'visitors';
@@ -229,12 +246,9 @@
       scope.push('방문 ID를 선택하면 해당 방문의 행동을 순서대로 볼 수 있습니다.');
     } else {
       for (const [key, value] of logFilters) query.set(key, value);
-      if (reportFilters.has('listing')) {
-        query.set('listing', reportFilters.get('listing'));
-        scope.push('매물 ' + query.get('listing'));
-      }
+      if (query.has('listing')) scope.push('매물 ' + query.get('listing'));
       scope.push(grouped
-        ? '같은 브라우저의 30일 익명 ID로 묶습니다. 필터에 맞는 활동을 집계하며, ID가 없는 과거 방문은 각각 표시합니다.'
+        ? '같은 브라우저의 30일간 활동을 익명 ID로 묶습니다. ID가 없는 방문은 따로 표시합니다.'
         : '방문 ID를 선택하면 해당 기간의 방문 전체 행동을 볼 수 있습니다.');
     }
     $('#log-scope').textContent = scope.join(' · ');
@@ -250,6 +264,7 @@
       const result = await api('events?' + query, {signal: controller.signal});
       if (controller.signal.aborted) return;
       body.append(...(grouped ? result.visitors.map(visitorRow) : result.events.map(activityRow)));
+      labelCells(logTable);
       logTable.hidden = !body.children.length;
       nextLog = result.next;
       logMore.hidden = !nextLog;
@@ -282,123 +297,195 @@
   });
   logMore.addEventListener('click', () => loadLog(true));
 
-  function addMetric(container, label, count) {
-    const box = document.createElement('div');
-    box.append(element('dt', label), element('dd', (count ?? 0).toLocaleString('ko-KR')));
-    container.append(box);
+  const format = count => (count ?? 0).toLocaleString('ko-KR');
+
+  function renderActions(totals) {
+    const names = ['search_submit', 'gallery_open', 'inspection_view', 'favorite_add', 'consultation_open', 'consultation_submit'];
+    const max = Math.max(1, ...names.map(name => totals[name] ?? 0));
+    const actions = $('#actions');
+    const all = $('#event-totals');
+    actions.replaceChildren();
+    all.replaceChildren();
+    for (const name of names) {
+      const row = document.createElement('div');
+      const value = element('dd', '');
+      const bar = document.createElement('progress');
+      bar.setAttribute('aria-hidden', 'true');
+      bar.max = max;
+      bar.value = totals[name] ?? 0;
+      value.append(bar, element('span', format(totals[name])));
+      row.append(element('dt', events[name]), value);
+      actions.append(row);
+    }
+    for (const [name, label] of Object.entries(events)) {
+      const row = document.createElement('div');
+      row.append(element('dt', label), element('dd', format(totals[name])));
+      all.append(row);
+    }
+    $('#show-events').hidden = false;
   }
 
+  $('#show-events').addEventListener('click', event => {
+    const expanded = $('#breakdown').hidden;
+    $('#breakdown').hidden = !expanded;
+    $('#actions').hidden = expanded;
+    event.currentTarget.setAttribute('aria-expanded', String(expanded));
+    event.currentTarget.querySelector('span').textContent = expanded ? '주요 행동만' : '전체 보기';
+  });
+
+  function renderSources(sources, visits) {
+    const grouped = new Map();
+    for (const {channel, visits} of sources) {
+      grouped.set(channel, (grouped.get(channel) ?? 0) + visits);
+    }
+    const sorted = [...grouped].sort((a, b) => b[1] - a[1]);
+    const parts = sorted.slice(0, 5).map(([channel, count]) => [channels[channel], count]);
+    // The API returns at most 50 campaign rows. Keep the denominator equal to all visits.
+    if (parts.reduce((sum, [, n]) => sum + n, 0) < visits) {
+      const top = parts.slice(0, 4);
+      parts.splice(4, parts.length, ['그 외 경로', visits - top.reduce((sum, [, n]) => sum + n, 0)]);
+    }
+    const donut = $('.donut');
+    const svg = donut.querySelector('svg');
+    const legend = $('#source-legend');
+    svg.replaceChildren();
+    legend.replaceChildren();
+    donut.hidden = legend.hidden = !visits;
+    $('#source-chart .empty').hidden = Boolean(visits);
+    if (!visits) return;
+    $('#source-total').textContent = format(visits);
+    let offset = 0;
+    parts.forEach(([label, count], index) => {
+      const percent = count / visits * 100;
+      const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      const gap = parts.length > 1 ? Math.min(0.55, percent / 4) : 0;
+      const attributes = {cx: 60, cy: 60, r: 50, pathLength: 100,
+        'stroke-dasharray': (percent - gap) + ' 100', 'stroke-dashoffset': -offset, class: 'series-' + index};
+      for (const [key, value] of Object.entries(attributes)) circle.setAttribute(key, value);
+      svg.append(circle);
+      offset += percent;
+      const item = element('li', '', 'series-' + index);
+      item.append(element('span', label), element('strong', format(count)),
+        element('small', percent > 0 && percent < 0.1 ? '<0.1%' : +percent.toFixed(1) + '%'));
+      legend.append(item);
+    });
+  }
+
+  function renderListings(rows) {
+    const listings = new Map();
+    for (const event of rows) {
+      if (!listings.has(event.listingId)) listings.set(event.listingId, {});
+      listings.get(event.listingId)[event.name] = event.count;
+    }
+    const table = $('#listing-totals');
+    const body = table.tBodies[0];
+    body.replaceChildren();
+    const ordered = [...listings].sort(([, a], [, b]) => (b.listing_view ?? 0) - (a.listing_view ?? 0));
+    for (const [listing, counts] of ordered) {
+      const line = document.createElement('tr');
+      const id = document.createElement('th');
+      id.scope = 'row';
+      id.append(listingLink(listing));
+      line.append(id);
+      for (const name of ['listing_view', 'gallery_open', 'inspection_view', 'consultation_submit', 'consultation_received']) {
+        line.append(element('td', format(counts[name])));
+      }
+      const cell = document.createElement('td');
+      const logs = element('button', '로그 보기', 'text-link');
+      logs.type = 'button';
+      logs.setAttribute('aria-label', listing + ' 행동 로그 보기');
+      logs.addEventListener('click', () => {
+        logForm.reset();
+        $('#log-listing').value = listing;
+        logFilters = filterQuery(logForm);
+        selectedVisitor = selectedVisit = null;
+        location.hash = '/log';
+      });
+      cell.append(logs);
+      line.append(cell);
+      body.append(line);
+    }
+    labelCells(table);
+    table.hidden = !body.children.length;
+    $('#listing-empty').hidden = !table.hidden;
+  }
+
+  let reportUpdated = 0;
   async function loadReport() {
     reportRequest?.abort();
     const controller = new AbortController();
     reportRequest = controller;
     const note = $('#report-feedback');
-    const table = $('#listing-totals');
-    const counters = $('#totals');
-    const tableBody = table.tBodies[0];
-    const query = filterQuery(reportForm);
-    reportFilters = query;
-    if ($('#event-name').value === 'agent_view') $('#log-view').value = 'log';
-    logFilters = filterQuery(logForm);
-    selectedVisitor = selectedVisit = null;
-    loadLog();
+    const query = new URLSearchParams({days: period.value});
+    if (listingFilter) query.set('listing', listingFilter);
+    reportUpdated = 0;
+    note.textContent = '방문 데이터를 불러오고 있습니다.';
     const sources = $('#acquisition');
     const agents = $('#agents');
-    agents.hidden = $('#agents-empty').hidden = true;
-    agents.tBodies[0].replaceChildren();
-    const actions = $('#event-totals');
-    sources.hidden = $('#breakdown').hidden = $('#acquisition-empty').hidden = $('#listing-empty').hidden = true;
-    sources.tBodies[0].replaceChildren();
-    actions.replaceChildren();
-    note.textContent = '건수를 불러오고 있습니다.';
-    counters.replaceChildren();
-    tableBody.replaceChildren();
-    table.hidden = true;
+    $('#main').setAttribute('aria-busy', 'true');
     try {
       const result = await api('events?' + query, {signal: controller.signal});
       if (controller.signal.aborted) return;
       const totals = Object.fromEntries(result.totals.map(event => [event.name, event.count]));
-      addMetric(counters, '방문', result.status.visits);
-      addMetric(counters, '전체 페이지 조회', (totals.page_view ?? 0) + (totals.listing_view ?? 0));
-      for (const name of ['listing_view', 'consultation_open', 'consultation_submit', 'consultation_received']) {
-        addMetric(counters, events[name], totals[name]);
-      }
-      for (const [name, label] of Object.entries(events)) addMetric(actions, label, totals[name]);
-      $('#breakdown').hidden = false;
+      const metrics = [result.status.visits, (totals.page_view ?? 0) + (totals.listing_view ?? 0),
+        totals.listing_view, totals.consultation_received];
+      $('#totals').querySelectorAll('strong').forEach((value, i) => { value.textContent = format(metrics[i]); });
+      renderActions(totals);
+      renderSources(result.acquisition, result.status.visits);
+      sources.tBodies[0].replaceChildren();
       for (const source of result.acquisition) {
         const row = document.createElement('tr');
         row.append(element('th', channels[source.channel]), element('td', media[source.medium]),
           element('td', source.campaign ?? '—'));
         for (const value of [source.visits, source.views, source.opens, source.receipts]) {
-          row.append(element('td', value.toLocaleString('ko-KR')));
+          row.append(element('td', format(value)));
         }
         sources.tBodies[0].append(row);
       }
       sources.hidden = !result.acquisition.length;
       $('#acquisition-empty').hidden = !sources.hidden;
+      agents.tBodies[0].replaceChildren();
       for (const item of result.agents) {
         const line = document.createElement('tr');
         line.append(element('th', agentLabel(item.agent)));
         for (const value of [item.count - item.listings, item.listings, item.count]) {
-          line.append(element('td', value.toLocaleString('ko-KR')));
+          line.append(element('td', format(value)));
         }
         agents.tBodies[0].append(line);
       }
       agents.hidden = !result.agents.length;
       $('#agents-empty').hidden = !agents.hidden;
-      const listings = new Map();
-      for (const event of result.listings) {
-        if (!listings.has(event.listingId)) listings.set(event.listingId, {});
-        listings.get(event.listingId)[event.name] = event.count;
-      }
-      for (const [listing, counts] of listings) {
-        const line = document.createElement('tr');
-        const id = element('th', listing);
-        id.scope = 'row';
-        line.append(id);
-        for (const name of ['listing_view', 'gallery_open', 'inspection_view', 'consultation_submit', 'consultation_received']) {
-          line.append(element('td', String(counts[name] ?? 0)));
-        }
-        tableBody.append(line);
-      }
-      $('#listing-caption').textContent = query.has('listing') ? '선택한 매물의 건수' : '활동 건수 상위 25개 매물';
-      table.hidden = !tableBody.children.length;
-      $('#listing-empty').hidden = !table.hidden;
+      labelCells(sources);
+      labelCells(agents);
+      renderListings(result.listings);
+      $('#listing-caption').textContent = listingFilter ? '선택한 매물의 건수' : '활동 건수 상위 25개 매물 · 상세 조회순';
       const last = result.status.lastReceivedAt;
-      note.textContent = last ? '기간 내 마지막 수집 ' + kst.format(last) : '선택한 기간에 수집된 이벤트가 없습니다.';
+      note.textContent = last ? '마지막 수집 ' + kst.format(last) + ' (KST)' : '선택한 기간에 수집된 이벤트가 없습니다.';
+      reportUpdated = Date.now();
     } catch (code) {
-      if (!controller.signal.aborted) note.textContent = feedback(code);
+      if (controller.signal.aborted) return;
+      note.textContent = feedback(code);
+    } finally {
+      if (!controller.signal.aborted) {
+        reportRequest = null;
+        $('#main').setAttribute('aria-busy', 'false');
+        for (const panel of [$('#panel-reports'), $('#panel-acquisition')]) {
+          panel.classList.toggle('unavailable', !reportUpdated);
+        }
+      }
     }
   }
 
   async function loadPhotoExclusions() {
-    const section = document.createElement('section');
-    section.setAttribute('aria-labelledby', 'photo-exclusions-title');
-    section.innerHTML = `
-      <h2 id="photo-exclusions-title">사진이 제외된 매물</h2>
-      <label for="photo-exclusions-filter">표시 범위</label>
-      <select id="photo-exclusions-filter">
-        <option value="all">전체</option>
-        <option value="all-photos">사진 전부 제외</option>
-      </select>
-      <p id="photo-exclusions-feedback" role="status">사진 검사 결과를 불러오고 있습니다.</p>
-      <div class="report-table">
-        <table id="photo-exclusions" hidden aria-labelledby="photo-exclusions-title">
-          <thead><tr><th scope="col">매물</th><th scope="col">제외 / 전체</th><th scope="col">제외 사유</th></tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-      <button type="button" id="photo-exclusions-more" hidden>매물 더 보기</button>`;
-    document.querySelector('main').append(section);
-    const jump = element('a', '사진이 제외된 매물 보기');
-    jump.href = '#photo-exclusions-title';
-    document.querySelector('main nav').append(jump);
     const filter = $('#photo-exclusions-filter');
     const note = $('#photo-exclusions-feedback');
     const table = $('#photo-exclusions');
     const tableBody = table.tBodies[0];
     const morePhotos = $('#photo-exclusions-more');
+    if (filter.disabled) return;
     filter.disabled = true;
+    table.hidden = morePhotos.hidden = true;
+    note.textContent = '사진 검사 결과를 불러오고 있습니다.';
     try {
       const response = await fetch('/_geo-photo-exclusions.json', {cache: 'no-store'});
       if (response.status === 404) {
@@ -409,6 +496,7 @@
       const {listings, pending} = await response.json();
       const reasons = {'ad-contact': '연락처와 상담·상사 문구', 'ad-banner': '홍보 문구'};
       const noPhotos = listings.filter(item => item.excluded === item.total);
+      photosLoaded = true;
       let visible = 25;
 
       function showListings() {
@@ -428,23 +516,24 @@
           row.append(listing, element('td', item.excluded + ' / ' + item.total + '장'), element('td', labels.join(' · ')));
           tableBody.append(row);
         }
+        labelCells(table);
         table.hidden = selected.length === 0;
         morePhotos.hidden = visible >= selected.length;
         const count = selected.length ? '매물 ' + selected.length.toLocaleString('ko-KR') + '대' : '해당 매물이 없습니다.';
         note.textContent = count + (pending ? ' · 검사 대기 사진 ' + pending.toLocaleString('ko-KR') + '장' : '');
       }
 
-      filter.disabled = false;
-      filter.addEventListener('change', () => { visible = 25; showListings(); });
-      morePhotos.addEventListener('click', () => { visible += 25; showListings(); });
+      filter.onchange = () => { visible = 25; showListings(); };
+      morePhotos.onclick = () => { visible += 25; showListings(); };
       showListings();
     } catch (code) {
       note.textContent = feedback(code);
+    } finally {
+      filter.disabled = false;
     }
   }
 
   function setupApprovals() {
-    const review = $('#approval-review');
     const source = $('#approval-source');
     const status = $('#approval-feedback');
     const table = $('#approval-candidates');
@@ -466,7 +555,6 @@
     const resultNote = $('#approval-result');
     let publicationTimer;
     let publicationRequest;
-    let trackingPublication = false;
     let data;
     let busy = false;
 
@@ -499,10 +587,14 @@
       $('#publication-detail').textContent = details.join(' · ');
     }
 
-    async function refreshProgress() {
+    function pause() {
       clearTimeout(publicationTimer);
       publicationRequest?.abort();
-      if (document.hidden) return;
+    }
+
+    async function refreshProgress() {
+      pause();
+      if (document.hidden || activeTab !== 'approval') return;
       const controller = new AbortController();
       publicationRequest = controller;
       let delay = 5000;
@@ -538,7 +630,6 @@
 
     function render(result) {
       data = result;
-      review.hidden = false;
       source.replaceChildren(...data.groups.map(group => {
         const label = sourceNames[group.source] ?? group.source;
         const option = element('option', `${label} · ${number.format(group.count)}대`);
@@ -567,30 +658,25 @@
         name.append(link);
         const approved = item.approved === null ? '이전 승인 대조' : item.approved ? '승인됨' : '검토 대기';
         row.append(selection, name, element('td', number.format(item.priceManwon) + '만원'),
-          element('td', number.format(item.photoCount) + '장'), element('td', approved));
+          element('td', number.format(item.photoCount) + '장'), element('td', approved, item.approved ? 'approved' : 'pending'));
         return row;
       }));
+      labelCells(table);
       confirmed.checked = false;
     }
 
     async function load(key, page = 0) {
       busy = true;
+      status.textContent = '승인 목록을 불러오고 있습니다.';
       resultNote.hidden = true;
       controls();
       const query = new URLSearchParams({page: String(page)});
       if (key) query.set('source', key);
       try {
         render(await api('approvals?' + query));
-        if (!trackingPublication) {
-          trackingPublication = true;
-          document.addEventListener('visibilitychange', refreshProgress);
-          refreshProgress();
-        }
+        refreshProgress();
       } catch (code) {
-        if (code !== 404) {
-          review.hidden = false;
-          status.textContent = feedback(code);
-        }
+        status.textContent = code === 404 ? '이 환경에서는 매물 승인을 지원하지 않습니다.' : feedback(code);
       } finally {
         busy = false;
         controls();
@@ -614,7 +700,7 @@
         await load(data.source, data.page);
         resultNote.textContent = `${number.format(result.count)}대 ${action === 'approve' ? '승인' : '승인 철회'}를 저장했습니다.`;
         resultNote.hidden = false;
-        review.scrollIntoView({block: 'start'});
+        if (activeTab === 'approval') window.scrollTo(0, 0);
       } catch (code) {
         if (code === 409) {
           await load(data.source);
@@ -630,14 +716,104 @@
     next.addEventListener('click', () => load(data.source, data.page + 1));
     form.addEventListener('change', controls);
     body.addEventListener('change', controls);
-    load();
+    document.addEventListener('visibilitychange', refreshProgress);
+    return {
+      pause,
+      show(force) {
+        if (busy) return;
+        if (!data || force) load(data?.source, data?.page);
+        else refreshProgress();
+      }
+    };
   }
 
-  inboxForm.addEventListener('submit', (event) => { event.preventDefault(); loadInbox(); });
+  inboxForm.addEventListener('submit', event => { event.preventDefault(); loadInbox(); });
   more.addEventListener('click', () => loadInbox(true));
-  reportForm.addEventListener('submit', (event) => { event.preventDefault(); loadReport(); });
-  loadInbox();
-  loadReport();
-  loadPhotoExclusions();
-  setupApprovals();
+  reportForm.addEventListener('submit', event => {
+    event.preventDefault();
+    listingFilter = $('#listing').value;
+    loadReport();
+  });
+  $('#listing').addEventListener('search', () => {
+    if (listingFilter && !$('#listing').value) reportForm.requestSubmit();
+  });
+
+  const tablist = $('[role="tablist"]');
+  const mode = document.body.dataset.inventory;
+  $('#tab-approval').hidden = mode === 'review';
+  $('#tab-photos').hidden = mode === 'public';
+  const tabs = [...tablist.querySelectorAll('[role="tab"]:not([hidden])')];
+  const period = $('#period');
+  let activeTab;
+  let approvals;
+  let photosLoaded = false;
+  let listingFilter = '';
+
+  function refresh(force = false) {
+    switch (activeTab) {
+      case 'reports':
+      case 'acquisition':
+        if (force || (!reportRequest && Date.now() - reportUpdated > 60000)) loadReport();
+        break;
+      case 'inbox':
+        loadInbox();
+        break;
+      case 'log':
+        loadLog();
+        break;
+      case 'approval':
+        approvals ??= setupApprovals();
+        approvals.show(force);
+        break;
+      case 'photos':
+        if (!photosLoaded || force) loadPhotoExclusions();
+        break;
+    }
+  }
+
+  function activate() {
+    if (location.hash === '#main' && activeTab) return;
+    // Keep links saved from the former long dashboard working.
+    const key = location.hash.replace(/^#\/?/, '').replace(/-title$/, '').replace('photo-exclusions', 'photos');
+    const selected = tabs.find(tab => tab.hash === '#/' + key) ?? tabs[0];
+    const next = selected.hash.slice(2);
+    if (activeTab === next) return;
+    const previous = activeTab;
+    activeTab = next;
+    for (const tab of tabs) {
+      const current = tab === selected;
+      tab.classList.toggle('current', current);
+      tab.setAttribute('aria-selected', String(current));
+      tab.tabIndex = current ? 0 : -1;
+      document.getElementById(tab.getAttribute('aria-controls')).hidden = !current;
+    }
+    const reports = next === 'reports' || next === 'acquisition';
+    $('#period-field').hidden = !reports && next !== 'log';
+    $('#report-feedback').hidden = !reports;
+    $('#page-title').textContent = selected.textContent;
+    document.title = selected.textContent + ' | BCAR 관리자 대시보드';
+    if (previous === 'approval') approvals.pause();
+    if (previous) selected.focus({preventScroll: true});
+    refresh();
+    window.scrollTo(0, 0);
+  }
+
+  tablist.addEventListener('keydown', event => {
+    const index = tabs.indexOf(event.target);
+    if (event.key === ' ') { event.preventDefault(); event.target.click(); return; }
+    const next = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1}[event.key];
+    if (index < 0 || next === undefined) return;
+    event.preventDefault();
+    tabs[(next + tabs.length) % tabs.length].click();
+  });
+  period.addEventListener('change', () => {
+    reportUpdated = 0;
+    reportRequest?.abort();
+    reportRequest = null;
+    $('#main').setAttribute('aria-busy', 'false');
+    refresh(true);
+  });
+  $('#refresh').addEventListener('click', () => refresh(true));
+  window.addEventListener('hashchange', activate);
+  activate();
 })();

@@ -95,6 +95,13 @@ internal class StaticPublisher(
                 catalog.listings.forEach(writeListing)
             }
             if (catalog.consultationInbox || catalog.analyticsEnabled) {
+                val mode = when {
+                    publicR2 -> "public"
+                    privateR2 -> "review"
+                    else -> "local"
+                }
+                val admin = resource("static/admin/index.html").bufferedReader().use { it.readText() }
+                writeText(stage, "admin/index.html", admin.replace("{{inventoryMode}}", mode))
                 for (file in pagesAssets) {
                     copy(stage, file, resource("static/$file"))
                 }
@@ -150,7 +157,7 @@ internal class StaticPublisher(
     private companion object {
         val archivedFile = Regex("[a-f0-9]{64}\\.(jpg|png|webp)")
         val staticAssets = listOf("styles.css", "app.js", "assets/pretendard.woff2", "assets/pretendard-license.txt")
-        val pagesAssets = listOf("_routes.json", "admin/index.html", "admin.js", "admin.css")
+        val pagesAssets = listOf("_routes.json", "admin.js", "admin.css")
     }
 }
 

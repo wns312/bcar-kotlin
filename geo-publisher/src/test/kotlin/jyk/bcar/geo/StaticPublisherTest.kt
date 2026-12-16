@@ -407,6 +407,28 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `admin assets share the customer styles and start with a single analytics tab`() {
+        val live = SiteInput("https://example.test/", consultationInbox = true, analyticsEnabled = true)
+        val catalog = CatalogProjector().project(CatalogInput(live, emptyList()))
+        for (mode in listOf("public", "review")) {
+            val output = directory.resolve(mode)
+            StaticPublisher(jacksonObjectMapper(), publicR2 = mode == "public", privateR2 = mode == "review") {
+                error("No listing assets expected")
+            }.write(catalog, output)
+            val page = Jsoup.parse(output.resolve("admin/index.html").readText())
+            assertEquals(mode, page.body().attr("data-inventory"))
+            assertEquals(listOf("/styles.css", "/admin.css"), page.select("link[rel=stylesheet]").eachAttr("href"))
+            val tabs = page.select("[role=tablist] [role=tab]")
+            assertEquals("tab-reports", tabs.filter { it.attr("aria-selected") == "true" }.single().id())
+            assertEquals("panel-reports", page.select("[role=tabpanel]:not([hidden])").single().id())
+            for (tab in tabs) {
+                val panel = checkNotNull(page.getElementById(tab.attr("aria-controls")))
+                assertEquals(tab.id(), panel.attr("aria-labelledby"))
+            }
+        }
+    }
+
+    @Test
     fun `keeps failed builds out of the destination and preserves an existing output`() {
         val catalog = CatalogProjector().project(CatalogInput(site, listOf(approved)))
         val output = directory.resolve("preview")

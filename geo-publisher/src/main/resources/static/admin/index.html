@@ -5,141 +5,238 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <title>BCAR 관리자 대시보드</title>
+  <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/admin.css">
   <script src="/admin.js" defer></script>
 </head>
-<body>
-<main>
-  <h1>BCAR 관리자 대시보드</h1>
-  <nav aria-label="관리 메뉴">
-    <a href="#inbox-title">문의함</a>
-    <a href="#reports-title">방문 분석</a>
-    <a href="#acquisition-title">유입 경로</a>
-    <a href="#log-title">행동 로그</a>
-  </nav>
-  <section id="approval-review" hidden aria-labelledby="approval-title">
-    <h2 id="approval-title">매물 공개 승인</h2>
-    <div id="publication" hidden>
-      <div role="status">
-        <strong id="publication-stage"></strong>
-        <span id="publication-detail"></span>
+<body class="dashboard" data-inventory="{{inventoryMode}}">
+<a class="skip" href="#main">본문 바로가기</a>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
+  <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-source" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.7 5.3L8 16l2.7-5.3Z"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M21 11.5a9 9 0 0 1-9.4 9A11 11 0 0 1 7 19.4l-4.5 1.2 1.3-4.7A9 9 0 1 1 21 11.5Z"/><path d="M8 11.5h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></symbol>
+  <symbol id="i-car" viewBox="0 0 24 24"><path d="m4 10 2-5a2 2 0 0 1 2-1h8a2 2 0 0 1 2 1l2 5M5 18v2m14-2v2M3 8l2 2m16-2-2 2"/><rect x="3" y="10" width="18" height="8" rx="2"/><path d="M6.5 14H8m8 0h1.5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 18 5-5 3 3 5-5 5 5"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8.5 8.5 0 1 0-1 7M20 4v6h-6"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4m8-4v4"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2c0-2 2-4 4-4h6c2 0 4 2 4 4v2M16 4a4 4 0 0 1 0 8m2 3a5 5 0 0 1 4 5v1"/></symbol>
+  <symbol id="i-views" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+</svg>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/admin/" aria-label="BCAR 관리자 홈">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i></span><span class="wordmark">BCAR</span><span class="brand-role">관리자</span>
+    </a>
+    <nav role="tablist" aria-label="관리 메뉴">
+      <a id="tab-reports" href="#/reports" role="tab" aria-controls="panel-reports" aria-selected="true" class="current"><svg class="icon" aria-hidden="true"><use href="#i-overview"/></svg>방문 분석</a>
+      <a id="tab-acquisition" href="#/acquisition" role="tab" aria-controls="panel-acquisition" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-source"/></svg>유입 경로</a>
+      <a id="tab-log" href="#/log" role="tab" aria-controls="panel-log" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>행동 로그</a>
+      <a id="tab-inbox" href="#/inbox" role="tab" aria-controls="panel-inbox" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg>문의함</a>
+      <a id="tab-approval" href="#/approval" role="tab" aria-controls="panel-approval" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-car"/></svg>매물 승인</a>
+      <a id="tab-photos" href="#/photos" role="tab" aria-controls="panel-photos" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>사진 검수</a>
+    </nav>
+    <a class="header-contact" href="/" target="_blank" rel="noopener">고객 화면<svg class="icon" aria-hidden="true"><use href="#i-out"/></svg><span class="sr-only">새 탭</span></a>
+  </div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+  <div class="page-heading">
+    <div>
+      <h1 id="page-title">방문 분석</h1>
+      <p id="report-feedback" role="status"></p>
+    </div>
+    <div class="page-tools">
+      <label class="period-field" id="period-field">
+        <svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg><span class="sr-only">조회 기간 (한국 시간)</span>
+        <select id="period" name="days">
+          <option value="1">오늘</option>
+          <option value="7" selected>최근 7일</option>
+          <option value="30">최근 30일</option>
+        </select>
+      </label>
+      <button id="refresh" type="button" aria-label="새로고침" title="새로고침"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+    </div>
+  </div>
+  <section id="panel-reports" role="tabpanel" aria-labelledby="tab-reports" tabindex="0">
+    <dl id="totals">
+      <div><dt>방문 수<svg class="icon" aria-hidden="true"><use href="#i-users"/></svg></dt><dd><strong>—</strong><span>회</span></dd></div>
+      <div><dt>페이지 조회<svg class="icon" aria-hidden="true"><use href="#i-views"/></svg></dt><dd><strong>—</strong><span>회</span></dd></div>
+      <div><dt>매물 상세 조회<svg class="icon" aria-hidden="true"><use href="#i-car"/></svg></dt><dd><strong>—</strong><span>회</span></dd></div>
+      <div><dt>상담 접수<svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg></dt><dd><strong>—</strong><span>건</span></dd></div>
+    </dl>
+    <div class="charts">
+      <section class="surface">
+        <div class="section-heading">
+          <h2>주요 행동</h2>
+          <button class="text-link" id="show-events" type="button" aria-expanded="false" aria-controls="breakdown" hidden><span>전체 보기</span><svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></button>
+        </div>
+        <dl id="actions" class="chart-area"></dl>
+        <div id="breakdown" hidden><dl id="event-totals"></dl></div>
+      </section>
+      <section class="surface">
+        <div class="section-heading">
+          <h2>유입 경로</h2>
+          <a class="text-link" href="#/acquisition">상세 보기<svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></a>
+        </div>
+        <div class="chart-area" id="source-chart">
+          <div class="donut" hidden>
+            <svg viewBox="0 0 120 120" aria-hidden="true"></svg>
+            <div>방문<strong id="source-total"></strong></div>
+          </div>
+          <ul id="source-legend"></ul>
+          <p class="empty" hidden>유입 경로가 기록된 방문이 없습니다.</p>
+        </div>
+      </section>
+    </div>
+    <section class="surface">
+      <div class="section-heading">
+        <h2>매물별 성과</h2>
+        <form id="report-filter">
+          <label class="search-field"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only">매물번호</span>
+            <input id="listing" name="listing" pattern="[a-z][a-z0-9]{5,23}" placeholder="매물번호 검색" type="search" maxlength="24">
+          </label>
+          <button type="submit" class="btn primary">조회</button>
+        </form>
       </div>
-      <a href="/cars/#inventory" target="_blank" rel="noopener">운영 매물 보기</a>
-    </div>
-    <p id="approval-result" role="status" hidden></p>
-    <form id="approval-filter">
-      <label for="approval-source">원천</label>
-      <select id="approval-source" name="source" disabled></select>
-    </form>
-    <p id="approval-feedback" role="status"></p>
-    <div class="report-table">
-      <table id="approval-candidates" hidden>
-        <thead><tr><th scope="col">선택</th><th scope="col">매물</th><th scope="col">가격</th><th scope="col">사진</th><th scope="col">상태</th></tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
-    <div id="approval-pagination" class="approval-controls" hidden>
-      <button id="approval-prev" type="button">이전</button>
-      <span id="approval-page"></span>
-      <button id="approval-next" type="button">다음</button>
-    </div>
-    <form id="approval-actions" hidden>
-      <label><input id="approval-confirm" type="checkbox"> 해당 매물과 사진, 검증된 ZIP이 있는 성능·상태점검기록부의 공개 권한을 확인했습니다.</label>
-      <div class="approval-controls">
-        <button type="submit" data-scope="listings" data-action="approve" disabled>선택 매물 승인</button>
-        <button type="submit" data-scope="listings" data-action="revoke" disabled>선택 매물 승인 철회</button>
-        <button type="submit" data-scope="source" data-action="approve" disabled>원천 전체 승인</button>
-        <button type="submit" data-scope="source" data-action="revoke" disabled>원천 승인 철회</button>
+      <p id="listing-empty" class="empty" hidden>해당 매물의 기록이 없습니다.</p>
+      <div class="report-table">
+        <table id="listing-totals" hidden>
+          <caption id="listing-caption">매물별 방문 분석</caption>
+          <thead><tr><th scope="col">매물번호</th><th scope="col">상세 조회</th><th scope="col">사진 열기</th><th scope="col">기록부 노출</th><th scope="col">제출 시도</th><th scope="col">실제 접수</th><th scope="col">행동 로그</th></tr></thead>
+          <tbody></tbody>
+        </table>
       </div>
-    </form>
+    </section>
   </section>
-  <section aria-labelledby="inbox-title">
-    <h2 id="inbox-title">문의함</h2>
-    <form id="inbox-filter">
-      <label for="status">처리 상태</label>
-      <select id="status" name="status">
-        <option value="">전체</option>
-        <option value="new">신규</option>
-        <option value="in_progress">상담 중</option>
-        <option value="complete">완료</option>
-      </select>
-      <button type="submit">조회</button>
-    </form>
-    <p id="inbox-feedback" role="status"></p>
-    <ul id="inbox"></ul>
-    <button type="button" id="more" hidden>문의 더 보기</button>
+  <section id="panel-acquisition" role="tabpanel" aria-labelledby="tab-acquisition" tabindex="0" hidden>
+    <section class="surface">
+      <h2 id="acquisition-title">경로별 방문과 상담</h2>
+      <p class="hint">방문이 많은 상위 50개 경로입니다. 같은 탭에서 30분간 활동이 없으면 다음 활동을 새 방문으로 집계합니다.</p>
+      <div class="report-table">
+        <table id="acquisition" hidden aria-labelledby="acquisition-title">
+          <thead><tr><th scope="col">유입처</th><th scope="col">유형</th><th scope="col">캠페인</th><th scope="col">방문</th><th scope="col">페이지 조회</th><th scope="col">상담창 열기</th><th scope="col">실제 접수</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p id="acquisition-empty" class="empty" hidden>유입 경로가 기록된 방문이 없습니다.</p>
+    </section>
+    <section class="surface">
+      <h2 id="agents-title">AI·봇 요청</h2>
+      <p class="hint">브라우저 방문과 별도로 집계합니다. 요청 주체는 User-Agent를 기준으로 추정합니다.</p>
+      <div class="report-table">
+        <table id="agents" hidden aria-labelledby="agents-title">
+          <thead><tr><th scope="col">요청 주체</th><th scope="col">홈·목록</th><th scope="col">매물 상세</th><th scope="col">전체 요청</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p id="agents-empty" class="empty" hidden>이 기간에 식별된 AI·봇 요청이 없습니다.</p>
+    </section>
   </section>
-  <section aria-labelledby="reports-title">
-    <h2 id="reports-title">방문 분석</h2>
-    <form id="report-filter">
-      <label for="period">기간 (한국시간)</label>
-      <select id="period" name="days">
-        <option value="1">오늘</option>
-        <option value="7" selected>최근 7일</option>
-        <option value="30">최근 30일</option>
-      </select>
-      <label for="listing">매물번호</label>
-      <input id="listing" name="listing" pattern="[a-z][a-z0-9]{5,23}" placeholder="매물 표와 로그에 적용" maxlength="24">
-      <button type="submit">조회</button>
-    </form>
-    <p id="report-feedback" role="status"></p>
-    <dl id="totals"></dl>
-    <details id="breakdown" hidden>
-      <summary>행동별 전체 건수</summary>
-      <dl id="event-totals"></dl>
-    </details>
-    <h3 id="acquisition-title">유입 경로</h3>
-    <p class="hint">같은 탭에서 30분 동안 활동이 없으면 새 방문으로 셉니다. 유입 정보가 있는 방문 중 상위 50개 경로를 표시합니다.</p>
-    <div class="report-table">
-      <table id="acquisition" hidden aria-labelledby="acquisition-title">
-        <thead><tr><th scope="col">유입처</th><th scope="col">유형</th><th scope="col">캠페인</th><th scope="col">방문</th><th scope="col">페이지 조회</th><th scope="col">상담창 열기</th><th scope="col">실제 접수</th></tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
-    <p id="acquisition-empty" class="hint" hidden>유입 경로가 기록된 방문이 없습니다.</p>
-    <h3 id="agents-title">AI·봇 요청</h3>
-    <p class="hint">요청에 표시된 User-Agent로 추정합니다. 브라우저 방문·조회 수와 별도로 집계합니다.</p>
-    <div class="report-table">
-      <table id="agents" hidden aria-labelledby="agents-title">
-        <thead><tr><th scope="col">요청 주체</th><th scope="col">홈·목록</th><th scope="col">매물 상세</th><th scope="col">전체 요청</th></tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
-    <p id="agents-empty" class="hint" hidden>이 기간에 식별된 AI·봇 요청이 없습니다.</p>
-    <h3>매물별 성과</h3>
-    <p id="listing-empty" class="hint" hidden>해당 매물의 기록이 없습니다.</p>
-    <div class="report-table">
-      <table id="listing-totals" hidden>
-        <caption id="listing-caption">매물별 방문 분석</caption>
-        <thead><tr><th scope="col">매물번호</th><th scope="col">상세 조회</th><th scope="col">사진 열기</th><th scope="col">기록부 노출</th><th scope="col">제출 시도</th><th scope="col">실제 접수</th></tr></thead>
-        <tbody></tbody>
-      </table>
+  <section id="panel-log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden>
+    <div class="surface">
+      <p class="hint" id="log-scope"></p>
+      <form id="log-filter">
+        <label for="log-view">보기</label>
+        <select id="log-view" name="view">
+          <option value="visitors">방문자별</option>
+          <option value="log">전체 행동</option>
+        </select>
+        <label for="channel">유입처</label>
+        <select id="channel" name="channel"><option value="">전체</option></select>
+        <label for="event-name">행동</label>
+        <select id="event-name" name="name"><option value="">전체</option></select>
+        <label for="log-listing">매물번호</label>
+        <input id="log-listing" name="listing" pattern="[a-z][a-z0-9]{5,23}" placeholder="전체 매물" maxlength="24" type="search">
+        <button type="submit" class="btn primary">조회</button>
+      </form>
+      <button type="button" id="log-back" hidden>← 필터 목록으로 돌아가기</button>
+      <p id="log-feedback" role="status"></p>
+      <div class="report-table">
+        <table id="activity" hidden aria-labelledby="tab-log">
+          <thead><tr><th scope="col">수신 시각 (KST)</th><th scope="col">방문 ID</th><th scope="col">유입 경로</th><th scope="col">화면</th><th scope="col">행동</th><th scope="col">매물번호</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <button type="button" id="log-more" hidden>이전 기록 더 보기</button>
     </div>
   </section>
-  <section aria-labelledby="log-title">
-    <h2 id="log-title">행동 로그</h2>
-    <p class="hint" id="log-scope"></p>
-    <form id="log-filter">
-      <label for="log-view">보기</label>
-      <select id="log-view" name="view">
-        <option value="visitors">방문자별</option>
-        <option value="log">전체 행동</option>
-      </select>
-      <label for="channel">유입처</label>
-      <select id="channel" name="channel"><option value="">전체</option></select>
-      <label for="event-name">행동</label>
-      <select id="event-name" name="name"><option value="">전체</option></select>
-      <button type="submit">로그 조회</button>
-    </form>
-    <button type="button" id="log-back" hidden>← 필터 목록으로 돌아가기</button>
-    <p id="log-feedback" role="status"></p>
-    <div class="report-table">
-      <table id="activity" hidden aria-labelledby="log-title">
-        <thead><tr><th scope="col">수신 시각 (KST)</th><th scope="col">방문 ID</th><th scope="col">유입 경로</th><th scope="col">화면</th><th scope="col">행동</th><th scope="col">매물번호</th></tr></thead>
-        <tbody></tbody>
-      </table>
+  <section id="panel-inbox" role="tabpanel" aria-labelledby="tab-inbox" tabindex="0" hidden>
+    <div class="surface">
+      <form id="inbox-filter">
+        <label for="status">처리 상태</label>
+        <select id="status" name="status">
+          <option value="">전체</option>
+          <option value="new">신규</option>
+          <option value="in_progress">상담 중</option>
+          <option value="complete">완료</option>
+        </select>
+        <button type="submit" class="btn primary">조회</button>
+      </form>
+      <p id="inbox-feedback" role="status"></p>
+      <ul id="inbox"></ul>
+      <button type="button" id="more" hidden>문의 더 보기</button>
     </div>
-    <button type="button" id="log-more" hidden>이전 기록 더 보기</button>
+  </section>
+  <section id="panel-approval" role="tabpanel" aria-labelledby="tab-approval" tabindex="0" hidden>
+    <div class="surface" id="approval-review">
+      <div id="publication" hidden>
+        <div role="status">
+          <strong id="publication-stage"></strong>
+          <span id="publication-detail"></span>
+        </div>
+        <a href="/cars/#inventory" target="_blank" rel="noopener">운영 매물 보기</a>
+      </div>
+      <p id="approval-result" role="status" hidden></p>
+      <form id="approval-filter">
+        <label for="approval-source">매물 출처</label>
+        <select id="approval-source" name="source" disabled></select>
+      </form>
+      <p id="approval-feedback" role="status"></p>
+      <div class="report-table">
+        <table id="approval-candidates" hidden>
+          <thead><tr><th scope="col">선택</th><th scope="col">매물</th><th scope="col">가격</th><th scope="col">사진</th><th scope="col">상태</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div id="approval-pagination" class="approval-controls" hidden>
+        <button id="approval-prev" type="button">이전</button>
+        <span id="approval-page"></span>
+        <button id="approval-next" type="button">다음</button>
+      </div>
+      <form id="approval-actions" hidden>
+        <label><input id="approval-confirm" type="checkbox"> 해당 매물과 사진, 검증된 ZIP이 있는 성능·상태점검기록부의 공개 권한을 확인했습니다.</label>
+        <div class="approval-controls">
+          <button type="submit" data-scope="listings" data-action="approve" disabled>선택 매물 승인</button>
+          <button type="submit" data-scope="listings" data-action="revoke" disabled>선택 매물 승인 철회</button>
+          <button type="submit" data-scope="source" data-action="approve" disabled>출처 전체 승인</button>
+          <button type="submit" data-scope="source" data-action="revoke" disabled>출처 승인 철회</button>
+        </div>
+      </form>
+    </div>
+  </section>
+  <section id="panel-photos" role="tabpanel" aria-labelledby="tab-photos" tabindex="0" hidden>
+    <div class="surface">
+      <div class="section-heading">
+        <h2 id="photo-exclusions-title">사진이 제외된 매물</h2>
+        <label><span class="sr-only">표시 범위</span>
+          <select id="photo-exclusions-filter">
+            <option value="all">전체</option>
+            <option value="all-photos">사진 전부 제외</option>
+          </select>
+        </label>
+      </div>
+      <p id="photo-exclusions-feedback" role="status"></p>
+      <div class="report-table">
+        <table id="photo-exclusions" hidden aria-labelledby="photo-exclusions-title">
+          <thead><tr><th scope="col">매물</th><th scope="col">제외 / 전체</th><th scope="col">제외 사유</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <button type="button" id="photo-exclusions-more" hidden>매물 더 보기</button>
+    </div>
   </section>
 </main>
 </body>
