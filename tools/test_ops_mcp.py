@@ -158,8 +158,24 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(2, log["errors"]["upload_quota_exhausted"])
         self.assertEqual("무료 등록 한도 소진", log["matched_markers"]["upload_quota_exhausted"])
         self.assertEqual(4, log["metrics"]["uploaded"])
+        self.assertEqual(data["entries"][-2:], log["error_sample"])
         for value in ("private", "secret", "010-", "123가4567", "abcdef"):
             self.assertNotIn(value, str((response, summary)))
+
+    def test_failure_sample_uses_existing_pages_and_tails_safe_spans(self):
+        self.logs.get_log_events.return_value = {"events": [
+            {"timestamp": i * 1000, "message": "TimeoutError: Timeout 30000ms exceeded\n"
+             "waiting for selector #_carManagement > table https://private/?password=secret"}
+            for i in range(1, 10)
+        ]}
+        log = operations.log_summary(dict(JOB, status="FAILED"))["attempt_logs"][0]
+        self.logs.get_log_events.assert_called_once()
+        self.assertEqual(12, len(log["error_sample"]))
+        self.assertEqual(operations.timestamp(4000), log["error_sample"][0]["time"])
+        self.assertEqual(["waiting for selector", "#_carManagement > table"], log["error_sample"][-1]["fragments"])
+        self.assertNotIn("private", str(log))
+        self.assertNotIn("secret", str(log))
+        self.assertNotIn("error_sample", operations.log_summary(JOB)["attempt_logs"][0])
 
     def test_error_log_bounds_and_missing_stream(self):
         job = dict(JOB, status="FAILED", container={})

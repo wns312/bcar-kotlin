@@ -2,6 +2,7 @@
 import os
 import re
 import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 
 KST = timezone(timedelta(hours=9))
@@ -35,6 +36,16 @@ ERRORS = {
     "ERR_TIMED_OUT": "network_timeout",
     "ERR_EMPTY_RESPONSE": "empty_response",
     "ERR_ABORTED": "navigation_aborted",
+    "ERR_HTTP2_PROTOCOL_ERROR": "http2_protocol",
+    "ERR_NETWORK_CHANGED": "network_changed",
+    "ERR_CONNECTION_CLOSED": "connection_closed",
+    "ERR_FAILED": "navigation_failure",
+    "ERR_INVALID_RESPONSE": "invalid_response",
+    "ERR_INTERNET_DISCONNECTED": "internet_disconnected",
+    "ERR_ADDRESS_UNREACHABLE": "address_unreachable",
+    "TimeoutError": "playwright_timeout",
+    "strict mode violation": "selector_ambiguous",
+    "Target page, context or browser has been closed": "browser_closed",
     "Expected a non-empty vehicle list page": "empty_source_page",
     "Empty draft snapshot": "empty_snapshot",
 }
@@ -50,7 +61,15 @@ ERROR_SPAN = re.compile(
     r"Caused by:|Java heap space|GC overhead limit exceeded|"
     r"(?:java\.lang\.)?(?:IllegalStateException|IllegalArgumentException|NullPointerException)|"
     r"PlaywrightException|TargetClosedError|Timeout [0-9]{1,6}ms exceeded|"
-    r"Target page, context or browser has been closed|Execution context was destroyed|"
+    r"Execution context was destroyed|Navigation to|is interrupted by another navigation|"
+    r"Element is not attached to the DOM|element is not visible|element is not stable|"
+    r"intercepts pointer events|waiting for locator|waiting for selector|waiting for navigation|"
+    r"#_carManagement > table|#fallr-button-confirmButton2|/membership/login|/my/car_product/new|"
+    r"/my/car_post/new|/my/car\b|"
+    r"ThrottlingException|ResourceNotFoundException|ProvisionedThroughputExceededException|"
+    r"SdkClientException|SocketTimeoutException|ConnectException|UnknownHostException|"
+    r"SSLHandshakeException|Connection reset|Connection refused|Read timed out|"
+    r"HTTP [45][0-9]{2}\b|Status Code: [45][0-9]{2}\b|"
     r"(?:TargetAdminLogin|SyncUploadedCars|UploadCar|SyncUploadJob|CollectDraftJob|"
     r"CollectDetailJob|AssignCarsJob|JobRunner|DynamoDbCarRepository)\.kt:[0-9]{1,5}\b"
 )
@@ -123,6 +142,13 @@ def log_streams(job):
     return list(dict.fromkeys(c["logStreamName"] for c in containers if c.get("logStreamName")))
 
 
+def project_line(event, line):
+    spans = ERROR_SPAN.findall(line)
+    if spans:
+        return {"time": timestamp(event["timestamp"]), "fragments": spans[:8],
+                "more_fragments": len(spans) > 8}
+
+
 def error_excerpts(logs, stream):
     # Read from the failure end. GetLogEvents returns each page in chronological
     # order even when paging backwards. Empty pages can still advance the cursor.
@@ -132,13 +158,12 @@ def error_excerpts(logs, stream):
         page = logs.get_log_events(**args)
         for event in reversed(page["events"]):
             for line in reversed(event["message"].splitlines()):
-                spans = ERROR_SPAN.findall(line)
-                if not spans:
+                entry = project_line(event, line)
+                if not entry:
                     continue
                 if len(entries) == 30:
                     return {"entries": entries[::-1], "truncated": True}
-                entries.append({"time": timestamp(event["timestamp"]), "fragments": spans[:8],
-                                "more_fragments": len(spans) > 8})
+                entries.append(entry)
         token = page.get("nextBackwardToken")
         if not token or token == args.get("nextToken"):
             return {"entries": entries[::-1], "truncated": False}
@@ -160,11 +185,19 @@ def log_summary(job):
     result = []
     for stream in log_streams(job)[-3:]:
         data = {"source_pages": 0, "errors": {}, "metrics": {}, "truncated": True}
+        # Keep a small sample in the summary for clients with cached tool lists.
+        # Project the pages already fetched; do not make a second CloudWatch pass.
+        sample = deque(maxlen=12)
         args = {"logGroupName": os.environ["LOG_GROUP"], "logStreamName": stream, "startFromHead": True}
         for _ in range(4):
             page = logs.get_log_events(**args)
             for event in page["events"]:
                 message = event["message"]
+                if job["status"] == "FAILED":
+                    for line in message.splitlines():
+                        entry = project_line(event, line)
+                        if entry:
+                            sample.append(entry)
                 if re.search(r"CollectDraftCarList .*?\b\d+ end\s*$", message):
                     data["source_pages"] += 1
                 for marker, label in ERRORS.items():
@@ -185,6 +218,8 @@ def log_summary(job):
                 data["truncated"] = False
                 break
             args["nextToken"] = token
+        if sample:
+            data["error_sample"] = list(sample)
         result.append(data)
     return {**summary(job), "attempt_logs": result}
 
