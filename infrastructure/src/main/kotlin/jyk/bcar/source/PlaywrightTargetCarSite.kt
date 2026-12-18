@@ -20,7 +20,7 @@ class PlaywrightTargetCarSite(
     private val images: CarImageProvider,
 ) : TargetCarSite {
     override suspend fun <T> withSession(user: TargetAdminUser, block: suspend (TargetCarSession) -> T): T =
-        runner.withSession { session ->
+        runner.withSession(uploadBaseUrl = user.baseUrl) { session ->
             session.usePage { page ->
                 TargetAdminLogin(page).doAct(user)
                 block(object : TargetCarSession {
