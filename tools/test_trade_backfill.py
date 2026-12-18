@@ -1,10 +1,13 @@
 import unittest
+from typing import ClassVar
+from unittest.mock import Mock, patch
+
+import trade_chain as chain
 from trade_backfill import parse, update
-from unittest.mock import Mock
 
 
 class TradeTest(unittest.TestCase):
-    car = {
+    car: ClassVar[dict] = {
         "carNumber": "11가1111",
         "detailPageNum": "111",
         "detail": {"presentationNumber": "222"},
@@ -61,18 +64,19 @@ class TradeTest(unittest.TestCase):
         ]:
             self.assertEqual(parse(body.encode(), self.car), code)
 
-    def test_gate_stops_all_sources(self):
-        from trade_backfill import SharedPacing
+    def test_gate_is_local_to_one_source(self):
         from unittest.mock import patch
 
-        with patch("trade_backfill.acquire", return_value=False) as gate:
+        from trade_backfill import SharedPacing
+
+        with patch("trade_backfill.acquire", side_effect=[False, True]) as gate:
             pacing = SharedPacing()
             self.assertFalse(pacing.permit(None, "jym"))
-            self.assertFalse(pacing.permit(None, "pocari"))
-            self.assertEqual(gate.call_count, 1)
+            self.assertTrue(pacing.permit(None, "pocari"))
+            self.assertEqual(gate.call_count, 2)
 
     def test_parts_are_disjoint_and_complete(self):
-        from trade_backfill import segment, SITES, PARTS
+        from trade_backfill import PARTS, SITES, segment
 
         parts = [segment(site, n) for n in range(PARTS) for site in SITES]
         self.assertEqual(
@@ -107,3 +111,117 @@ class TradeTest(unittest.TestCase):
             for k, v in segment("pocari", 7).items():
                 self.assertEqual(v, call.kwargs[k])
             self.assertTrue(call.kwargs["ConsistentRead"])
+
+    def test_resume_on_fresh_batch_after_interruption(self):
+        from trade_backfill import SharedPacing, run
+
+        for outcome in [
+            "ConnectTimeout",
+            "ReadTimeout",
+            "ConnectionError",
+            "empty",
+            "no_detail_small",
+            "http_429",
+            "http_403",
+            "restricted",
+        ]:
+            with (
+                self.subTest(outcome=outcome),
+                patch("builtins.print"),
+                patch("trade_backfill.stopped", return_value=False),
+                patch(
+                    "trade_backfill.read_page", side_effect=[{}, outcome, outcome]
+                ) as read,
+                patch("trade_backfill.update", return_value="saved_direct"),
+            ):
+                pacing = SharedPacing()
+                pacing.permit = Mock(return_value=True)
+                counts, retry, hold = run(
+                    "jym", [self.car] * 5, Mock(), "apply", pacing
+                )
+                self.assertEqual(
+                    read.call_count, 3 if outcome == "no_detail_small" else 2
+                )
+                self.assertTrue(retry)
+                self.assertFalse(pacing.halt.is_set())
+                state = chain.initial(35, 59, False)
+                chain.advance(
+                    state,
+                    {"jym": counts, "pocari": {"saved_broker": 10}},
+                    ["jym"],
+                    {"jym": hold} if hold is not None else {},
+                )
+                self.assertEqual(
+                    (35, ["jym"], 11),
+                    (state["todo"][0], state["pending"], state["saved"]),
+                )
+                if outcome in ("http_403", "restricted", "http_429"):
+                    self.assertEqual([], chain.eligible(state, ["jym", "pocari"]))
+                    chain.advance(state, {}, ["jym"], {})
+                    self.assertEqual({"35": ["jym"]}, state["incomplete"])
+                else:
+                    self.assertEqual(["jym"], chain.eligible(state, ["jym", "pocari"]))
+                    chain.advance(state, {"jym": {"saved_broker": 4}}, [], {})
+                    self.assertEqual(15, state["saved"])
+                self.assertEqual(36, state["todo"][0])
+
+    def test_control_stops_all(self):
+        from trade_backfill import SharedPacing, run
+
+        pacing = SharedPacing()
+        with (
+            patch("trade_backfill.stopped", return_value=True),
+            patch("trade_backfill.read_page") as read,
+            patch("builtins.print"),
+        ):
+            counts, _, _ = run("jym", [self.car], Mock(), "apply", pacing)
+        self.assertTrue(pacing.halt.is_set())
+        self.assertEqual(counts["stopped"], 1)
+        read.assert_not_called()
+
+    def test_backoff_respects_server_window(self):
+        from trade_backfill import retry_after
+
+        state = chain.initial(35, 35, False)
+        with patch("time.time", return_value=100):
+            state["hold"]["jym"] = retry_after("60")
+            self.assertEqual(["pocari"], chain.eligible(state, ["jym", "pocari"]))
+            self.assertEqual(0, retry_after("bad"))
+        with patch("time.time", return_value=161):
+            self.assertEqual(["jym"], chain.eligible(state, ["jym"]))
+
+    @patch("builtins.print")
+    def test_five_idle_batches_stop_only_affected_site_and_progress_resets(self, _):
+        state = chain.initial(35, 59, True)
+        self.assertEqual(state["todo"], list(range(35, 60)) + list(range(35)))
+        for i in range(9):
+            chain.advance(state, {"jym": {"saved_direct": int(i == 3)}}, ["jym"], {})
+        self.assertEqual({"35": ["jym"]}, state["incomplete"])
+        self.assertEqual(36, state["todo"][0])
+        self.assertEqual(["pocari"], chain.eligible(state, ["jym", "pocari"]))
+
+    def test_overflow_requeues_only_affected_source(self):
+        from trade_backfill import bound, check_size
+
+        batch, remaining = bound({"jym": range(230), "pocari": range(225)})
+        self.assertEqual(450, check_size(batch))
+        self.assertEqual({"pocari"}, remaining)
+
+    def test_checkpoint_round_trip_and_missing_history(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, {"GITHUB_OUTPUT": str(Path(folder) / "output")}),
+        ):
+            state = chain.initial(35, 59, True)
+            chain.save(state, folder)
+            with patch("builtins.print"):
+                chain.advance(state, {"jym": {"saved_broker": 10}}, ["jym"], {})
+            chain.save(state, folder)
+            self.assertEqual(state, chain.load(folder))
+            Path(folder, "state-0000.json").unlink()
+            with self.assertRaises(RuntimeError):
+                chain.load(folder)

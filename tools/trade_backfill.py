@@ -1,17 +1,19 @@
-"""One-off, resumable trade-only collection. Never reset detail or submit chained jobs."""
+"""One-off, resumable trade-only collection. Checkpoint only the remaining work."""
 
 import argparse
 import json
 import os
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 import re
 import threading
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from email.utils import parsedate_to_datetime
 
 import boto3
-from botocore.exceptions import ClientError
 import requests
+import trade_chain as chain
+from botocore.exceptions import ClientError
 from bs4 import BeautifulSoup
 
 REGION = "ap-northeast-2"
@@ -34,9 +36,10 @@ MAX_REQUESTS = 450
 def segment(site, part):
     if not 0 <= part < PARTS:
         raise ValueError("Part out of range")
-    return dict(
-        Segment=list(SITES).index(site) * PARTS + part, TotalSegments=len(SITES) * PARTS
-    )
+    return {
+        "Segment": list(SITES).index(site) * PARTS + part,
+        "TotalSegments": len(SITES) * PARTS,
+    }
 
 
 def check_size(rows):
@@ -63,12 +66,12 @@ def parse(data, car):
         if re.search(
             r"접근.{0,8}(차단|제한)|과도한|접속.{0,8}제한|too many requests|forbidden|access denied|captcha|비정상적인|요청.{0,8}제한|인증이 필요",
             html,
-            re.I,
+            re.IGNORECASE,
         ):
             return "restricted"
         if re.search(r"판매.{0,3}(완료|종료)|삭제된|등록되지 않은|존재하지 않", html):
             return "removed"
-        if re.search(r"로그인|login", html, re.I):
+        if re.search(r"로그인|login", html, re.IGNORECASE):
             return "login"
         return "no_detail_small" if len(data) < 4096 else "no_detail"
     top = box.select_one(".carContTop")
@@ -123,7 +126,7 @@ def parse(data, car):
         in {"개인", "개인판매자", "개인소유", "없음", "미확인", "미정", "정보없음"}
     ):
         return "unverified_dealer"
-    return dict(tradeType=trade, sellingDealer=dealer)
+    return {"tradeType": trade, "sellingDealer": dealer}
 
 
 def stopped(cars):
@@ -203,6 +206,17 @@ def update(cars, car, observed):
     return "saved_broker" if observed["tradeType"] == "매매알선" else "saved_direct"
 
 
+def retry_after(value):
+    if not value:
+        return 0
+    try:
+        if value.isdigit():
+            return time.time() + int(value)
+        return parsedate_to_datetime(value).timestamp()
+    except (ValueError, TypeError, OverflowError):
+        return 0
+
+
 def read_page(http, origin, car):
     try:
         url = origin + "/car/carView.html?m_no=" + car["detailPageNum"]
@@ -213,6 +227,8 @@ def read_page(http, origin, car):
             timeout=(15, 15),
             stream=True,
         ) as resp:
+            if resp.status_code in (403, 429):
+                http.resume_at = retry_after(resp.headers.get("Retry-After"))
             if resp.status_code != 200:
                 return "http_" + str(resp.status_code)
             data = bytearray()
@@ -236,7 +252,6 @@ class SharedPacing:
             if self.halt.wait(max(0, self.next_request - time.monotonic())):
                 return False
             if not acquire(refs, site):
-                self.halt.set()
                 return False
             self.next_request = time.monotonic() + 0.52
             return not self.halt.is_set()
@@ -245,6 +260,8 @@ class SharedPacing:
 def run(site, rows, db, mode, pacing):
     cars, refs = db.Table(CARS), db.Table(REFS)
     counts = Counter()
+    retry = False
+    hold = None
     streak = 0
     with requests.Session() as http:
         for i, car in enumerate(rows):
@@ -253,6 +270,7 @@ def run(site, rows, db, mode, pacing):
                 counts["stopped"] += 1
                 break
             if not pacing.permit(refs, site):
+                retry = True
                 counts["paused"] += 1
                 break
             observed = read_page(http, "https://" + SITES[site], car)
@@ -269,31 +287,41 @@ def run(site, rows, db, mode, pacing):
                 outcome = observed
                 streak += 1
             counts[outcome] += 1
+            if outcome in (
+                "http_401",
+                "http_403",
+                "http_429",
+                "SSLError",
+                "restricted",
+                "login",
+            ):
+                # Hand off to a new batch. Never request a denied source again
+                # without an explicit retry window or a reviewed new run.
+                hold = getattr(http, "resume_at", 0)
+                retry = True
+                break
             if (
                 outcome
                 in (
-                    "http_401",
-                    "http_403",
-                    "http_429",
-                    "SSLError",
-                    "restricted",
-                    "login",
+                    "ConnectTimeout",
+                    "ReadTimeout",
+                    "ConnectionError",
+                    "ChunkedEncodingError",
+                    "empty",
                 )
-                or (
-                    outcome in ("empty", "no_detail", "no_detail_small") and streak >= 2
-                )
+                or outcome in ("no_detail", "no_detail_small")
+                and streak >= 2
+                or outcome in ("http_500", "http_502", "http_503", "http_504")
                 or streak >= 8
-                or (outcome == "ConnectTimeout" and streak >= 2)
             ):
-                pacing.halt.set()
-                counts["halted"] += 1
+                retry = True
                 break
             if (i + 1) % 250 == 0:
                 print(
                     "TRADE progress", site, i + 1, len(rows), dict(counts), flush=True
                 )
     print("TRADE final", site, len(rows), dict(counts), flush=True)
-    return counts
+    return counts, retry, hold
 
 
 def scan(db, site, mode, part):
@@ -321,26 +349,45 @@ def scan(db, site, mode, part):
         args["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
 
+def bound(rows):
+    # A large part is resumed from the DB in the next batch.
+    capacity = MAX_REQUESTS
+    batch = {}
+    overflow = set()
+    for site, items in rows.items():
+        batch[site] = items[:capacity]
+        capacity -= len(batch[site])
+        if len(items) > len(batch[site]):
+            overflow.add(site)
+    return batch, overflow
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("pilot", "apply"))
-    parser.add_argument("--part", type=int, required=True, choices=range(PARTS))
     args = parser.parse_args()
     mode = args.mode
+    state = chain.load("checkpoint")
+    if not state["todo"]:
+        print("TRADE no pending batches")
+        return
+    part = state["todo"][0]
+    targets = state["pending"] or list(SITES)
+    chain.wait_for_window(state)
+    allowed = chain.eligible(state, SITES)
     if (
         boto3.client("sts", region_name=REGION).get_caller_identity()["Account"]
         != "313736530215"
     ):
         raise RuntimeError("Wrong account")
     dbs = {
-        site: boto3.Session(region_name=REGION).resource("dynamodb") for site in SITES
+        site: boto3.Session(region_name=REGION).resource("dynamodb") for site in targets
     }
-
     pacing = SharedPacing()
 
     def worker(site):
         try:
-            return run(site, rows[site], dbs[site], mode, pacing)
+            return run(site, batch[site], dbs[site], mode, pacing)
         except Exception:
             pacing.halt.set()
             raise
@@ -348,29 +395,36 @@ def main():
     with ThreadPoolExecutor(max_workers=len(SITES)) as pool:
         rows = dict(
             zip(
-                SITES,
-                pool.map(lambda site: scan(dbs[site], site, mode, args.part), SITES),
+                targets,
+                pool.map(lambda site: scan(dbs[site], site, mode, part), targets),
             )
         )
-        planned = check_size(rows)
-        print("TRADE plan", args.part, planned, flush=True)
-        total = sum(pool.map(worker, SITES), Counter())
+        total_planned = sum(map(len, rows.values()))
+        batch, remaining = bound({site: rows[site] for site in allowed})
+        remaining.update(site for site in targets if site not in allowed and rows[site])
+        planned = check_size(batch)
+        print("TRADE plan", part, planned, "outstanding", total_planned, flush=True)
+        outcomes = dict(zip(batch, pool.map(worker, batch)))
+    results = {site: result[0] for site, result in outcomes.items()}
+    remaining.update(site for site, (_, retry, _) in outcomes.items() if retry)
+    holds = {site: hold for site, (_, _, hold) in outcomes.items() if hold is not None}
+    total = sum(results.values(), Counter())
     saved = total["saved_broker"] + total["saved_direct"]
-    print("TRADE total", args.part, planned, dict(total))
+    print("TRADE total", part, planned, dict(total), flush=True)
+    if total["stopped"] or (mode == "pilot" and (remaining or (planned and not saved))):
+        raise SystemExit("Collection stopped or pilot incomplete")
+    for site, counts in results.items():
+        if counts["http_429"] and not holds.get(site):
+            holds[site] = time.time() + 60 * 2 ** state["idle"].get(site, 0)
+    chain.advance(state, results, sorted(remaining), holds)
+    chain.save(state, "checkpoint")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
             print(
-                f"구간 {args.part} · 대상 {planned}대 · 보완 {saved}대 · 미처리 {planned - saved}대",
+                f"구간 {part} · 대상 {total_planned}대 · 저장 {saved}대 · 이번 실행 누적 {state['saved']}대",
                 file=summary,
             )
             print("\n`" + json.dumps(dict(total), sort_keys=True) + "`", file=summary)
-    if (
-        total["halted"]
-        or total["paused"]
-        or total["stopped"]
-        or (planned and not saved)
-    ):
-        raise SystemExit("Incomplete run. Check aggregate results before proceeding.")
 
 
 if __name__ == "__main__":

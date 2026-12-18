@@ -16,6 +16,10 @@ on:
         description: Last part, inclusive (0-59)
         type: number
         default: 0
+      catch_up:
+        description: Also check missing records before the first part after the specified range
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -26,21 +30,25 @@ jobs:
     if: github.ref == 'refs/heads/ops/trade-backfill-20261217'
     runs-on: ubuntu-latest
     outputs:
-      parts: ${{ steps.plan.outputs.parts }}
+      slots: ${{ steps.plan.outputs.slots }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - id: plan
         env:
           FIRST: ${{ inputs.first }}
           LAST: ${{ inputs.last }}
           MODE: ${{ inputs.mode }}
-        shell: python
-        run: |
-          import json, os
-          first,last = int(os.environ['FIRST']),int(os.environ['LAST'])
-          if not (0 <= first <= last < 60) or (os.environ["MODE"] != "apply" and first != last):
-              raise SystemExit("Invalid part range")
-          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
-              print("parts="+json.dumps(list(range(first,last+1))),file=out)
+          CATCH_UP: ${{ inputs.catch_up }}
+        run: python tools/trade_chain.py plan
+      - uses: actions/upload-artifact@v4
+        if: inputs.mode != 'audit'
+        with: &checkpoint
+          name: trade-${{ github.run_attempt }}-${{ steps.plan.outputs.seq }}
+          path: ${{ steps.plan.outputs.file }}
+          if-no-files-found: error
+          retention-days: 2
   trade:
     needs: plan
     if: inputs.mode != 'audit'
@@ -51,11 +59,16 @@ jobs:
       max-parallel: 1
       fail-fast: true
       matrix:
-        part: ${{ fromJSON(needs.plan.outputs.parts) }}
-    steps:
+        slot: ${{ fromJSON(needs.plan.outputs.slots) }}
+    steps: &collect
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with: &history
+          pattern: trade-${{ github.run_attempt }}-*
+          path: checkpoint
+          merge-multiple: true
       - run: python -m pip install -q boto3 requests beautifulsoup4 lxml
       - run: PYTHONPATH=tools python -m unittest tools/test_trade_backfill.py
       - uses: aws-actions/configure-aws-credentials@v4
@@ -63,15 +76,43 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
-          allowed-account-ids: '313736530215'
-      - name: Collect one bounded part of active listings
+      - name: Collect next bounded batch
+        id: plan
         env:
           MODE: ${{ inputs.mode }}
-          PART: ${{ matrix.part }}
-        run: python -u tools/trade_backfill.py "$MODE" --part "$PART"
+        run: python -u tools/trade_backfill.py "$MODE"
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.file != ''
+        with: *checkpoint
+  extra_plan:
+    needs: trade
+    if: inputs.mode == 'apply'
+    runs-on: ubuntu-latest
+    outputs:
+      slots: ${{ steps.plan.outputs.slots }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with: *history
+      - id: plan
+        run: python tools/trade_chain.py next
+  extra:
+    needs: extra_plan
+    if: needs.extra_plan.outputs.slots != '[]' && needs.extra_plan.outputs.slots != ''
+    environment: prod
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        slot: ${{ fromJSON(needs.extra_plan.outputs.slots) }}
+    steps: *collect
   audit:
     if: always() && needs.plan.result == 'success'
-    needs: [plan, trade]
+    needs: [plan, trade, extra_plan, extra]
     environment: prod
     timeout-minutes: 15
     runs-on: ubuntu-latest
@@ -85,6 +126,11 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
-          allowed-account-ids: '313736530215'
       - name: Count active trade metadata only
         run: python tools/trade_audit.py
+      - uses: actions/download-artifact@v4
+        if: inputs.mode == 'apply'
+        with: *history
+      - name: Verify all segments finished
+        if: inputs.mode == 'apply'
+        run: python tools/trade_chain.py verify
