@@ -61,7 +61,7 @@
     </div>
   </div>
   <section id="panel-reports" role="tabpanel" aria-labelledby="tab-reports" tabindex="0">
-    <dl id="totals">
+    <dl id="totals" class="metrics">
       <div><dt>방문 수<svg class="icon" aria-hidden="true"><use href="#i-users"/></svg></dt><dd><strong>—</strong><span>회</span></dd></div>
       <div><dt>페이지 조회<svg class="icon" aria-hidden="true"><use href="#i-views"/></svg></dt><dd><strong>—</strong><span>회</span></dd></div>
       <div><dt>매물 상세 조회<svg class="icon" aria-hidden="true"><use href="#i-car"/></svg></dt><dd><strong>—</strong><span>회</span></dd></div>
@@ -112,28 +112,71 @@
     </section>
   </section>
   <section id="panel-acquisition" role="tabpanel" aria-labelledby="tab-acquisition" tabindex="0" hidden>
-    <section class="surface">
-      <h2 id="acquisition-title">경로별 방문과 상담</h2>
-      <p class="hint">방문이 많은 상위 50개 경로입니다. 같은 탭에서 30분간 활동이 없으면 다음 활동을 새 방문으로 집계합니다.</p>
+    <form id="source-filters">
+      <label>유입 유형<select id="source-kind" name="kind">
+        <option value="">전체 유형</option>
+        <option value="search">검색</option><option value="social">소셜·메신저</option>
+        <option value="referral">외부 링크</option><option value="ads">광고</option>
+        <option value="email">이메일</option><option value="qr">QR</option>
+        <option value="ai">AI 링크</option><option value="campaign">기타 캠페인</option>
+        <option value="direct">직접·미확인</option>
+      </select></label>
+      <label>첫 화면<select id="source-entry" name="entry">
+        <option value="">모든 화면</option>
+        <option value="home">홈</option><option value="inventory">전체 매물</option>
+        <option value="detail">매물 상세</option><option value="saved">관심 매물</option>
+      </select></label>
+      <button type="reset" class="text-link">필터 초기화</button>
+    </form>
+    <dl class="metrics" id="source-metrics">
+      <div><dt>방문자 수<svg class="icon" aria-hidden="true"><use href="#i-users"/></svg></dt><dd><strong>—</strong><span>명</span></dd></div>
+      <div><dt>방문 수<svg class="icon" aria-hidden="true"><use href="#i-views"/></svg></dt><dd><strong>—</strong><span>회</span></dd></div>
+      <div><dt>AI 링크 유입<svg class="icon" aria-hidden="true"><use href="#i-source"/></svg></dt><dd><strong>—</strong><span>회</span></dd></div>
+      <div><dt>상담 전환율<svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg></dt><dd><strong>—</strong></dd></div>
+    </dl>
+    <section class="surface traffic">
+      <div class="section-heading">
+        <h2 id="acquisition-title">유입 분석</h2>
+        <div id="source-view" role="group" aria-label="분석 기준">
+          <button type="button" data-group="source" aria-pressed="true">출처</button>
+          <button type="button" data-group="type" aria-pressed="false">유형</button>
+          <button type="button" data-group="entry" aria-pressed="false">첫 화면</button>
+          <button type="button" data-group="campaign" aria-pressed="false">캠페인</button>
+          <button type="button" data-group="paths" aria-pressed="false">방문 경로</button>
+        </div>
+      </div>
+      <button type="button" id="source-back" class="text-link" hidden></button>
+      <p id="source-feedback" role="status"></p>
       <div class="report-table">
         <table id="acquisition" hidden aria-labelledby="acquisition-title">
-          <thead><tr><th scope="col">유입처</th><th scope="col">유형</th><th scope="col">캠페인</th><th scope="col">방문</th><th scope="col">페이지 조회</th><th scope="col">상담창 열기</th><th scope="col">실제 접수</th></tr></thead>
+          <thead><tr></tr></thead>
           <tbody></tbody>
         </table>
       </div>
-      <p id="acquisition-empty" class="empty" hidden>유입 경로가 기록된 방문이 없습니다.</p>
+      <div id="source-pager" hidden>
+        <button id="source-prev" type="button">이전</button>
+        <span></span>
+        <button id="source-next" type="button">다음</button>
+      </div>
+      <p class="hint" id="source-help"></p>
+      <details class="traffic-guide">
+        <summary>유입 경로와 전환율 집계 기준</summary>
+        <p>방문자는 30일 익명 브라우저 ID로 구분하며, ID가 없는 과거 방문은 각각 한 명으로 셉니다. 같은 사람이 여러 출처를 이용하면 각 출처에 집계됩니다.</p>
+        <p>30분간 활동이 없거나 새 외부 유입이 확인되면 새 방문으로 셉니다. 상담 전환율은 해당 기간에 실제 접수가 한 번 이상 있었던 방문의 비율입니다.</p>
+        <p>링크의 UTM 태그, 광고 식별자 유무, 외부 도메인을 이용합니다. 출처가 전달되지 않으면 직접·미확인으로 표시합니다. AI 링크를 통해 들어온 브라우저 방문과 자동 요청은 구분합니다.</p>
+      </details>
     </section>
-    <section class="surface">
-      <h2 id="agents-title">AI·봇 요청</h2>
-      <p class="hint">브라우저 방문과 별도로 집계합니다. 요청 주체는 User-Agent를 기준으로 추정합니다.</p>
+    <details class="surface agent-report">
+      <summary>자동 요청 <span>AI·봇</span><strong id="agent-count"></strong></summary>
+      <p class="hint">선택 기간의 전체 자동 요청입니다. 브라우저 유입 필터와 방문 수에서 제외하며, 요청 주체는 User-Agent로 추정합니다.</p>
       <div class="report-table">
-        <table id="agents" hidden aria-labelledby="agents-title">
+        <table id="agents" hidden aria-label="AI와 봇의 요청">
           <thead><tr><th scope="col">요청 주체</th><th scope="col">홈·목록</th><th scope="col">매물 상세</th><th scope="col">전체 요청</th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
       <p id="agents-empty" class="empty" hidden>이 기간에 식별된 AI·봇 요청이 없습니다.</p>
-    </section>
+    </details>
   </section>
   <section id="panel-log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden>
     <div class="surface">

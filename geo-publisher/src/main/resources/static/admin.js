@@ -16,6 +16,8 @@
     consultation_open: '상담창 열기', consultation_submit: '제출 시도', consultation_received: '실제 접수'
   };
   const channels = {
+    x: 'X', threads: 'Threads', linkedin: 'LinkedIn', tiktok: '틱톡', reddit: 'Reddit', band: '밴드',
+    duckduckgo: 'DuckDuckGo', yahoo: '야후', nate: '네이트', zum: '줌', grok: 'Grok', deepseek: 'DeepSeek',
     direct: '직접·미확인', naver: '네이버', google: '구글', daum: '다음', bing: '빙', kakao: '카카오',
     instagram: '인스타그램', facebook: '페이스북', youtube: '유튜브', chatgpt: 'ChatGPT',
     gemini: 'Gemini', claude: 'Claude', copilot: 'Copilot', pickle: '피클', perplexity: 'Perplexity', external: '기타 외부 사이트', other: '기타 캠페인'
@@ -181,8 +183,7 @@
     });
     user.append(link);
     if (item.visitOnly) user.append(element('small', '단일 방문'));
-    const origin = element('td', channels[item.channel]);
-    origin.append(element('small', [media[item.medium], item.campaign].filter(Boolean).join(' · ')));
+    const origin = originCell(item);
     const action = element('td', events[item.name]);
     action.append(element('small', pages[item.page]));
     line.append(element('td', logTime.format(item.receivedAt)), user, origin,
@@ -210,8 +211,7 @@
       }
     }
     const agent = item.name === 'agent_view';
-    const origin = element('td', agent ? agentLabel(item.detail) : channels[item.channel] ?? '정보 없음');
-    if (item.medium) origin.append(element('small', [media[item.medium], item.campaign].filter(Boolean).join(' · ')));
+    const origin = agent ? element('td', agentLabel(item.detail)) : originCell(item);
     const action = element('td', events[item.name] ?? item.name);
     if (!agent && item.detail) action.append(element('small', details[item.detail]));
     line.append(element('td', logTime.format(item.receivedAt)), visit, origin,
@@ -233,7 +233,7 @@
     labels.forEach((label, index) => { activityHead.cells[index].textContent = label; });
     logForm.hidden = Boolean(selectedVisit || selectedVisitor);
     logBack.hidden = !logForm.hidden;
-    logBack.textContent = selectedVisitor && selectedVisit ? '← 방문자 기록으로' : '← 목록으로';
+    logBack.textContent = selectedVisit?.fromAcquisition ? '← 유입 경로로' : selectedVisitor && selectedVisit ? '← 방문자 기록으로' : '← 목록으로';
     if (selectedVisitor) {
       query.set('visitor', selectedVisitor.visitorId);
       scope.push('방문자 ' + selectedVisitor.visitorId.slice(0, 8));
@@ -290,6 +290,11 @@
     loadLog();
   });
   logBack.addEventListener('click', () => {
+    if (selectedVisit?.fromAcquisition) {
+      selectedVisit = null;
+      location.hash = '/acquisition';
+      return;
+    }
     if (selectedVisit) selectedVisit = null;
     else selectedVisitor = null;
     loadLog();
@@ -335,12 +340,13 @@
 
   function renderSources(sources, visits) {
     const grouped = new Map();
-    for (const {channel, visits} of sources) {
-      grouped.set(channel, (grouped.get(channel) ?? 0) + visits);
+    for (const item of sources) {
+      const name = sourceName(item);
+      grouped.set(name, (grouped.get(name) ?? 0) + item.visits);
     }
     const sorted = [...grouped].sort((a, b) => b[1] - a[1]);
-    const parts = sorted.slice(0, 5).map(([channel, count]) => [channels[channel], count]);
-    // The API returns at most 50 campaign rows. Keep the denominator equal to all visits.
+    const parts = sorted.slice(0, 5);
+    // Include the long tail in the total even when only the top sources are returned.
     if (parts.reduce((sum, [, n]) => sum + n, 0) < visits) {
       const top = parts.slice(0, 4);
       parts.splice(4, parts.length, ['그 외 경로', visits - top.reduce((sum, [, n]) => sum + n, 0)]);
@@ -410,6 +416,208 @@
     $('#listing-empty').hidden = !table.hidden;
   }
 
+  const sourceForm = $('#source-filters');
+  const sourceViews = $('#source-view');
+  const sourceTable = $('#acquisition');
+  const sourceBack = $('#source-back');
+  const sourcePager = $('#source-pager');
+  const kinds = Object.fromEntries([...$('#source-kind').options].map(option => [option.value, option.text]));
+  const signals = {utm: 'UTM', ad: '광고 링크', referral: '외부 도메인', direct: '출처 단서 없음'};
+  const dimensions = {source: '출처', type: '유입 유형', entry: '첫 화면', campaign: '캠페인', paths: '방문 경로'};
+  let group = 'source';
+  let sourcePage = 0;
+  let drill;
+  let trafficRequest;
+
+  function conversion(row) {
+    return row.visits ? (row.converted / row.visits * 100).toLocaleString('ko-KR', {maximumFractionDigits: 2}) + '%' : '—';
+  }
+
+  function sourceName(row) {
+    const key = row.sourceKey ?? row.sourceTag ?? (row.signal === 'referral' ? row.referrerHost : null);
+    return !key || key === row.channel ? channels[row.channel] ?? '정보 없음' : key;
+  }
+
+  function providerLabel(row) {
+    return !['external', 'other'].includes(row.channel) && sourceName(row) !== channels[row.channel] ? channels[row.channel] : '';
+  }
+
+  function originCell(row) {
+    const title = sourceName(row);
+    const cell = element('td', title, 'origin');
+    const extra = [providerLabel(row), row.mediumTag ?? media[row.medium], row.campaign];
+    if (row.referrerHost && row.referrerHost !== title) extra.push(row.referrerHost);
+    if (row.entryPage) extra.push('첫 화면 ' + pages[row.entryPage]);
+    cell.append(element('small', extra.filter(Boolean).join(' · ')));
+    return cell;
+  }
+
+  function addPathRow(item) {
+    const row = document.createElement('tr');
+    const title = sourceName(item);
+    const origin = element('th', title);
+    const evidence = signals[item.signal] ?? (item.channel === 'direct' ? signals.direct : '기존 분류');
+    const kind = kinds[item.kind] ?? media[item.medium];
+    origin.append(element('small', [providerLabel(item), evidence, kind !== title && kind].filter(Boolean).join(' · ')));
+    if (item.referrerHost && item.referrerHost !== title) origin.append(element('small', item.referrerHost));
+    const medium = element('td', item.mediumTag ?? media[item.medium]);
+    medium.append(element('small', item.campaign ?? '캠페인 없음'));
+    const path = element('td', '', 'journey');
+    const steps = [{page: item.entryPage, listingId: item.entryListing}, ...item.nextPages];
+    steps.forEach((step, index) => {
+      if (index) path.append(' → ');
+      const label = pages[step.page];
+      if (step.listingId) {
+        const link = listingLink(step.listingId);
+        link.title = '매물번호 ' + step.listingId;
+        link.textContent = label + ' ' + step.listingId.slice(0, 7) + (step.listingId.length > 7 ? '…' : '');
+        path.append(link);
+      } else path.append(label);
+    });
+    if (item.views > steps.length) path.append(' …');
+    const visit = element('td', logTime.format(item.startedAt));
+    visit.append(element('small', item.visitId.slice(0, 8)));
+    const action = document.createElement('td');
+    const logs = element('button', '행동 보기', 'text-link');
+    logs.type = 'button';
+    logs.addEventListener('click', () => {
+      selectedVisitor = null;
+      selectedVisit = {...item, fromAcquisition: true};
+      location.hash = '/log';
+    });
+    action.append(logs);
+    row.append(origin, medium, visit, path, element('td', format(item.receipts)), action);
+    sourceTable.tBodies[0].append(row);
+  }
+
+  function addSourceRow(item) {
+    const row = document.createElement('tr');
+    const labels = {source: sourceName(item), type: kinds[item.kind] ?? '미확인',
+      entry: pages[item.entryPage], campaign: item.campaign ?? '캠페인 없음'};
+    const label = labels[group];
+    const origin = element('th', label);
+    if (group === 'source') {
+      const detail = [providerLabel(item), kinds[item.kind]].filter(value => value && value !== label).join(' · ');
+      if (detail) origin.append(element('small', detail));
+    }
+    row.append(origin);
+    for (const field of ['visitors', 'visits', 'views', 'opens', 'receipts']) row.append(element('td', format(item[field])));
+    row.append(element('td', conversion(item)));
+    const action = document.createElement('td');
+    const show = element('button', '경로 보기', 'text-link');
+    show.type = 'button';
+    show.setAttribute('aria-label', label + ' 방문 경로 보기');
+    show.addEventListener('click', () => {
+      const filters = {source: {source: item.sourceKey, channel: item.channel, kind: item.kind},
+        type: {kind: item.kind}, entry: {entry: item.entryPage}, campaign: {campaign: item.campaign ?? '-'}};
+      drill = {label, group, page: sourcePage, filters: filters[group]};
+      group = 'paths';
+      sourcePage = 0;
+      loadTraffic();
+      window.scrollTo(0, 0);
+      sourceBack.focus({preventScroll: true});
+    });
+    action.append(show);
+    row.append(action);
+    sourceTable.tBodies[0].append(row);
+  }
+
+  function renderAgents(agents) {
+    const table = $('#agents');
+    table.tBodies[0].replaceChildren();
+    for (const item of agents) {
+      const line = document.createElement('tr');
+      line.append(element('th', agentLabel(item.agent)));
+      for (const value of [item.count - item.listings, item.listings, item.count]) line.append(element('td', format(value)));
+      table.tBodies[0].append(line);
+    }
+    labelCells(table);
+    table.hidden = !agents.length;
+    $('#agents-empty').hidden = !table.hidden;
+    $('#agent-count').textContent = format(agents.reduce((sum, row) => sum + row.count, 0)) + '건';
+  }
+
+  async function loadTraffic() {
+    trafficRequest?.abort();
+    const controller = new AbortController();
+    trafficRequest = controller;
+    const query = filterQuery(sourceForm);
+    query.set('days', period.value);
+    query.set('view', 'acquisition');
+    query.set('group', group);
+    query.set('page', sourcePage);
+    if (drill) for (const [key, value] of Object.entries(drill.filters)) query.set(key, value);
+    for (const button of sourceViews.children) button.setAttribute('aria-pressed', String(button.dataset.group === group));
+    const note = $('#source-feedback');
+    note.textContent = '유입 경로를 불러오고 있습니다.';
+    sourceBack.hidden = !drill;
+    sourceBack.textContent = drill ? '← ' + drill.label + ' · ' + dimensions[drill.group] + ' 목록으로' : '';
+    sourceTable.hidden = sourcePager.hidden = true;
+    $('#source-help').textContent = '';
+    const metrics = $('#source-metrics').querySelectorAll('strong');
+    metrics.forEach(node => { node.textContent = '—'; });
+    try {
+      const result = await api('events?' + query, {signal: controller.signal});
+      if (controller.signal.aborted) return;
+      const {totals, rows} = result;
+      const values = [format(totals.visitors), format(totals.visits), format(totals.aiVisits), conversion(totals)];
+      metrics.forEach((node, i) => { node.textContent = values[i]; });
+      const paths = group === 'paths';
+      const labels = paths ? ['출처 · 근거', '매체 · 캠페인', '방문 시작 (KST)', '화면 이동 순서', '접수', '상세']
+        : [dimensions[group], '방문자', '방문', '페이지 조회', '상담창 열기', '실제 접수', '전환율', '방문 경로'];
+      sourceTable.tHead.rows[0].replaceChildren(...labels.map(label => element('th', label)));
+      sourceTable.tBodies[0].replaceChildren();
+      sourceTable.classList.toggle('paths', paths);
+      rows.forEach(paths ? addPathRow : addSourceRow);
+      labelCells(sourceTable);
+      sourceTable.hidden = !rows.length;
+      sourcePager.hidden = !sourcePage && !result.hasMore;
+      $('#source-pager span').textContent = (sourcePage + 1) + '페이지';
+      $('#source-prev').disabled = sourcePage === 0;
+      $('#source-next').disabled = !result.hasMore;
+      note.textContent = rows.length ? '' : '조건에 맞는 방문이 없습니다.';
+      $('#source-help').textContent = paths
+        ? '최근 활동순으로 첫 화면부터 최대 6개 화면을 표시합니다. 행동 보기에서 방문별 상세 기록을 확인할 수 있습니다.'
+        : '경로 보기를 누르면 방문별 첫 화면과 이후 이동 순서를 확인할 수 있습니다.';
+      renderAgents(result.agents);
+      $('.agent-report').hidden = false;
+    } catch (code) {
+      if (controller.signal.aborted) return;
+      note.textContent = feedback(code);
+      $('.agent-report').hidden = true;
+    }
+  }
+
+  function changeGroup(next) {
+    group = next;
+    drill = null;
+    sourcePage = 0;
+    loadTraffic();
+  }
+
+  sourceViews.addEventListener('click', event => {
+    if (event.target.dataset.group) changeGroup(event.target.dataset.group);
+  });
+  sourceForm.addEventListener('change', () => changeGroup(group));
+  sourceForm.addEventListener('reset', event => {
+    event.preventDefault();
+    $('#source-kind').value = $('#source-entry').value = '';
+    changeGroup('source');
+  });
+  sourceBack.addEventListener('click', () => {
+    group = drill.group;
+    sourcePage = drill.page;
+    drill = null;
+    loadTraffic();
+  });
+  for (const [id, delta] of [['#source-prev', -1], ['#source-next', 1]]) {
+    $(id).addEventListener('click', () => {
+      sourcePage += delta;
+      loadTraffic();
+      window.scrollTo(0, 0);
+    });
+  }
+
   let reportUpdated = 0;
   async function loadReport() {
     reportRequest?.abort();
@@ -420,8 +628,6 @@
     if (listingFilter) query.set('listing', listingFilter);
     reportUpdated = 0;
     note.textContent = '방문 데이터를 불러오고 있습니다.';
-    const sources = $('#acquisition');
-    const agents = $('#agents');
     $('#main').setAttribute('aria-busy', 'true');
     try {
       const result = await api('events?' + query, {signal: controller.signal});
@@ -431,32 +637,7 @@
         totals.listing_view, totals.consultation_received];
       $('#totals').querySelectorAll('strong').forEach((value, i) => { value.textContent = format(metrics[i]); });
       renderActions(totals);
-      renderSources(result.acquisition, result.status.visits);
-      sources.tBodies[0].replaceChildren();
-      for (const source of result.acquisition) {
-        const row = document.createElement('tr');
-        row.append(element('th', channels[source.channel]), element('td', media[source.medium]),
-          element('td', source.campaign ?? '—'));
-        for (const value of [source.visits, source.views, source.opens, source.receipts]) {
-          row.append(element('td', format(value)));
-        }
-        sources.tBodies[0].append(row);
-      }
-      sources.hidden = !result.acquisition.length;
-      $('#acquisition-empty').hidden = !sources.hidden;
-      agents.tBodies[0].replaceChildren();
-      for (const item of result.agents) {
-        const line = document.createElement('tr');
-        line.append(element('th', agentLabel(item.agent)));
-        for (const value of [item.count - item.listings, item.listings, item.count]) {
-          line.append(element('td', format(value)));
-        }
-        agents.tBodies[0].append(line);
-      }
-      agents.hidden = !result.agents.length;
-      $('#agents-empty').hidden = !agents.hidden;
-      labelCells(sources);
-      labelCells(agents);
+      renderSources(result.topSources ?? result.acquisition, result.status.visits);
       renderListings(result.listings);
       $('#listing-caption').textContent = listingFilter ? '선택한 매물의 건수' : '활동 건수 상위 25개 매물 · 상세 조회순';
       const last = result.status.lastReceivedAt;
@@ -469,9 +650,7 @@
       if (!controller.signal.aborted) {
         reportRequest = null;
         $('#main').setAttribute('aria-busy', 'false');
-        for (const panel of [$('#panel-reports'), $('#panel-acquisition')]) {
-          panel.classList.toggle('unavailable', !reportUpdated);
-        }
+        $('#panel-reports').classList.toggle('unavailable', !reportUpdated);
       }
     }
   }
@@ -751,8 +930,10 @@
 
   function refresh(force = false) {
     switch (activeTab) {
-      case 'reports':
       case 'acquisition':
+        loadTraffic();
+        break;
+      case 'reports':
         if (force || (!reportRequest && Date.now() - reportUpdated > 60000)) loadReport();
         break;
       case 'inbox':
@@ -789,9 +970,11 @@
     }
     const reports = next === 'reports' || next === 'acquisition';
     $('#period-field').hidden = !reports && next !== 'log';
-    $('#report-feedback').hidden = !reports;
+    $('#report-feedback').hidden = next !== 'reports';
     $('#page-title').textContent = selected.textContent;
     document.title = selected.textContent + ' | BCAR 관리자 대시보드';
+    if (previous === 'acquisition') trafficRequest?.abort();
+    if (previous === 'log' && selectedVisit?.fromAcquisition) selectedVisit = null;
     if (previous === 'approval') approvals.pause();
     if (previous) selected.focus({preventScroll: true});
     refresh();
@@ -807,6 +990,7 @@
     tabs[(next + tabs.length) % tabs.length].click();
   });
   period.addEventListener('change', () => {
+    sourcePage = 0;
     reportUpdated = 0;
     reportRequest?.abort();
     reportRequest = null;

@@ -63,7 +63,7 @@ before(async () => {
   await migrate(db);
 });
 
-async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql"]) {
+async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql", "0004_acquisition.sql"]) {
   for (const file of files) {
     const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8");
     const statements = sql.replace(/^--.*$/gm, "").trim().split(/;\s*\n(?=CREATE |DROP |ALTER |INSERT )/);
@@ -541,7 +541,12 @@ test("migration preserves historical receipts and events without inferring visit
     received_at FROM events ORDER BY received_at`).all()).results;
   const before = await history();
   assert.equal(before.length, 2);
-  await migrate(legacy, ["0002_visits.sql"]);
+  await migrate(legacy, ["0002_visits.sql", "0003_visitors.sql"]);
+  await legacy.prepare(`INSERT INTO visits (id, channel, medium, entry_page, created_at)
+    VALUES ('legacy', 'google', 'search', 'home', 75)`).run();
+  await migrate(legacy, ["0004_acquisition.sql"]);
+  assert.deepEqual(await legacy.prepare("SELECT channel, source_tag, medium_tag, referrer_host, signal FROM visits").first(),
+    { channel: "google", source_tag: null, medium_tag: null, referrer_host: null, signal: null });
   assert.deepEqual(await history(), before);
   assert.equal(await legacy.prepare("SELECT COUNT(visit_id) AS n FROM events").first("n"), 0);
   assert.equal(await legacy.prepare("SELECT receipt FROM consultations").first("receipt"), "old-receipt");
@@ -580,4 +585,78 @@ test("visitor groups show the last matching action across visits and paginate wi
   assert.equal(page2.visitors.length, 2);
   assert.equal(page2.next, null);
   assert.equal(new Set([...page1.visitors, ...page2.visitors].map(v => v.visitorId)).size, 32);
+});
+
+test("acquisition separates referrals, tagged campaigns and AI links from crawlers and counts converted visits", async () => {
+  const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const path = host + "/api/admin/events?view=acquisition";
+  const read = async (query: string) => {
+    const response = await runtime.dispatchFetch(path + query, { headers });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const first = {
+    id: crypto.randomUUID(), visitorId: crypto.randomUUID(), channel: "external", medium: "referral",
+    signal: "referral", referrerHost: "partner.example", entryPage: "home", step: 1,
+  };
+  const send = (visit: typeof first, page = "home") => post("/api/events", {
+    id: crypto.randomUUID(), name: page === "detail" ? "listing_view" : "page_view",
+    version: 2, page, listingId: page === "detail" ? otherListing : undefined, visit,
+  });
+  for (const invalid of [
+    { referrerHost: "https://news.example/a?test" }, { referrerHost: "192.168.1.1" }, { sourceTag: inquiry.contact },
+    { mediumTag: "01012345678" }, { signal: "unknown" }, { referrerHost: "login.cloudflareaccess.com" },
+  ]) assert.equal((await send({ ...first, ...invalid })).status, 400);
+  assert.equal((await send(first)).status, 202);
+  assert.equal((await send({ ...first, step: 3 }, "detail")).status, 202);
+  assert.equal((await send({ ...first, step: 2, referrerHost: "late.example" }, "inventory")).status, 202);
+  const second = { ...first, id: crypto.randomUUID(), channel: "other", medium: "email", sourceTag: "partner_news",
+    mediumTag: "newsletter", signal: "utm", campaign: "bcar-partner", entryPage: "detail", entryListing: otherListing };
+  assert.equal((await send(second, "detail")).status, 202);
+  for (const step of [2, 3]) {
+    const res = await runtime.dispatchFetch(host + "/api/consultations", {
+      method: "POST", body: JSON.stringify({ ...inquiry, listingId: otherListing }),
+      headers: { Origin: host, "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID(),
+        "X-Geo-Visit": JSON.stringify({ ...second, step }) },
+    });
+    assert.equal(res.status, 201);
+  }
+  const ai = { ...first, id: crypto.randomUUID(), channel: "gemini", medium: "ai", referrerHost: "gemini.google.com" };
+  assert.equal((await send(ai)).status, 202);
+  await db.prepare(`INSERT INTO events (source,event_id,schema_version,name,page,received_at,detail)
+    VALUES ('agent',?,2,'agent_view','home',?,'GPTBot')`).bind(crypto.randomUUID(), Date.now()).run();
+
+  const route = await read("&group=paths&source=partner.example");
+  assert.equal(route.rows.length, 1);
+  assert.equal(route.rows[0].entryPage, "home");
+  assert.ok(!JSON.stringify(route).includes(first.visitorId));
+  assert.deepEqual(route.rows[0].nextPages.map(p => p.page), ["inventory", "detail"]);
+  assert.equal(route.totals.views, 3);
+  const campaign = await read("&group=campaign&entry=detail&campaign=bcar-partner");
+  assert.deepEqual([campaign.rows[0].campaign, campaign.totals.visitors, campaign.totals.visits, campaign.totals.receipts,
+    campaign.totals.converted], ["bcar-partner", 1, 1, 2, 1]);
+  assert.equal((await read("&group=entry&kind=email")).rows[0].entryPage, "detail");
+  const byType = await read("&group=type&kind=ai");
+  assert.equal(byType.totals.aiVisits, 1);
+  assert.equal(byType.totals.visits, 1);
+  assert.equal(byType.agents.find(item => item.agent === "GPTBot").count, 1);
+  assert.equal((await read("&kind=email")).rows[0].sourceKey, "partner_news");
+  assert.equal((await read("&source=late.example")).totals.visits, 0);
+  for (let i = 0; i < 26; i++) {
+    assert.equal((await send({ ...first, id: crypto.randomUUID(), referrerHost: "pages.example" })).status, 202);
+  }
+  const firstPage = await read("&group=paths&source=pages.example");
+  const nextPage = await read("&group=paths&source=pages.example&page=1");
+  assert.equal(firstPage.hasMore, true);
+  assert.equal(firstPage.rows.length, 25);
+  assert.equal(nextPage.rows.length, 1);
+  assert.equal(nextPage.hasMore, false);
+  const visits = [...firstPage.rows, ...nextPage.rows].map(row => row.visitId);
+  assert.equal(new Set(visits).size, visits.length);
+  const all = await read("");
+  assert.ok(all.totals.visitors < all.totals.visits);
+  for (const invalid of ["group=constructor", "entry=wrong", "channel=wrong", "kind=bad", "source=foo/path", "page=-1"]) {
+    assert.equal((await runtime.dispatchFetch(path + "&" + invalid, { headers })).status, 400);
+  }
+  for (const secret of [inquiry.contact, inquiry.message]) assert.ok(!JSON.stringify(route).includes(secret));
 });
