@@ -22,10 +22,38 @@ ERRORS = {
     "AccessDeniedException": "access_denied",
     "TimeoutException": "timeout",
     "ERR_CERT_DATE_INVALID": "certificate_date",
+    "ERR_CERT_COMMON_NAME_INVALID": "certificate_name",
+    "ERR_CERT_AUTHORITY_INVALID": "certificate_authority",
+    "ERR_SSL_PROTOCOL_ERROR": "ssl_protocol",
+    "무료 등록 한도 소진": "upload_quota_exhausted",
+    "Unknown --user": "unknown_user",
+    "ERR_NAME_NOT_RESOLVED": "dns_failure",
+    "ERR_CONNECTION_REFUSED": "connection_refused",
+    "ERR_CONNECTION_RESET": "connection_reset",
+    "ERR_CONNECTION_TIMED_OUT": "connection_timeout",
+    "ERR_TOO_MANY_REDIRECTS": "redirect_loop",
+    "ERR_TIMED_OUT": "network_timeout",
+    "ERR_EMPTY_RESPONSE": "empty_response",
+    "ERR_ABORTED": "navigation_aborted",
     "Expected a non-empty vehicle list page": "empty_source_page",
     "Empty draft snapshot": "empty_snapshot",
 }
 METRICS = re.compile(r"\b(pages|retries|scanned|unique|new|updated|deactivated|conflicts|collected|changed|done|remaining|assigned|released)=(\d{1,9})\b")
+
+# Only project verbatim spans with known formats. Even ERROR lines and exception
+# messages may contain form data, account IDs, plates, URLs or credentials.
+ERROR_SPAN = re.compile(
+    "|".join(map(re.escape, ERRORS)) + "|"
+    r"Job '(?:" + "|".join(map(re.escape, KINDS)) + r")' failed:|Sync failed for|업로드 실패|"
+    r"남은 [0-9]{1,6}대는 건너뛴다|"
+    r"onSite=[0-9]{1,6} removed=[0-9]{1,6} released=[0-9]{1,6} uploaded=[0-9]{1,6} failed=[0-9]{1,6}\b|"
+    r"Caused by:|Java heap space|GC overhead limit exceeded|"
+    r"(?:java\.lang\.)?(?:IllegalStateException|IllegalArgumentException|NullPointerException)|"
+    r"PlaywrightException|TargetClosedError|Timeout [0-9]{1,6}ms exceeded|"
+    r"Target page, context or browser has been closed|Execution context was destroyed|"
+    r"(?:TargetAdminLogin|SyncUploadedCars|UploadCar|SyncUploadJob|CollectDraftJob|"
+    r"CollectDetailJob|AssignCarsJob|JobRunner|DynamoDbCarRepository)\.kt:[0-9]{1,5}\b"
+)
 
 
 class Rejected(Exception):
@@ -90,12 +118,47 @@ def recent(batch, kind, success_only=False):
     raise Rejected("No matching job in recent history.")
 
 
+def log_streams(job):
+    containers = [a.get("container", {}) for a in job.get("attempts", [])] + [job["container"]]
+    return list(dict.fromkeys(c["logStreamName"] for c in containers if c.get("logStreamName")))
+
+
+def error_excerpts(logs, stream):
+    # Read from the failure end. GetLogEvents returns each page in chronological
+    # order even when paging backwards. Empty pages can still advance the cursor.
+    args = dict(logGroupName=os.environ["LOG_GROUP"], logStreamName=stream, startFromHead=False, limit=250)
+    entries = []
+    for _ in range(4):
+        page = logs.get_log_events(**args)
+        for event in reversed(page["events"]):
+            for line in reversed(event["message"].splitlines()):
+                spans = ERROR_SPAN.findall(line)
+                if not spans:
+                    continue
+                if len(entries) == 30:
+                    return {"entries": entries[::-1], "truncated": True}
+                entries.append({"time": timestamp(event["timestamp"]), "fragments": spans[:8],
+                                "more_fragments": len(spans) > 8})
+        token = page.get("nextBackwardToken")
+        if not token or token == args.get("nextToken"):
+            return {"entries": entries[::-1], "truncated": False}
+        args["nextToken"] = token
+    return {"entries": entries[::-1], "truncated": True}
+
+
+def error_logs(job):
+    if job["status"] != "FAILED":
+        raise Rejected("Only failed jobs have error excerpts.")
+    streams = log_streams(job)
+    logs = client("logs")
+    return {**summary(job), "omitted_streams": max(0, len(streams) - 3),
+            "attempt_logs": [error_excerpts(logs, stream) for stream in streams[-3:]]}
+
+
 def log_summary(job):
     logs = client("logs")
-    containers = [a.get("container", {}) for a in job.get("attempts", [])] + [job["container"]]
-    streams = list(dict.fromkeys(c["logStreamName"] for c in containers if c.get("logStreamName")))
     result = []
-    for stream in streams[-3:]:
+    for stream in log_streams(job)[-3:]:
         data = {"source_pages": 0, "errors": {}, "metrics": {}, "truncated": True}
         args = {"logGroupName": os.environ["LOG_GROUP"], "logStreamName": stream, "startFromHead": True}
         for _ in range(4):
@@ -107,6 +170,11 @@ def log_summary(job):
                 for marker, label in ERRORS.items():
                     if marker in message:
                         data["errors"][label] = data["errors"].get(label, 0) + 1
+                        if job["status"] == "FAILED":
+                            data.setdefault("matched_markers", {})[label] = marker
+                if job["status"] == "FAILED" and "Job 'sync-upload' failed:" in message:
+                    data["metrics"].update({key: int(value) for key, value in re.findall(
+                        r"\b(onSite|removed|released|uploaded|failed)=([0-9]{1,6})\b", message)})
                 if any(label in message for label in (
                     "Draft scan completed:", "Draft writes completed:", "Drafts reconciled:",
                     "Job 'collect-detail' completed:", "Job 'assign-cars' completed:",
@@ -203,6 +271,8 @@ def call(name, args):
     batch = client("batch")
     if name == "get_batch_logs":
         return log_summary(describe(batch, args["job_id"]))
+    if name == "get_batch_error_logs":
+        return error_logs(describe(batch, args["job_id"]))
     if name == "get_collection_stats":
         return log_summary(recent(batch, "collect-draft", success_only=True))
     if name == "get_batch_status":
