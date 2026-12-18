@@ -14,19 +14,29 @@ class PlaywrightSessionRunner(
 ) {
     private val logger = LoggerFactory.getLogger(PlaywrightSessionRunner::class.java)
 
-    suspend fun <T> withSession(block: suspend (PlaywrightSession) -> T): T {
-        val playwright = Playwright.create()
-        val options = BrowserType
-            .LaunchOptions()
+    internal fun launchOptions(uploadBaseUrl: String? = null): BrowserType.LaunchOptions {
+        val args = mutableListOf(
+            "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+        )
+        if (
+            properties.browser.equals("chromium", ignoreCase = true) &&
+            uploadBaseUrl.equals("grkcr.co.kr", ignoreCase = true)
+        ) {
+            // 구리 교차로의 만료된 와일드카드 인증서 공개키만 예외로 허용한다.
+            // https://crt.sh/?id=22169792207 — 인증서 갱신 후 예외를 제거한다.
+            args += "--ignore-certificate-errors-spki-list=u7afB9oKLNbB4fSkIBxczMwBYxDP9nOIbJkFV5vE8Cg="
+        }
+        return BrowserType.LaunchOptions()
             .setHeadless(properties.headless)
             .setSlowMo(properties.slowMoMs)
-            .setArgs(
-                listOf(
-                    "--disable-background-timer-throttling",
-                    "--disable-backgrounding-occluded-windows",
-                    "--disable-renderer-backgrounding",
-                ),
-            )
+            .setArgs(args)
+    }
+
+    suspend fun <T> withSession(uploadBaseUrl: String? = null, block: suspend (PlaywrightSession) -> T): T {
+        val playwright = Playwright.create()
+        val options = launchOptions(uploadBaseUrl)
 
         val browser = when (properties.browser.lowercase()) {
             "chromium" -> playwright.chromium().launch(options)
