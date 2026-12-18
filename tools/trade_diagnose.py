@@ -112,6 +112,101 @@ def profile(part, site, car):
     )
 
 
+def history(rows):
+    """Corroborate candidate windows with asset observations. No further HTTP checks."""
+    import hashlib
+    from datetime import timezone
+
+    def minute(date):
+        if date < START:
+            return "prior"
+        return date.strftime("%H%M")
+
+    refs = boto3.resource("dynamodb", region_name=tb.REGION).Table(tb.REFS)
+    if len(rows) > 100:
+        return
+    for part, site, car in rows:
+        if window(car.get("uploadedAt")) == "after":
+            continue
+        source = car.get("detail", {}).get("sourceKey", "legacy")
+        if source not in {"carmodoo:" + s for s in tb.SITES}:
+            source = "legacy"
+        listing = "thebestcar:" + car["detailPageNum"]
+        current = (
+            refs.get_item(
+                Key={
+                    "listingId": "asset-current:" + listing,
+                    "referenceId": hashlib.sha256(
+                        car["carNumber"].encode()
+                    ).hexdigest(),
+                },
+                ProjectionExpression="observedAtMs",
+                ConsistentRead=True,
+            )
+            .get("Item", {})
+            .get("observedAtMs")
+        )
+        observed = (
+            minute(datetime.fromtimestamp(float(current) / 1000, tz=timezone.utc))
+            if current
+            else "-"
+        )
+        args = dict(
+            KeyConditionExpression="listingId=:id",
+            ExpressionAttributeValues={":id": listing},
+            ProjectionExpression="collectedAt,carNumber",
+            ConsistentRead=True,
+        )
+        dates = []
+        while True:
+            page = refs.query(**args)
+            dates.extend(
+                datetime.fromisoformat(item["collectedAt"].replace("Z", "+00:00"))
+                for item in page["Items"]
+                if item.get("collectedAt") and item.get("carNumber") == car["carNumber"]
+            )
+            if not page.get("LastEvaluatedKey"):
+                break
+            args["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+        print(
+            "CHECK history",
+            part,
+            site,
+            source,
+            window(car.get("uploadedAt")),
+            "current / oldest / newest",
+            observed,
+            minute(min(dates)) if dates else "-",
+            minute(max(dates)) if dates else "-",
+        )
+    logs = boto3.client("logs", region_name=tb.REGION)
+    batches = Counter()
+    for page in logs.get_paginator("filter_log_events").paginate(
+        logGroupName="/aws/batch/bcar-prod",
+        startTime=int(START.timestamp() * 1000),
+        endTime=int(datetime.now(timezone.utc).timestamp() * 1000),
+        filterPattern='?"stage=detail" ?"assigned=" ?"Draft writes completed" ?"Collecting detail cars"',
+    ):
+        for event in page["events"]:
+            msg = event["message"]
+            when = minute(
+                datetime.fromtimestamp(event["timestamp"] / 1000, tz=timezone.utc)
+            )
+            source = re.search(
+                r"ASSET_COLLECTION source=(\S+) kind=photos stage=detail", msg
+            )
+            if source and source[1] in {"carmodoo:" + s for s in tb.SITES}:
+                batches[(when, source[1])] += 1
+            if "Draft writes completed" in msg:
+                print("CHECK batch draft complete", when)
+            assignment = re.search(r"assigned=(\d+) released=(\d+)", msg)
+            if assignment:
+                print("CHECK batch assigned/released", when, *assignment.groups())
+    print("CHECK history detail batches", sorted(batches.items())[:7])
+    print("CHECK history detail batches", sorted(batches.items())[7:14])
+    print("CHECK history detail batches", sorted(batches.items())[14:21])
+
+
 def main():
     if (
         boto3.client("sts", region_name=tb.REGION).get_caller_identity()["Account"]
@@ -151,6 +246,7 @@ def main():
             CUTOFF,
         )
         return
+    history(rows)
     print(
         "CHECK profile part/site/history/status/filter/presentation/origin/assignedAt/uploadedAt/paid/assignment"
     )
