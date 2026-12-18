@@ -2,7 +2,8 @@
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime
+import os
 import re
 import threading
 import boto3
@@ -137,6 +138,19 @@ def main():
             rows.extend(missing)
     print("CHECK totals", sum(counts.values()), dict(counts))
     print("CHECK exclusions", dict(Counter(exclusion(row[2]) for row in rows)))
+    if os.environ.get("VERIFY_SOURCE") == "true":
+        from trade_check_source import probe
+
+        probe(
+            [
+                r
+                for r in rows
+                if exclusion(r[2]) == "eligible" and status(r[2]) == "both_missing"
+            ],
+            START,
+            CUTOFF,
+        )
+        return
     print(
         "CHECK profile part/site/history/status/filter/presentation/origin/assignedAt/uploadedAt/paid/assignment"
     )

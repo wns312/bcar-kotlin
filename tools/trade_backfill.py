@@ -217,7 +217,7 @@ def retry_after(value):
         return 0
 
 
-def read_page(http, origin, car):
+def read_page(http, origin, car, parser=parse):
     try:
         url = origin + "/car/carView.html?m_no=" + car["detailPageNum"]
         with http.get(
@@ -236,7 +236,7 @@ def read_page(http, origin, car):
                 data.extend(part)
                 if len(data) > 2 * 1024 * 1024:
                     return "oversize"
-            return parse(data, car)
+            return parser(data, car)
     except requests.RequestException as error:
         return type(error).__name__
 

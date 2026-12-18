@@ -8,6 +8,10 @@ on:
         required: true
         options: [audit, pilot, apply, diagnose]
         default: audit
+      verify_source:
+        description: Check missing rows against the assigned sources in memory (diagnose only)
+        type: boolean
+        default: false
       first:
         description: First part, inclusive (0-59)
         type: number
@@ -151,4 +155,6 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
       - name: Inspect missing metadata without saving listings
+        env:
+          VERIFY_SOURCE: ${{ inputs.verify_source }}
         run: python -u tools/trade_diagnose.py
