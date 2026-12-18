@@ -28,7 +28,8 @@ class PlaywrightSessionRunner(
             // https://crt.sh/?id=22169792207 — 인증서 갱신 후 예외를 제거한다.
             args += "--ignore-certificate-errors-spki-list=u7afB9oKLNbB4fSkIBxczMwBYxDP9nOIbJkFV5vE8Cg="
         }
-        return BrowserType.LaunchOptions()
+        return BrowserType
+            .LaunchOptions()
             .setHeadless(properties.headless)
             .setSlowMo(properties.slowMoMs)
             .setArgs(args)
