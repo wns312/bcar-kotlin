@@ -126,6 +126,33 @@ def release_status():
     previous = geo.current_release(client,bucket,prefix=geo.PREFIX)
     print("GEO release", (previous.pointer or {}).get("listingCount"), "approval groups",len(groups), "individual approvals",len(approvals))
 
+def shards():
+    import re
+    import concurrent.futures
+    cw = boto3.client("logs",region_name=region)
+    pages = batch.get_paginator("list_jobs").paginate(jobQueue=queue,filters=[{"name":"JOB_NAME","values":["bcar-disclosures-*"]}])
+    jobs = [j for p in pages for j in p["jobSummaryList"] if re.fullmatch(r"bcar-disclosures-\d+-\d-\d+",j["jobName"])]
+    def one(j):
+        stream = j["container"].get("logStreamName")
+        if j["status"] != "SUCCEEDED" or not stream:
+            return j["status"]
+        lines = cw.get_log_events(logGroupName="/aws/batch/bcar-prod", logStreamName=stream, limit=10,startFromHead=False)["events"]
+        values = [int(x) for line in lines for x in re.findall(r"refreshed=(\d+)",line["message"])]
+        return values[-1] if values else "unknown"
+    all_jobs = []
+    for start in range(0,len(jobs),80):
+        selected = jobs[start:start+80]
+        all_jobs.extend(batch.describe_jobs(jobs=[j["jobId"] for j in selected])["jobs"])
+    latest = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        for j,result in zip(all_jobs,pool.map(one,all_jobs)):
+            _,run,seg,wave = j["jobName"].rsplit("-",3)
+            if run=="50465014128":
+                continue
+            latest.setdefault(int(seg),[]).append((j["createdAt"],result))
+    print("BATCH_HISTORY",{seg:[r for _,r in sorted(rows)] for seg,rows in sorted(latest.items())})
+    return latest
+
 def progress():
     for state in ("SUBMITTED","RUNNABLE","STARTING","RUNNING","FAILED","SUCCEEDED"):
         jobs = batch.list_jobs(jobQueue=queue,jobStatus=state,maxResults=100)["jobSummaryList"]
@@ -200,7 +227,7 @@ def run():
     else:
         if mode=="audit":
             print("Stop detail",stopped())
-            for check in (check_image, check_job, gates, progress, diagnosis, release_status):
+            for check in (check_image, check_job, gates, progress, shards, release_status):
                 try:
                     value = check()
                     if check is gates:
