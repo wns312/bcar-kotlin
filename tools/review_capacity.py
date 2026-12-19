@@ -93,7 +93,7 @@ with TemporaryDirectory(prefix="bcar-capacity-") as work:
     print("ELIGIBLE",len(eligible),"existing approvals",len(eligible&permitted),"additional review",len(eligible-permitted),
           "currently public",len(live&eligible),"not public",len(eligible-live),"current review only",len(eligible&reviewable))
     print("REVIEWABLE OUTSIDE CURRENT",dict(Counter(stage[p] for p in eligible-permitted)))
-    print("CHECK",dict(Counter(reasons[p] for p in selected-eligible)))
+    print("CHECK",dict(Counter(reasons[p] for p in selected.keys()-eligible)))
     print("NOT LIVE",dict(Counter(reasons[p] if p in selected else stage[p] for p in matched_ids-live)))
     print("LIVE",dict(Counter(reasons[p] if p in selected else stage[p] for p in matched_ids&live)))
     print("NO PRESENTATION",sum(not (l.get("presentationNumber") or "").strip() for l in catalog["listings"] if l["publicId"] in eligible))
