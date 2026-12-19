@@ -25,7 +25,7 @@ def check(segment):
     all_active, live = Counter(), Counter()
     rows = read_pages(
         db.Table(cars).scan, Segment=segment, TotalSegments=7, ConsistentRead=True,
-        ProjectionExpression="carNumber,detailPageNum,#d.presentationNumber,#d.disclosureCheckedAt,#d.#opts,#d.hasSeizure,#d.hasMortgage",
+        ProjectionExpression="carNumber,detailPageNum,#d.sourceKey,#d.presentationNumber,#d.disclosureCheckedAt,#d.#opts,#d.hasSeizure,#d.hasMortgage",
         ExpressionAttributeNames={"#d": "detail", "#opts": "options"},
         FilterExpression="isActive = :t", ExpressionAttributeValues={":t": True},
     )
