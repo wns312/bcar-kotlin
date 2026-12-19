@@ -5,7 +5,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [audit, quick, status, verify, card]
+        options: [audit, quick, status, verify]
         default: audit
         required: true
 permissions:
