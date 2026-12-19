@@ -5,7 +5,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [scope, recover, preflight, trace, history, queue-check]
+        options: [scope, recover, preflight, trace, history, queue-check, verify-release]
         required: true
         default: scope
       sha:
@@ -43,6 +43,8 @@ jobs:
         run: python -u tools/inspect_103.py
       - if: inputs.mode == 'queue-check'
         run: python -u tools/queue_check_103.py
+      - if: inputs.mode == 'verify-release'
+        run: python -u tools/verify_release_103.py
       - if: inputs.mode == 'trace'
         run: python -u tools/trace_time.py
       - if: inputs.mode == 'scope' || inputs.mode == 'recover'
