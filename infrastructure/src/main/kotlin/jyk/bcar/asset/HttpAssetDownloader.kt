@@ -54,7 +54,7 @@ internal class HttpAssetDownloader(
         while (true) {
             check(permitted(uri)) { "Asset collection is not authorized" }
             delay(requestDelay.toMillis())
-            val gate = hostRequestGates[uri.host] ?: requestGate
+            val gate = hostRequestGates[uri.host] ?: requestGate?.forHost(uri.host)
             gate?.acquire()
             val response = try {
                 if (gate == null) request(uri) else withTimeout(timeout.toMillis()) { request(uri) }

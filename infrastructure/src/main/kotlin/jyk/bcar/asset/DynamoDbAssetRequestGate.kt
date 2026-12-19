@@ -23,6 +23,7 @@ class DynamoDbAssetRequestGate(
     kind: AssetCollectionKind = AssetCollectionKind.PHOTOS,
     detailSource: CarmodooAssetSite? = null,
     private val allowWorkerPacing: Boolean = false,
+    private val carmodooImages: Boolean = false,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
     private val workerMutex = Mutex()
@@ -30,7 +31,10 @@ class DynamoDbAssetRequestGate(
     private var canReadWorkerControl = true
     private val key = mapOf(
         "listingId" to AttributeValue.fromS(
-            if (detailSource != null) {
+            if (carmodooImages) {
+                require(detailSource == null && kind == AssetCollectionKind.PHOTOS)
+                "asset-request-gate:carmodoo:images"
+            } else if (detailSource != null) {
                 "asset-request-gate:${detailSource.sourceKey}"
             } else {
                 when (kind) {
@@ -41,6 +45,31 @@ class DynamoDbAssetRequestGate(
         ),
         "referenceId" to AttributeValue.fromS("source"),
     )
+
+    // Only an explicitly provisioned, separate image origin can use this control. Leave
+    // primary, mirror and inspection requests (including redirect hops) on their own controls.
+    private val images by lazy {
+        DynamoDbAssetRequestGate(client, tableName, clock, allowWorkerPacing = allowWorkerPacing, carmodooImages = true)
+    }
+
+    internal suspend fun forHost(host: String): DynamoDbAssetRequestGate {
+        if (host != "image.carmodoo.com" || key.getValue("listingId").s() != "asset-request-gate:thebestcar") return this
+        val control = withContext(Dispatchers.IO) {
+            client
+                .getItem {
+                    it
+                        .tableName(tableName)
+                        .key(images.key)
+                        .projectionExpression("requestIntervalMs, pausedStatus")
+                        .consistentRead(true)
+                }.item()
+        }
+        rejectIfPaused(control["pausedStatus"])
+        if ("requestIntervalMs" !in control) return this
+        val interval = control.getValue("requestIntervalMs").n()?.toLongOrNull()
+        check(interval != null && interval in 250L..10_000L) { "Invalid image source pacing" }
+        return images
+    }
 
     suspend fun acquire() {
         if (allowWorkerPacing && acquireWorkerPermit()) return

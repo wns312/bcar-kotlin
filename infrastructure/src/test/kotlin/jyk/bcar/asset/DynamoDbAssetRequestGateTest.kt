@@ -129,6 +129,48 @@ class DynamoDbAssetRequestGateTest {
         assertEquals(listOf(3_200L), sharedPermits)
     }
 
+    @Test
+    fun onlyExplicitlyConfiguredImageHostUsesIndependentPacingAndPause() = runTest {
+        val db = mock(DynamoDbClient::class.java, CALLS_REAL_METHODS)
+        val state = mutableMapOf<String, AttributeValue>()
+        val calls = mutableListOf<String>()
+        doAnswer {
+            val request = it.getArgument<GetItemRequest>(0)
+            assertTrue(request.consistentRead())
+            assertEquals("asset-request-gate:carmodoo:images", request.key().getValue("listingId").s())
+            GetItemResponse.builder().item(state).build()
+        }.`when`(db).getItem(any(GetItemRequest::class.java))
+        doAnswer {
+            val request = it.getArgument<UpdateItemRequest>(0)
+            val key = request.key().getValue("listingId").s()
+            calls += key
+            if (key == "asset-request-gate:thebestcar") {
+                throw ConditionalCheckFailedException
+                    .builder()
+                    .item(mapOf("pausedStatus" to AttributeValue.fromN("403")))
+                    .build()
+            }
+            request.expressionAttributeValues()[":status"]?.let { value -> state["pausedStatus"] = value }
+            UpdateItemResponse.builder().build()
+        }.`when`(db).updateItem(any(UpdateItemRequest::class.java))
+        val original = DynamoDbAssetRequestGate(db, "references")
+        val host = "image.carmodoo.com"
+        assertEquals(403, assertFailsWith<AssetSourceHttpException> { original.forHost(host).acquire() }.status)
+        state["requestIntervalMs"] = AttributeValue.fromN("1000")
+        val images = original.forHost(host)
+        images.acquire()
+        assertEquals(listOf("asset-request-gate:thebestcar", "asset-request-gate:carmodoo:images"), calls)
+        for (other in listOf("thebestcar.kr", "photo.carmodoo.com", "image.carmodoo.com.example")) {
+            assertEquals(original, original.forHost(other))
+        }
+        assertEquals(403, assertFailsWith<AssetSourceHttpException> { original.forHost("thebestcar.kr").acquire() }.status)
+        images.pauseOn(AssetSourceHttpException(429, null))
+        assertEquals(429, assertFailsWith<AssetSourceHttpException> { original.forHost(host).acquire() }.status)
+        assertEquals("asset-request-gate:carmodoo:images", calls.last())
+        val inspection = DynamoDbAssetRequestGate(db, "references", kind = AssetCollectionKind.INSPECTION_REPORT)
+        assertEquals(inspection, inspection.forHost(host))
+    }
+
     private fun testClock(currentMillis: () -> Long): Clock = object : Clock() {
         override fun getZone(): ZoneId = ZoneOffset.UTC
 
