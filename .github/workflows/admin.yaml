@@ -38,7 +38,7 @@ jobs:
       - if: inputs.mode == 'preflight'
         run: python -u tools/release_check.py
       - if: inputs.mode == 'trace'
-        run: python -u tools/trace_103.py
+        run: python -u tools/trace_time.py
       - if: inputs.mode == 'scope' || inputs.mode == 'recover'
         env:
           MODE: ${{ inputs.mode }}
