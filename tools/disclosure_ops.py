@@ -174,7 +174,9 @@ def ensure_no_overlap():
 def run_shard(i, initial, revision):
     sample = mode == "sample"
     before = initial
-    for wave in range(1, 2 if sample else 14):
+    for wave in range(1, 2 if sample else 19):
+        if time.time() >= datetime(2026,12,19,11,32,tzinfo=timezone.utc).timestamp():
+            break
         due = before["due"]
         if not due or stopped():
             break
@@ -202,13 +204,84 @@ def run_shard(i, initial, revision):
         after = stats(i)
         delta = after["checked"] - before["checked"]
         print(f"SHARD {i} WAVE {wave} added={delta} remaining={after['due']} all_fields={after['all_fields']}")
-        if delta < 1 or (due<=limit and delta<limit//2):
+        if delta < 1 or (due<=limit and delta<limit//2 and due<50):
             break
         before = after
 
+def resume():
+    """Continue only terminated segments after the original worker has closed."""
+    import concurrent.futures
+    import re
+    check_image()
+    revision=check_job()
+    if stopped():
+        raise RuntimeError("Collector stopped")
+    retired=set()
+    # Leave the detail queue free before the next scheduled cycle.
+    cutoff=datetime(2026,12,19,11,32,tzinfo=timezone.utc).timestamp()
+
+    def assist(i):
+        row=stats(i)
+        if not row["due"]:
+            return
+        if row["due"]<50:
+            print("SMALL",i,"remaining",row["due"])
+        run_shard(i,row,revision)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
+        futures=[]
+        while len(retired)<7 and time.time()<cutoff:
+            if stopped():
+                break
+            pages=batch.get_paginator("list_jobs").paginate(jobQueue=queue,filters=[{"name":"JOB_NAME","values":["bcar-disclosures-*"]}])
+            initial={}
+            ongoing=set()
+            for page in pages:
+                for j in page["jobSummaryList"]:
+                    m=re.fullmatch(r"bcar-disclosures-(\d+)-([0-6])-(\d+)",j["jobName"])
+                    if not m:
+                        continue
+                    op,i,wave=map(int,m.groups())
+                    if j["status"] not in ("SUCCEEDED","FAILED"):
+                        ongoing.add(i)
+                    if op==50465309171 and wave>initial.get(i,(0,None))[0]:
+                        initial[i]=(wave,j)
+            for i,(wave,j) in initial.items():
+                if i in retired or i in ongoing:
+                    continue
+                if j["status"]!="SUCCEEDED" or j["stoppedAt"]/1000>time.time()-180:
+                    continue
+                # The initial controller only returns early on zero progress
+                # or a final small tranche with fewer than half successful.
+                last=batch.describe_jobs(jobs=[j["jobId"]])["jobs"][0]
+                args=last["container"]["command"]
+                if "--disclosures-only=true" not in args or "--next=false" not in args:
+                    raise RuntimeError("Mismatch in initial collector")
+                limit=int(next(x.split("=")[1] for x in args if x.startswith("--disclosure-limit=")))
+                tail=boto3.client("logs",region_name=region).get_log_events(
+                   logGroupName="/aws/batch/bcar-prod", logStreamName=last["container"]["logStreamName"],
+                   limit=15,startFromHead=False)["events"]
+                saved=[int(n) for e in tail for n in re.findall(r"refreshed=(\d+)",e["message"])]
+                if not saved or (wave<13 and saved[-1]>0 and not (limit<500 and saved[-1]<limit//2)):
+                    if limit<500 and saved and saved[-1]==limit:
+                        retired.add(i)
+                    continue
+                retired.add(i)
+                if saved[-1]==0 and limit<50:
+                    continue
+                print("RESUME",i,"after",wave,"saved",saved[-1])
+                futures.append(pool.submit(assist,i))
+            if len(retired)<7:
+                time.sleep(90)
+        for f in futures:
+            f.result()
+    inventory()
+
 def run():
     import concurrent.futures
-    assert mode in ("audit","count","sample","refresh")
+    assert mode in ("audit","count","sample","refresh","resume")
+    if mode=="resume":
+        return resume()
     if mode in ("sample","refresh"):
         check_image()
         revision = check_job()

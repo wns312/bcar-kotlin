@@ -5,13 +5,13 @@ on:
     inputs:
       step:
         type: choice
-        options: [audit, sample, refresh, count]
+        options: [audit, sample, refresh, resume, count]
         required: true
         default: audit
 permissions:
   contents: read
 concurrency:
-  group: bcar-prod-disclosure-${{ inputs.step == 'audit' && 'audit' || 'refresh' }}
+  group: bcar-prod-disclosure-${{ inputs.step == 'resume' && 'resume' || inputs.step == 'audit' && 'audit' || 'refresh' }}
   cancel-in-progress: false
 jobs:
   disclosures:
