@@ -1,7 +1,19 @@
 name: Admin
-run-name: GEO 103 preflight
+run-name: GEO 103 ${{ inputs.mode }}
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [scope, recover, preflight]
+        required: true
+        default: scope
+      sha:
+        type: string
+        default: ""
+concurrency:
+  group: bcar-prod-trade-backfill
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -23,4 +35,12 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
-      - run: python -u tools/release_check.py
+      - if: inputs.mode == 'preflight'
+        run: python -u tools/release_check.py
+      - if: inputs.mode != 'preflight'
+        env:
+          MODE: ${{ inputs.mode }}
+          EXPECTED_SHA: ${{ inputs.sha }}
+        run: |
+          PYTHONPATH=tools python -m unittest tools/test_trade_backfill.py
+          python -u tools/recovery_103.py
