@@ -1,5 +1,5 @@
 name: Admin
-run-name: Check option tables on the seven assigned sources only
+run-name: Check detail source status without issuing requests
 on: workflow_dispatch
 permissions:
   contents: read
@@ -16,32 +16,47 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: gradle
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install -q boto3==1.44.18 Pillow==13.0.0
-      - name: Check collector build and dependencies
-        run: ./gradlew --console=plain :infrastructure:prepareOptionAudit
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
-      - name: Check source and simulate publication in a temporary directory
+      - name: Read collection controls only
         run: |
           test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
-          umask 077
-          export AUDIT_EVIDENCE="$RUNNER_TEMP/evidence.txt"
-          trap 'rm -f "$AUDIT_EVIDENCE" "$RUNNER_TEMP/collector.log"' EXIT
-          if ! java -Xmx2200m -cp "$(cat infrastructure/build/auditClasspath)" jyk.bcar.asset.CheckOptionSourceKt > "$RUNNER_TEMP/collector.log" 2>&1; then
-            grep '^AUDIT_' "$RUNNER_TEMP/collector.log" || true
-            grep -Eo '[A-Za-z0-9]+(Exception|Error)|CheckOptionSource.kt:[0-9]+' "$RUNNER_TEMP/collector.log" | sort | uniq -c | head -25 || true
-            exit 1
-          fi
-          grep '^AUDIT_' "$RUNNER_TEMP/collector.log"
-          python -u tools/review_capacity.py
+          python - <<'PYTHON'
+          import boto3
+          db = boto3.resource("dynamodb", region_name="ap-northeast-2")
+          print("AUDIT_STOP", db.Table("bcar-prod-cars").get_item(Key={"carNumber":"_control"}, ConsistentRead=True).get("Item",{}).get("stopDetail",False))
+          for s in ["no1-kcar","jym","pocari","insaeng","gojunyong","eutteum","hangisa","thebestcar"]:
+              src=s if s=="thebestcar" else "carmodoo:"+s
+              entry=db.Table("bcar-prod-asset-references").get_item(Key={"listingId":"asset-request-gate:"+src,"referenceId":"source"},ConsistentRead=True).get("Item",{})
+              print("AUDIT_GATE",s,entry.get("pausedStatus"),entry.get("pausedAt"),entry.get("requestIntervalMs",1000))
+          from datetime import datetime, timezone
+          now=datetime.now(timezone.utc)
+          ts=datetime.fromisoformat("2026-12-19T15:57:50+00:00").timestamp()
+          logs=boto3.client("logs",region_name="ap-northeast-2")
+          for k in ["403","429"]:
+              lines=logs.get_paginator("filter_log_events").paginate(logGroupName="/aws/batch/bcar-prod",startTime=int(ts-600)*1000,endTime=int(now.timestamp())*1000,filterPattern='"HTTP '+k+'"')
+              stamps=[datetime.fromtimestamp(e["timestamp"]/1000,timezone.utc).isoformat() for page in lines for e in page["events"]]
+              print("AUDIT_HTTP",k,len(stamps),stamps[:3])
+          batch=boto3.client("batch",region_name="ap-northeast-2")
+          for q in ["bcar-prod-queue","bcar-prod-detail-queue"]:
+              try:
+                  pages=batch.get_paginator("list_jobs").paginate(jobQueue=q,filters=[{"name":"AFTER_CREATED_AT","values":[str(int(ts-3600)*1000)]}])
+                  for page in pages:
+                      for j in page["jobSummaryList"]:
+                          if "asset" not in j["jobName"] and "collect-detail" not in j["jobName"]: continue
+                          start=j.get("startedAt",0)/1000
+                          stop=j.get("stoppedAt",now.timestamp()*1000)/1000
+                          if start<=ts<=stop:
+                              print("AUDIT_OVERLAP",j["status"],"asset" in j["jobName"])
+                          if "asset-incremental" in j["jobName"]:
+                              print("AUDIT_PHOTOS",j["status"],datetime.fromtimestamp(start,timezone.utc).isoformat())
+              except Exception as exc:
+                  print("AUDIT_SKIP",type(exc).__name__)
+          PYTHON
