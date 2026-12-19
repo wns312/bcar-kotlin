@@ -87,21 +87,82 @@ def stats(i):
     return totals
 
 def inventory():
-    rows = [stats(i) for i in range(7)]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        rows = list(pool.map(stats, range(7)))
     print("INVENTORY", dict(sum(rows, Counter())), "due by shard", [r["due"] for r in rows])
     return rows
 
-if __name__=="__main__":
+def ensure_no_overlap():
+    for state in ("SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING"):
+        pages = batch.get_paginator("list_jobs").paginate(jobQueue=queue,jobStatus=state)
+        if any(page["jobSummaryList"] for page in pages):
+            raise RuntimeError("Detail queue already in use")
+
+def run_shard(i, initial, revision):
+    sample = mode == "sample"
+    before = initial
+    for wave in range(1, 2 if sample else 14):
+        due = before["due"]
+        if not due or stopped():
+            break
+        status = gates()
+        if status[i][2] or status[-1][2]:
+            print("SHARD",i,"paused")
+            break
+        check_image()
+        limit = min(due, 12 if sample else 500)
+        job = batch.submit_job(
+            jobQueue=queue, jobDefinition=revision,
+            jobName=f"bcar-disclosures-{os.environ['GITHUB_RUN_ID']}-{i}-{wave}",
+            containerOverrides={"command":["--job=collect-detail", "--next=false", "--disclosures-only=true",
+                              "--shards=7", f"--shard={i}", f"--disclosure-limit={limit}"]},
+            retryStrategy={"attempts":1})["jobId"]
+        print(f"SHARD {i} WAVE {wave} target={limit} batch={job}")
+        while True:
+            time.sleep(12 if sample else 30)
+            info = batch.describe_jobs(jobs=[job])["jobs"][0]
+            if info["status"] in ("SUCCEEDED","FAILED"):
+                break
+        if info["status"] != "SUCCEEDED":
+            print("SHARD",i,"failed",info.get("container",{}).get("exitCode"))
+            raise RuntimeError(f"Detail job failed on shard {i}")
+        after = stats(i)
+        delta = after["checked"] - before["checked"]
+        print(f"SHARD {i} WAVE {wave} added={delta} remaining={after['due']} all_fields={after['all_fields']}")
+        if delta < 1 or (due<=limit and delta<limit//2):
+            break
+        before = after
+
+def run():
+    import concurrent.futures
     assert mode in ("audit","count","sample","refresh")
-    if mode != "count":
-        print("Stop detail",stopped())
-        for check in (check_image, check_job, gates):
-            try:
-                value = check()
-                if check is gates:
-                    print("Gate interval ms and pause status",value)
-            except ClientError as e:
-                print(check.__name__, e.response["Error"]["Code"])
-    inventory()
-    if mode not in ("count","audit"):
-        raise RuntimeError("Refresh not enabled until deployment validation")
+    if mode in ("sample","refresh"):
+        check_image()
+        revision = check_job()
+        ensure_no_overlap()
+        if stopped():
+            raise RuntimeError("Detail collection is stopped")
+        gates()
+        rows = inventory()
+        if mode=="refresh" and sum(rows,Counter())["all_fields"]<10:
+            raise RuntimeError("Pilot not validated")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
+            futures = [pool.submit(run_shard,i,row,revision) for i,row in enumerate(rows)]
+            for f in futures:
+                f.result()
+        inventory()
+    else:
+        if mode=="audit":
+            print("Stop detail",stopped())
+            for check in (check_image, check_job, gates, ensure_no_overlap):
+                try:
+                    value = check()
+                    if check is gates:
+                        print("Gate interval ms and pause status",value)
+                except ClientError as e:
+                    print(check.__name__, e.response["Error"]["Code"])
+        inventory()
+
+if __name__=="__main__":
+    run()
