@@ -1,6 +1,8 @@
 """Publish only approved active listings and reviewed assets to BCAR Motors."""
 
 import argparse
+from collections import Counter
+from geo_preview_release import retry_connection
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -77,7 +79,7 @@ def trade_details(detail, business_name):
 
 
 def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None, *,
-                    preview=None, cached=None, sellers=None, business=None):
+                    preview=None, cached=None, sellers=None, business=None, reasons=None):
     vehicles, pointers, photos, reports = inventory
     groups = groups or {}
     cached = cached or {}
@@ -131,7 +133,20 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
     projected = []
     excluded = no_options = no_liens = no_year = 0
     with ThreadPoolExecutor(max_workers=16) as pool:
-        for item in pool.map(project, vehicles):
+        for key, item in zip(vehicles, pool.map(project, vehicles)):
+            if reasons is not None:
+                reason = "candidate"
+                if item is missing_trade:
+                    reason = "trade"
+                elif item is missing_options:
+                    reason = "options" if vehicles[key]["detail"].get("disclosureCheckedAt") else "not_refreshed"
+                elif item is missing_liens:
+                    reason = "liens"
+                elif item is missing_year:
+                    reason = "report_year"
+                elif item is None:
+                    reason = "approval_photo_or_zip"
+                reasons[public_listing_id(vehicles[key], salt)] = reason
             if item is missing_trade:
                 excluded += 1
             elif item is missing_options:
@@ -190,7 +205,9 @@ def publish_inventory(options, client, bucket):
             print("Could not record publication progress.", flush=True)
 
     progress("checking")
-    read_object = object_reader(client, bucket)
+    reader = object_reader(client, bucket)
+    read_object = (lambda k: retry_connection(lambda: reader(k))) if dry_run else reader
+    reasons = {} if dry_run else None
     group_members = approved_group_members(groups, read_object)
     previous = current_release(client, bucket, prefix=PREFIX)
 
@@ -211,7 +228,7 @@ def publish_inventory(options, client, bucket):
         cached = released_json(client, bucket, preview, REPORT_CACHE)
         catalog = prepare_catalog(
             inventory, approvals, read_object, assets, id_key(client, bucket, read_only=dry_run), group_members,
-            preview=preview, cached=cached, sellers=sellers, business=business,
+            preview=preview, cached=cached, sellers=sellers, business=business, reasons=reasons,
         )
         # Pin only the viewer hashes selected above. Never follow a moving preview pointer at request time.
         report_routes = {
@@ -253,6 +270,8 @@ def publish_inventory(options, client, bucket):
                 "missing_presentation": sum(not (l.get("presentationNumber") or "").strip() for l in qualifying),
             })
             prior_ids = set(released_json(client, bucket, previous, "_geo-listings.json", prefix=PREFIX))
+            causes = Counter(reasons.get(pid, "inactive") for pid in prior_ids - published)
+            print("Prior listings held by first exclusion", dict(causes))
             print("Listing comparison", {"current": len(prior_ids), "retained": len(published & prior_ids),
                   "held": len(prior_ids - published), "new": len(published - prior_ids)})
             print(f"Dry run: {before} current, {listing_count} eligible, {reports} ZIP viewers. No changes published.")
