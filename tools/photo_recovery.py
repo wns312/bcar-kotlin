@@ -175,7 +175,13 @@ def verify_recovered():
             ExpressionAttributeValues={":prefix":"asset-current:thebestcar:", ":start":since}))
     with ThreadPoolExecutor(5) as pool:
         changed=[r for part in pool.map(scan,range(5)) for r in part]
-    print("OBSERVED since deployment",len(changed),"cars",len({p["carNumber"] for p in changed}),
+    if mode=='card':
+        job=batch.describe_jobs(jobs=['f1cdbd85-a0f5-43ad-9c7a-61b5a302dc63'])['jobs'][0]
+        if not job['jobName'].startswith('asset-incremental-recovery-50511275928-') or job['status']!='SUCCEEDED':
+            raise RuntimeError('Unexpected batch')
+        summary(job)
+        changed=[p for p in changed if job['startedAt']-5000 <= p['observedAtMs'] <= job['stoppedAt']+5000]
+    print("OBSERVED in selected interval",len(changed),"cars",len({p["carNumber"] for p in changed}),
           "photos",sum(len(r['versionsByOrder']) for r in changed),
           "with images",sum(bool(r['versionsByOrder']) for r in changed))
     if not changed:
@@ -233,9 +239,51 @@ def verify_links(linked,active):
         for order,r in final:
             objects[r['sha256']]=r
     print("RESULT expected",len(keys),"references",len(data),"distinct",len(objects),dict(c))
-    verify_storage(objects)
     if c['photos']!=len(keys):
         raise RuntimeError("Not all observations linked to valid images")
+
+    if mode=='card' and not 1<=len(objects)<=2500:
+        raise RuntimeError("Only allow a small set in the affected batch interval")
+    verify_storage(objects)
+
+def fill_one_card(client,bucket,objects,source):
+    from geo_thumbnails import collected_card, MAX_CARD_BYTES
+    from photo_thumbnail import encode_thumbnail, MAX_BYTES
+    import base64
+    if not re.fullmatch('[0-9a-f]{64}',source):
+        raise RuntimeError("Invalid source checksum")
+    path=f'assets/thumbnails/cards-v1/{source[:2]}/{source}.webp'
+    original=objects[source]
+    if original['objectKey']!=f'assets/sha256/{source[:2]}/{source}':
+        raise RuntimeError("Unexpected original key")
+    resp=client.get_object(Bucket=bucket,Key=original['objectKey'])
+    body=resp['Body'].read(MAX_BYTES+1)
+    if (len(body)!=original['sizeBytes'] or resp['Metadata'].get('sha256')!=source
+        or hashlib.sha256(body).hexdigest()!=source or resp['ContentType']!=original['contentType']):
+        raise RuntimeError("Original did not match vehicle reference")
+    thumb=encode_thumbnail(body)
+    if not 0<len(thumb)<=MAX_CARD_BYTES:
+        raise RuntimeError("Invalid card size")
+    with Image.open(io.BytesIO(thumb),formats=['WEBP']) as im:
+        if max(im.size)>480 or im.is_animated: raise RuntimeError("Invalid card")
+        im.load()
+    _,_,writer,target=connect_storage(region,cars.name,refs.name,'bcar-prod-asset-r2',for_writes=True)
+    if target!=bucket: raise RuntimeError("Unexpected storage")
+    def restrict(model,params,**kwargs):
+        if (model.name!='PutObject' or params.get('Bucket')!=bucket or params.get('Key')!=path
+            or params.get('IfNoneMatch')!='*' or params.get('ContentType')!='image/webp'):
+            raise RuntimeError("Only conditional creation of one missing private card permitted")
+    writer.meta.events.register_first('before-parameter-build.s3',restrict)
+    try:
+        writer.put_object(Bucket=target,Key=path,Body=thumb,IfNoneMatch='*',ContentType='image/webp',
+            ContentMD5=base64.b64encode(hashlib.md5(thumb).digest()).decode(),
+            Metadata={'source-sha256':source,'sha256':hashlib.sha256(thumb).hexdigest()})
+    except ClientError as err:
+        if err.response['ResponseMetadata']['HTTPStatusCode']!=412: raise
+    if collected_card(client,bucket,source)!=thumb:
+        raise RuntimeError("Private card readback failed")
+    print("RESULT one missing card restored and decoded with exact checksum")
+
 
 def verify_storage(objects):
     if not objects: return
@@ -270,13 +318,22 @@ def verify_storage(objects):
                 time.sleep(attempt+1)
     keys=[(d,thumb,i<48) for i,d in enumerate(sorted(objects)) for thumb in (False,True)]
     with ThreadPoolExecutor(18) as pool:
-        totals=Counter(pool.map(check,keys))
+        results=list(pool.map(check,keys))
+        totals=Counter(results)
     print("STORAGE",dict(totals),"sample GET each kind",min(len(objects),48))
+    if mode=='card' and totals==Counter({'original_ok':len(objects),'card_ok':len(objects)-1,'card_404':1}):
+        i=results.index('card_404')
+        digest,thumb,_=keys[i]
+        if not thumb or check(keys[i])!='card_404': raise RuntimeError('Recheck storage before proceeding')
+        fill_one_card(s3,bucket,objects,digest)
+        results[i]=check((digest,True,True))
+        totals=Counter(results)
+        print("STORAGE after repair",dict(totals))
     if totals["original_ok"]!=len(objects) or totals["card_ok"]!=len(objects):
         raise RuntimeError("Inspect storage differences")
 
 if __name__=='__main__':
-    assert mode in ('audit','quick','status','verify')
+    assert mode in ('audit','quick','status','verify','card')
     inspect_gates()
     rows=pending()
     queued_state(rows)
@@ -285,4 +342,5 @@ if __name__=='__main__':
     build()
     recent()
     if mode=='status': progress()
-    if mode=='verify': verify_recovered()
+    if mode=='card' and (rows or not build()): raise RuntimeError('Review status before card repair')
+    if mode in ('verify','card'): verify_recovered()
