@@ -94,6 +94,38 @@ def inventory():
     return rows
 
 
+def diagnosis():
+    import re
+    cw = boto3.client("logs",region_name=region)
+    cb = boto3.client("codebuild",region_name=region)
+    builds = cb.list_builds_for_project(projectName="bcar-prod-geo-refresh")["ids"][:3]
+    for b in cb.batch_get_builds(ids=builds)["builds"]:
+        if b["buildStatus"]!="FAILED":
+            continue
+        meta=b["logs"]
+        messages = cw.get_log_events(logGroupName=meta["groupName"], logStreamName=meta["streamName"],
+                                      limit=240, startFromHead=False)["events"]
+        words = ("AccessDenied","OperationAborted","Timeout","Connection","OutOfMemory","No space left",
+                 "Error","Exception","Invalid","denied","failed","exit status","geo_refresh_preview.py",
+                 "geo_publish_public.py","502","503","NoSuchKey","oom","Throttl","killed","Certificate")
+        print("GEO build failure signals", b["buildNumber"], [s for s in words if any(s in e["message"] for e in messages)])
+        print("GEO failure classes",sorted(set(m for e in messages for m in re.findall(r'\b[A-Za-z]{2,35}(?:Error|Exception)\b',e["message"]))))
+        break
+    pilot = batch.describe_jobs(jobs=["405b8fa4-f8bd-4d1d-a9c0-cfbb4a891ac8"])["jobs"][0]
+    if pilot["jobName"].startswith("bcar-disclosures-"):
+        events = cw.get_log_events(logGroupName="/aws/batch/bcar-prod",logStreamName=pilot["container"]["logStreamName"],
+                      limit=120,startFromHead=False)["events"]
+        print("PILOT 4 events",len(events), "seconds", (pilot["stoppedAt"]-pilot["startedAt"])//1000,
+              "signals",[s for s in ("Unparseable", "failed", "stopped","refreshed=0","Timeout","Exception","403","429")
+                         if any(s in e["message"] for e in events)])
+
+def release_status():
+    import geo_publish_public as geo
+    _, _, client, bucket = geo.connect_storage(region,cars,refs,"bcar-prod-asset-r2",for_writes=False)
+    approvals, groups, revision, business, sellers = geo.read_approvals(client,bucket)
+    previous = geo.current_release(client,bucket,prefix=geo.PREFIX)
+    print("GEO release", (previous.pointer or {}).get("listingCount"), "approval groups",len(groups), "individual approvals",len(approvals))
+
 def progress():
     for state in ("SUBMITTED","RUNNABLE","STARTING","RUNNING","FAILED","SUCCEEDED"):
         jobs = batch.list_jobs(jobQueue=queue,jobStatus=state,maxResults=100)["jobSummaryList"]
@@ -168,7 +200,7 @@ def run():
     else:
         if mode=="audit":
             print("Stop detail",stopped())
-            for check in (check_image, check_job, gates, progress):
+            for check in (check_image, check_job, gates, progress, diagnosis, release_status):
                 try:
                     value = check()
                     if check is gates:
