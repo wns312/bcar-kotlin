@@ -168,6 +168,13 @@ class StaticPublisherTest {
             val file = index.toString().padStart(64, '0') + ".jpg"
             approved.copy(
                 publicId = "car" + index.toString().padStart(3, '0'),
+                sourceListingId = "supplier:$index",
+                seller = mapOf("trade" to "매매알선", "ownerDealer" to "테스트상사"),
+                inspectionArchive = InspectionArchiveInput(
+                    "supplier:$index",
+                    InspectionArchiveFile("inspection.html", "a".repeat(64), "text/html"),
+                    InspectionArchiveFile("inspection.zip", "b".repeat(64), "application/zip"),
+                ),
                 model = if (index < 6) "아반떼" else "모델 $index",
                 photos = listOf(PhotoInput(file, "사진", approvedForPublicDisplay = true)),
             )
@@ -175,7 +182,9 @@ class StaticPublisherTest {
         val target = directory.resolve("public")
         val json = jacksonObjectMapper()
         val catalog = CatalogProjector().project(CatalogInput(site, listings))
-        StaticPublisher(json, publicR2 = true) { error("Original photos stay in storage") }.write(catalog, target)
+        val reused = catalog.listings.map { it.id }.toSet()
+        StaticPublisher(json, publicR2 = true) { error("Approved photos and verified reports stay in storage") }
+            .write(catalog, target, reused)
         val home = target.resolve("index.html").readText()
         val ids = Regex("""data-car="([^"]+)"""").findAll(home).map { it.groupValues[1] }.toList()
         assertEquals(12, ids.distinct().size)

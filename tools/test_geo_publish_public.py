@@ -8,19 +8,37 @@ from pathlib import Path
 from unittest.mock import patch
 
 from botocore.exceptions import ClientError
+from PIL import Image
 
 from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
 from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, publish, switch_release
-from geo_publish_public import APPROVALS, PREFIX, prepare_catalog, publish_inventory
+from geo_publish_public import APPROVALS, PREFIX, prepare_catalog, publish_inventory, trade_details
 from geo_refresh_preview import public_listing_id, report_renderer_digest, report_view
 from test_geo_refresh_preview import Bucket, car
 
 
 class PublicLaunchTest(unittest.TestCase):
+    def test_only_trades_attributable_to_the_public_dealer_are_shown(self):
+        self.assertEqual({}, trade_details({}, "테스트상사"))
+        self.assertEqual({}, trade_details({"tradeType": "상담"}, "테스트상사"))
+        direct = {"tradeType": "직접매도", "sellingDealer": "테스트상사"}
+        self.assertEqual({"trade": "직접매도"}, trade_details(direct, "테스트상사"))
+        self.assertEqual({}, trade_details(direct, "다른상사"))
+        self.assertEqual({}, trade_details({"tradeType": "직접매도"}, "테스트상사"))
+        brokered = {"tradeType": "매매알선", "sellingDealer": "테스트상사"}
+        self.assertEqual({}, trade_details(brokered, "테스트상사"))
+        for invalid in (None, "", "  ", "-", "미확인", "개인", "개인 판매자", "정보 없음", "미정"):
+            self.assertEqual({}, trade_details({"tradeType": "매매알선", "sellingDealer": invalid}, "다른상사"))
+        self.assertEqual({"trade": "매매알선", "ownerDealer": "테스트상사"}, trade_details(brokered, "다른상사"))
+        self.assertEqual({}, trade_details(brokered, "테스트 상사"))
+        self.assertEqual({}, trade_details(brokered, ""))
+
     def test_scheduled_and_manual_publications_include_visit_tracking(self):
         catalog = prepare_catalog(({}, {}, {}, {}), {}, None, None, b"x" * 32)
         self.assertTrue(catalog["site"]["analyticsEnabled"])
+        self.assertEqual("경기도자동차매매사업조합", catalog["site"]["business"]["association"])
+        self.assertEqual("GC23-00901", catalog["site"]["business"]["card"])
 
     def test_racing_releases_succeed_only_if_the_live_pointer_matches(self):
         storage = Bucket()
@@ -73,10 +91,12 @@ class PublicLaunchTest(unittest.TestCase):
                 publish_inventory(None, storage, "private")
         self.assertNotIn(f"{PREFIX}/current.json", storage.objects)
 
-    def test_source_approval_uses_the_reviewed_snapshot_and_pins_the_photos(self):
+    @patch("geo_publish_public.report_view", return_value=({"snapshot": {"contentType": "application/zip"}}, None, False, False))
+    def test_source_approval_uses_the_reviewed_snapshot_and_pins_the_photos(self, _view):
         bucket = Bucket()
         salt = b"x" * 32
         vehicle = car("example", "333")
+        vehicle["detail"].update(tradeType="직접매도", sellingDealer="더베스트자동차")
         key = ("thebestcar:333", vehicle["carNumber"])
         listing = {
             "publicId": public_listing_id(vehicle, salt),
@@ -111,6 +131,7 @@ class PublicLaunchTest(unittest.TestCase):
         first = car("example-one", "111")
         second = car("example-two", "222")
         first["detail"]["images"].append("/new-photo.jpg")
+        first["detail"].update(tradeType="매매알선", sellingDealer="테스트상사")
         vehicles = {
             ("thebestcar:111", first["carNumber"]): first,
             ("thebestcar:222", second["carNumber"]): second,
@@ -125,10 +146,12 @@ class PublicLaunchTest(unittest.TestCase):
         approvals = {public_listing_id(first, salt): {"photos": [approved]}}
         with tempfile.TemporaryDirectory() as assets:
             inventory = (vehicles, {}, photos, {})
-            listing, = prepare_catalog(inventory, approvals, None, Path(assets), salt)["listings"]
+            self.assertEqual([], prepare_catalog(inventory, approvals, None, Path(assets), salt)["listings"])
+            with patch("geo_publish_public.report_view", return_value=({"snapshot": {"contentType": "application/zip"}}, None, False, False)):
+                listing, = prepare_catalog(inventory, approvals, None, Path(assets), salt)["listings"]
             self.assertEqual([f"{approved}.jpg"], [photo["file"] for photo in listing["photos"]])
             self.assertNotIn("sourceVehicleNumber", listing)
-            self.assertNotIn("inspectionArchive", listing)
+            self.assertIn("inspectionArchive", listing)
             first["isActive"] = False
             self.assertEqual([], prepare_catalog(inventory, approvals, None, Path(assets), salt)["listings"])
 
@@ -159,12 +182,31 @@ class PublicLaunchTest(unittest.TestCase):
         preview = Release({}, None, {view_path: "d" * 64})
         with tempfile.TemporaryDirectory() as directory:
             assets = Path(directory)
-            def catalog(references, grants=approval, reader=storage.__getitem__, cache=None):
+            def catalog(references, grants=approval, reader=storage.__getitem__, cache=None, sellers=None):
                 inventory = ({key: vehicle}, {}, {key: [photo]}, {key: references})
-                return prepare_catalog(inventory, grants, reader, assets, salt, preview=preview, cached=cache)
+                return prepare_catalog(inventory, grants, reader, assets, salt, preview=preview, cached=cache, sellers=sellers)
 
             self.assertEqual([], catalog(rows, grants={}, reader=None)["listings"])
-            self.assertNotIn("inspectionArchive", catalog([original])["listings"][0])
+            self.assertEqual([], catalog([original])["listings"])
+            self.assertEqual([], catalog([snapshot])["listings"])
+            vehicle["detail"].update(presentationNumber="제시-001", hasSeizure=False, hasMortgage=True)
+            seller = {"source": "thebestcar", "fields": {"agent": "이전 담당자", "trade": "직접매도", "options": "내비,열선"}}
+            with patch("geo_publish_public.report_view") as verify:
+                for fields in ({}, {"tradeType": "매매알선"}, {"tradeType": "직접매도", "sellingDealer": "다른상사"}):
+                    vehicle["detail"].update(fields)
+                    self.assertEqual([], catalog(rows, sellers={public_id: seller})["listings"])
+                verify.assert_not_called()
+            vehicle["detail"].update(tradeType="매매알선", sellingDealer="테스트상사")
+            with_seller, = catalog(rows, sellers={public_id: seller})["listings"]
+            self.assertEqual("제시-001", with_seller["presentationNumber"])
+            self.assertFalse(with_seller["hasSeizure"])
+            self.assertTrue(with_seller["hasMortgage"])
+            self.assertEqual({"trade": "매매알선", "ownerDealer": "테스트상사"}, with_seller["seller"])
+            self.assertEqual(["내비", "열선"], with_seller["options"])
+            seller["source"] = "carmodoo:other"
+            other = catalog(rows, sellers={public_id: seller})["listings"][0]
+            self.assertNotIn("options", other)
+            self.assertEqual(with_seller["seller"], other["seller"])
             fresh = catalog(rows)
             listing, = fresh["listings"]
             self.assertEqual(snapshot["sha256"], listing["inspectionArchive"]["snapshot"]["sha256"])
@@ -176,17 +218,68 @@ class PublicLaunchTest(unittest.TestCase):
             reused = catalog(rows, reader=None, cache=cache)
             self.assertEqual([public_id], reused["reusedInspectionViews"])
             self.assertEqual(fresh["listings"], reused["listings"])
+            vehicle["detail"].pop("sellingDealer")
+            incomplete = catalog(rows, reader=None, cache=cache)
+            self.assertEqual([], incomplete["listings"])
+            self.assertEqual([], incomplete["reusedInspectionViews"])
+            vehicle["detail"]["sellingDealer"] = "테스트상사"
             self.assertEqual([], catalog(rows, grants={public_id: {"photos": []}}, reader=None, cache=cache)["listings"])
-            self.assertNotIn("inspectionArchive", catalog([original], reader=None, cache=cache)["listings"][0])
+            self.assertEqual([], catalog([original], reader=None, cache=cache)["listings"])
             latest = archive_row(REPORT, b"new private original", "3", "text/html")
             storage[latest["objectKey"]] = b"new private original"
-            self.assertNotIn("inspectionArchive", catalog(rows + [latest], cache=cache)["listings"][0])
+            self.assertEqual([], catalog(rows + [latest], cache=cache)["listings"])
             preview.routes.clear()
             self.assertEqual([], catalog(rows, cache=cache)["reusedInspectionViews"])
             storage[snapshot["objectKey"]] = b"broken data"
-            self.assertNotIn("inspectionArchive", catalog(rows)["listings"][0])
+            self.assertEqual([], catalog(rows)["listings"])
             vehicle["isActive"] = False
             self.assertEqual([], catalog(rows, reader=None)["listings"])
+
+    def test_only_rendered_listings_keep_photo_routes_and_mismatched_viewers_block_release(self):
+        storage = Bucket()
+        business = {"name": "테스트 상사"}
+        storage.objects[APPROVALS] = json.dumps({"version": 1, "listings": {}, "business": business}).encode()
+        ids = ["v" + ch * 21 for ch in "ab"]
+        buffer = io.BytesIO()
+        Image.new("RGB", (4, 4), "red").save(buffer, "JPEG")
+        photo_bytes = buffer.getvalue()
+        fingerprint = digest(photo_bytes)
+        storage.objects[f"assets/sha256/{fingerprint[:2]}/{fingerprint}"] = photo_bytes
+        photos = [fingerprint + ".jpg", "b" * 64 + ".jpg"]
+        catalog = {"site": {"business": business}, "reusedInspectionViews": [], "listings": [
+            {"publicId": key, "photos": [{"file": photo, "approvedForPublicDisplay": True}]} for key, photo in zip(ids, photos)
+        ]}
+
+        def render(command, **_):
+            site = Path(command[-1].split('"')[-2])
+            profile = json.loads((site.parent / "catalog.json").read_text())["site"]["business"]
+            self.assertEqual(business["name"], profile["name"])
+
+            site.mkdir()
+            (site / "index.html").write_text(f'<img src="./photos/{photos[0]}">')
+            (site / "cars").mkdir()
+            (site / "cars/index.html").write_text("inventory")
+            (site / "_geo-listings.json").write_text(json.dumps(ids[:1]))
+            if with_viewer:
+                viewer = site / "reports" / ids[0] / "index.html"
+                viewer.parent.mkdir(parents=True)
+                viewer.write_text("verified")
+
+        with patch("geo_publish_public.prepare_catalog", return_value=catalog), patch(
+            "geo_publish_public.subprocess.run", side_effect=render,
+        ):
+            with_viewer = False
+            with self.assertRaisesRegex(ValueError, "verified ZIP viewer"):
+                publish_inventory(None, storage, "private")
+            self.assertNotIn(f"{PREFIX}/current.json", storage.objects)
+            with_viewer = True
+            publish_inventory(None, storage, "private")
+        release = current_release(storage, "private", prefix=PREFIX)
+        self.assertEqual(1, release.pointer["listingCount"])
+        self.assertIn("photos/" + photos[0], release.routes)
+        self.assertNotIn("photos/" + photos[1], release.routes)
+        self.assertIn(f"photos/cards-v1/{fingerprint}.webp", release.routes)
+        self.assertNotIn(f"photos/cards-v1/{'b' * 64}.webp", release.routes)
 
     def test_fresh_reports_and_pinned_reports_share_only_immutable_viewer_files(self):
         bucket = Bucket()

@@ -109,9 +109,29 @@ class ArchivedInspectionPublisherTest {
         )
         val invalid = paired.copy(snapshot = InspectionArchiveFile("bad.zip", hash(broken), "application/zip"))
         val input = CatalogInput(
-            SiteInput("https://bcarmotors.com/"),
-            listOf(paired, paired, paired.copy(snapshot = null), invalid).mapIndexed { index, archive ->
+            SiteInput(
+                "https://bcarmotors.com/",
+                consultationInbox = true,
+                business = mapOf(
+                    "name" to "가상 상사",
+                    "email" to "test@example.org",
+                    "association" to "예시조합",
+                    "agent" to "<script>공통담당자</script>",
+                    "card" to "A-0001",
+                ),
+            ),
+            listOf(paired, paired, paired.copy(snapshot = null), invalid, paired, paired).mapIndexed { index, archive ->
                 listing("car10$index", archive).copy(
+                    presentationNumber = "제시-1234",
+                    registrationNumber = "12가3456",
+                    hasSeizure = true,
+                    hasMortgage = false,
+                    seller = when (index) {
+                        0 -> mapOf("trade" to "매매알선", "ownerDealer" to "소유상사", "agent" to "이전 담당자")
+                        4 -> emptyMap()
+                        5 -> mapOf("trade" to "매매알선", "ownerDealer" to " ")
+                        else -> mapOf("trade" to "직접매도")
+                    },
                     photos = listOf(PhotoInput("a".repeat(64) + ".jpg", "앞 사진", approvedForPublicDisplay = true)),
                 )
             },
@@ -120,11 +140,45 @@ class ArchivedInspectionPublisherTest {
         val output = directory.resolve("public")
         val files = mapOf("inspection.html" to original, "inspection.zip" to zip, "bad.zip" to broken)
         val publisher = StaticPublisher(jacksonObjectMapper(), publicR2 = true) { files.getValue(it).inputStream() }
-        publisher.write(catalog, output, setOf("car101"))
-        for (index in 0..3) {
+        assertEquals(2, publisher.write(catalog, output, setOf("car101")))
+        for (index in 0..1) {
             val detail = Jsoup.parse(output.resolve("cars/car10$index/index.html").readText())
-            assertEquals(index <= 1, detail.select("#inspection-report iframe.inspection-viewer").isNotEmpty())
+            assertTrue(detail.select("#inspection-report iframe.inspection-viewer").isNotEmpty())
             assertEquals(index == 0, output.resolve("reports/car10$index/index.html").exists())
+            assertContains(detail.select("footer").text(), "test@example.org")
+            val seller = detail.select(".seller").text()
+            for (shared in listOf("가상 상사", "예시조합", "공통담당자", "A-0001")) assertContains(seller, shared)
+            assertFalse("이전 담당자" in seller)
+            assertEquals(index == 0, "매매알선" in seller)
+            assertEquals(index == 0, "소유상사" in seller)
+            assertContains(seller, "소속 상사 가상 상사")
+            assertTrue(detail.select("#inspection-report + .seller").isNotEmpty())
+            assertTrue(detail.select(".seller details, .seller [hidden], .seller [aria-hidden], .seller button").isEmpty())
+            val trade = detail.select(".seller dl:has(dt:containsOwn(매매유형))")
+            assertEquals(if (index == 0) "매매유형 매매알선 판매상사 소유상사" else "매매유형 직접매도", trade.text())
+            assertFalse("판매상사 가상 상사" in seller)
+            assertTrue(detail.select(".seller script").isEmpty())
+            assertContains(detail.select(".spec-table").text(), "제시-1234")
+            assertContains(detail.select(".spec-table").text(), "12가3456")
+            assertContains(detail.select(".spec-table").text(), "저당 없음")
+        }
+        for (index in 2..5) {
+            assertFalse(output.resolve("cars/car10$index/index.html").exists())
+            assertFalse(output.resolve("reports/car10$index/index.html").exists())
+            for (file in listOf("index.html", "cars/index.html", "sitemap.xml", "_geo-listings.json")) {
+                assertFalse("car10$index" in output.resolve(file).readText())
+            }
+        }
+        assertContains(output.resolve("_geo-listings.json").readText(), "car101")
+        val paged = directory.resolve("paged")
+        val additional = (1..INVENTORY_PAGE_SIZE).map { catalog.listings.first().copy(id = "extra$it") }
+        val expanded = catalog.copy(listings = catalog.listings + additional)
+        val pinned = additional.map { it.id }.toSet() + "car101"
+        assertEquals(INVENTORY_PAGE_SIZE + 2, publisher.write(expanded, paged, pinned))
+        for (path in listOf("cars/catalog.json", "cars/pages/2.json")) {
+            val rows = paged.resolve(path).readText()
+            assertContains(rows, "extra$INVENTORY_PAGE_SIZE")
+            for (index in 2..5) assertFalse("car10$index" in rows)
         }
         assertFalse(output.resolve("reports/car100/inspection.html").exists())
         assertFalse(output.resolve("reports/car100/inspection.zip").exists())

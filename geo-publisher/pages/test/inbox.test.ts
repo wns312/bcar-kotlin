@@ -242,7 +242,45 @@ test("production routes use only the approved release and restrict admin access"
     assert.equal((await progress()).stage, "queued");
     assert.equal((await progress()).published, 1);
     const revoked = await production.dispatchFetch(approvalPath, { headers: adminHeaders });
-    assert.equal((await revoked.json() as {candidates: {approved: boolean}[]}).candidates[0].approved, false);
+    const current = await revoked.json() as {
+      editVersion: string; business: Record<string, string>; customBusiness: boolean; candidates: {approved: boolean}[];
+    };
+    assert.equal(current.candidates[0].approved, false);
+    assert.equal(current.customBusiness, false);
+    assert.equal(current.business.name, "더베스트자동차");
+    assert.equal(current.business.association, "경기도자동차매매사업조합");
+    assert.equal(current.business.agent, "김경찬");
+    assert.equal(current.business.card, "GC23-00901");
+    const business = {...current.business, agent: "담당자", card: "A100", fax: "", email: "contact@example.org"};
+    const edit = {action: "disclose", scope: "business", fields: business, editVersion: current.editVersion};
+    assert.equal((await approval({...edit, confirmed: false})).status, 400);
+    assert.equal((await approval({...edit, fields: {...business, email: "bad"}})).status, 400);
+    assert.equal((await approval({...edit, fields: {...business, card: ""}})).status, 400);
+    assert.equal((await approval({...edit, fields: {...business, trade: "직접매도"}})).status, 400);
+    assert.equal((await approval(edit)).status, 200);
+    assert.equal((await approval(edit)).status, 409);
+    const reviewData = async () => (await (await production.dispatchFetch(approvalPath, {headers: adminHeaders})).json()) as {
+      editVersion: string; business: unknown; candidates: {approved: boolean; seller: unknown}[];
+    };
+    const updated = await reviewData();
+    assert.deepEqual(updated.business, business);
+    const fields = {options: "열선,후방 카메라"};
+    const sale = {...edit, scope: "seller", page: 0, ids: [candidateId], fields, editVersion: updated.editVersion};
+    for (const key of ["agent", "card", "association", "dealer", "trade", "ownerDealer"]) {
+      assert.equal((await approval({...sale, fields: {...fields, [key]: "타인"}})).status, 400);
+    }
+    assert.equal((await approval({...sale, fields: {...fields, options: "<script>"}})).status, 400);
+    assert.equal((await approval({...sale, fields: {trade: "매매알선", ownerDealer: "다른 업체"}})).status, 400);
+    assert.equal((await approval(sale)).status, 200);
+    const changed = await reviewData();
+    assert.deepEqual(changed.candidates[0].seller, fields);
+    assert.equal(changed.candidates[0].approved, false);
+    assert.equal((await approval({...sale, fields: null, editVersion: changed.editVersion})).status, 200);
+    const cleared = await reviewData();
+    assert.equal(cleared.candidates[0].seller, null);
+    assert.deepEqual(cleared.business, business);
+    assert.equal((await approval({...edit, fields: null, editVersion: cleared.editVersion})).status, 200);
+    assert.deepEqual((await reviewData()).business, current.business);
     const sent = await production.dispatchFetch(host + "/api/consultations", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Origin": host, "Idempotency-Key": crypto.randomUUID() },

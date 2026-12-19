@@ -15,6 +15,7 @@ internal data class SiteInput(
     val consultationUrl: String? = null,
     val consultationInbox: Boolean = false,
     val analyticsEnabled: Boolean = false,
+    val business: Map<String, String> = emptyMap(),
 )
 
 internal data class ListingInput(
@@ -40,6 +41,11 @@ internal data class ListingInput(
     val hasAccident: String? = null,
     val options: List<String> = emptyList(),
     val sourceListingId: String? = null,
+    val registrationNumber: String? = null,
+    val presentationNumber: String? = null,
+    val hasSeizure: Boolean? = null,
+    val hasMortgage: Boolean? = null,
+    val seller: Map<String, String> = emptyMap(),
 )
 
 internal data class InspectionReportInput(
@@ -89,6 +95,7 @@ internal data class PublicCatalog(
     val consultationUrl: URI?,
     val consultationInbox: Boolean,
     val analyticsEnabled: Boolean,
+    val business: Map<String, String> = emptyMap(),
 )
 
 internal data class PublicListing(
@@ -111,6 +118,11 @@ internal data class PublicListing(
     val inspectionArchive: InspectionArchiveInput?,
     val accidentStatus: AccidentStatus,
     val options: List<String>,
+    val registrationNumber: String? = null,
+    val presentationNumber: String? = null,
+    val hasSeizure: Boolean? = null,
+    val hasMortgage: Boolean? = null,
+    val seller: Map<String, String> = emptyMap(),
 ) {
     val name: String get() = "$manufacturer $model"
     val priceKrw: Long get() = priceManwon.toLong() * 10_000
@@ -167,7 +179,7 @@ internal class CatalogProjector(
         val analyticsEnabled = !sample && site.analyticsEnabled
         require(!consultationInbox || consultationUrl == null) { "Use one consultation destination" }
         require(!(consultationInbox || analyticsEnabled) || url.rawPath == "/") { "Pages Functions require a root site URL" }
-        return PublicCatalog(url, listings, sample, consultationUrl, consultationInbox, analyticsEnabled)
+        return PublicCatalog(url, listings, sample, consultationUrl, consultationInbox, analyticsEnabled, site.business)
     }
 
     private fun parseConsultationUrl(value: String): URI {
@@ -216,6 +228,11 @@ internal class CatalogProjector(
                 else -> AccidentStatus.UNKNOWN
             },
             input.options.mapNotNull { it.nonBlank() }.distinct(),
+            input.registrationNumber.nonBlank(),
+            input.presentationNumber.nonBlank(),
+            input.hasSeizure,
+            input.hasMortgage,
+            input.seller,
         )
     }
 

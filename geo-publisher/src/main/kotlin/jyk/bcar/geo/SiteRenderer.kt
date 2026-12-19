@@ -123,6 +123,7 @@ internal class SiteRenderer(
             "zoomDisabled" to if (listing.photos.isEmpty()) " disabled" else "",
             "photoCaption" to if (catalog.sample) "<p class=\"photo-caption\">디자인 시안용 예시 사진</p>" else "",
             "inspectionReport" to inspectionReport(listing, base),
+            "seller" to if (publicSite) sellerDetails(listing.seller) else "",
         )
         val url = canonical(listing.path)
         val product = buildMap<String, Any> {
@@ -219,6 +220,7 @@ internal class SiteRenderer(
                 ""
             },
             "consultSubmit" to if (catalog.consultationInbox || catalog.consultationUrl != null) "문의 남기기" else "상담 내용 미리보기",
+            "business" to if (publicSite) businessDetails() else "",
             "footerNotice" to when {
                 catalog.sample -> "디자인 시안 · 차량 사진과 가격은 예시입니다."
                 catalog.analyticsEnabled -> "서비스 개선을 위해 30일간 유지되는 익명 브라우저 ID와 탭별 방문 ID로 유입 경로와 매물 조회·검색·상담 등 이용 기록을 수집합니다."
@@ -370,6 +372,50 @@ internal class SiteRenderer(
         return render("inspection-report", base, mapOf("inspectionPages" to pages))
     }
 
+    private fun businessDetails(): String {
+        val fields = catalog.business
+        if (fields.isEmpty()) return ""
+        val labels = listOf(
+            "name" to "상호",
+            "representative" to "대표자",
+            "number" to "사업자등록번호",
+            "address" to "주소",
+            "phone" to "대표전화",
+            "fax" to "팩스",
+            "email" to "이메일",
+        )
+        return labels
+            .mapNotNull { (key, label) ->
+                fields[key]?.takeIf(String::isNotBlank)?.let { "<div><dt>$label</dt><dd>${escape(it)}</dd></div>" }
+            }.joinToString("", "<dl class=\"business-info\">", "</dl>")
+    }
+
+    private fun sellerDetails(listingFields: Map<String, String>): String {
+        val shared = catalog.business
+        val trade = listingFields["trade"]
+        val groups = listOf(
+            listOf("매매종사원" to shared["agent"], "사원증번호" to shared["card"]),
+            listOf("소속 상사" to shared["name"], "상사 전화" to shared["phone"], "상사 주소" to shared["address"]),
+            listOf(
+                "매매사업조합" to shared["association"],
+                "조합 전화" to shared["associationPhone"],
+                "조합 주소" to shared["associationAddress"],
+            ),
+            listOf("매매유형" to trade, "판매상사" to listingFields["ownerDealer"]?.takeIf { trade == "매매알선" }),
+        )
+        val rows = groups.joinToString("") { fields ->
+            val items = fields.joinToString("") { (label, value) ->
+                if (value.isNullOrBlank()) "" else "<div><dt>$label</dt><dd>${escape(value)}</dd></div>"
+            }
+            if (items.isEmpty()) "" else "<dl>$items</dl>"
+        }
+        if (rows.isEmpty()) return ""
+        return """
+            <section class="seller" aria-labelledby="seller-title"><h2 id="seller-title">판매자 정보</h2>
+            $rows</section>
+            """.trimIndent()
+    }
+
     private fun specs(listing: PublicListing): String {
         val registered = listing.firstRegistration
         return listOf(
@@ -384,6 +430,10 @@ internal class SiteRenderer(
             "승차 정원" to listing.seats?.let { "${it}인승" }.orEmpty(),
             "동력원" to listing.engine,
             "사고 여부" to listing.accidentStatus.label,
+            "자동차등록번호" to listing.registrationNumber.orEmpty(),
+            "제시신고번호" to listing.presentationNumber.orEmpty(),
+            "압류" to listing.hasSeizure?.let { if (it) "있음" else "없음" }.orEmpty(),
+            "저당" to listing.hasMortgage?.let { if (it) "있음" else "없음" }.orEmpty(),
         ).filter { it.second.isNotBlank() }.joinToString("") { (name, value) -> "<div><dt>$name</dt><dd>${escape(value)}</dd></div>" }
     }
 

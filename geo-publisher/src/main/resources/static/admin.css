@@ -484,3 +484,20 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex: none; accen
   #source-view button { font-size: 12px; padding-inline: 2px; }
   #source-view button:last-child { flex: 1.4; }
 }
+
+#disclosure {
+  width: min(620px, calc(100% - 24px));
+  max-height: 90dvh;
+  border: 0;
+  border-radius: 16px;
+  padding: clamp(16px, 4vw, 28px);
+  color: inherit;
+}
+#disclosure::backdrop { background: #11233880; }
+#disclosure-form { display: block; }
+#disclosure-note { color: #4b6072; overflow-wrap: anywhere; }
+#disclosure-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; margin-bottom: 16px; }
+#disclosure-fields label { display: grid; gap: 4px; font-size: 14px; }
+#disclosure-fields :is(input, select) { min-width: 0; width: 100%; }
+#disclosure-confirm { min-height: auto; }
+#disclosure-feedback, #disclosure-clear { color: #a02a19; }

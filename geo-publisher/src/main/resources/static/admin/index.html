@@ -225,6 +225,22 @@
   </section>
   <section id="panel-approval" role="tabpanel" aria-labelledby="tab-approval" tabindex="0" hidden>
     <div class="surface" id="approval-review">
+      <p>승인된 매물도 매매유형과 상호가 확인되고 현재 기록부와 일치하는 ZIP 열람 화면이 있어야 공개됩니다.</p>
+      <button type="button" id="edit-business" disabled>공통 사업자·판매자 정보</button>
+      <dialog id="disclosure" aria-labelledby="disclosure-title">
+        <form id="disclosure-form">
+          <h2 id="disclosure-title"></h2>
+          <p id="disclosure-note"></p>
+          <div id="disclosure-fields"></div>
+          <label><input id="disclosure-confirm" type="checkbox" required> 공개할 정보와 권한을 확인했습니다.</label>
+          <p id="disclosure-feedback" role="alert"></p>
+          <div class="approval-controls">
+            <button type="submit">저장</button>
+            <button type="button" id="disclosure-close">취소</button>
+            <button type="button" id="disclosure-clear">표시 정보 삭제</button>
+          </div>
+        </form>
+      </dialog>
       <div id="publication" hidden>
         <div role="status">
           <strong id="publication-stage"></strong>
@@ -240,7 +256,7 @@
       <p id="approval-feedback" role="status"></p>
       <div class="report-table">
         <table id="approval-candidates" hidden>
-          <thead><tr><th scope="col">선택</th><th scope="col">매물</th><th scope="col">가격</th><th scope="col">사진</th><th scope="col">상태</th></tr></thead>
+          <thead><tr><th scope="col">선택</th><th scope="col">매물</th><th scope="col">가격</th><th scope="col">사진</th><th scope="col">상태</th><th scope="col">차량 옵션</th></tr></thead>
           <tbody></tbody>
         </table>
       </div>

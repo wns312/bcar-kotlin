@@ -182,4 +182,6 @@ data class CarDetail(
     val carCheckSrc: String,
     val images: List<String>,
     val sourceKey: String? = null,
+    val tradeType: String? = null,
+    val sellingDealer: String? = null,
 )

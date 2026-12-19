@@ -23,9 +23,9 @@ internal class StaticPublisher(
     private val publicR2: Boolean = false,
     private val openAsset: (String) -> InputStream,
 ) {
-    fun write(catalog: PublicCatalog, output: Path, reusedInspectionViews: Set<String> = emptySet()) {
+    fun write(input: PublicCatalog, output: Path, reusedInspectionViews: Set<String> = emptySet()): Int {
         if (reusedInspectionViews.isNotEmpty()) {
-            val zipViews = catalog.listings
+            val zipViews = input.listings
                 .filter { it.inspectionArchive?.snapshot != null }
                 .map(PublicListing::id)
                 .toSet()
@@ -39,8 +39,41 @@ internal class StaticPublisher(
         val stage = Files.createTempDirectory(parent, ".geo-catalog-")
 
         try {
-            val renderer = SiteRenderer(catalog, json, hideUnavailableReports = privateR2 || publicR2, publicSite = publicR2)
             val inspectionWriter = ArchivedInspectionPublisher(openAsset)
+
+            fun renderReport(entry: PublicListing): PublicListing {
+                val archive = entry.inspectionArchive ?: return entry
+                if (entry.id in reusedInspectionViews) return entry
+                try {
+                    inspectionWriter.write(archive, stage.resolve(entry.inspectionViewerPath))
+                    return entry
+                } catch (failure: Exception) {
+                    // Reject malformed documents. Abort the release on storage or unexpected failures.
+                    if ((!privateR2 && !publicR2) ||
+                        (failure !is IllegalArgumentException && failure !is ZipException && failure !is EOFException)
+                    ) {
+                        throw failure
+                    }
+                    return entry.copy(inspectionArchive = null)
+                }
+            }
+
+            // All shared pages, structured data and consultation IDs must use the final set.
+            val catalog = if (publicR2) {
+                input.copy(
+                    listings = input.listings.filter { entry ->
+                        val tradeReady = when (entry.seller["trade"]) {
+                            "직접매도" -> !input.business["name"].isNullOrBlank()
+                            "매매알선" -> !entry.seller["ownerDealer"].isNullOrBlank()
+                            else -> false
+                        }
+                        tradeReady && entry.inspectionArchive?.snapshot != null && renderReport(entry).inspectionArchive != null
+                    },
+                )
+            } else {
+                input
+            }
+            val renderer = SiteRenderer(catalog, json, hideUnavailableReports = privateR2 || publicR2, publicSite = publicR2)
             for (asset in staticAssets) {
                 copy(stage, asset, resource("static/$asset"))
             }
@@ -57,22 +90,7 @@ internal class StaticPublisher(
             writeText(stage, "cars/index.html", renderer.inventory("../"))
             if (catalog.listings.size > INVENTORY_PAGE_SIZE) writeInventoryIndex(stage, catalog.listings)
             val writeListing = { entry: PublicListing ->
-                val listing = if (entry.id in reusedInspectionViews || entry.inspectionArchive == null) {
-                    entry
-                } else {
-                    try {
-                        inspectionWriter.write(entry.inspectionArchive, stage.resolve(entry.inspectionViewerPath))
-                        entry
-                    } catch (failure: Exception) {
-                        // Skip malformed reports, but propagate storage and unexpected failures.
-                        if ((!privateR2 && !publicR2) ||
-                            (failure !is IllegalArgumentException && failure !is ZipException && failure !is EOFException)
-                        ) {
-                            throw failure
-                        }
-                        entry.copy(inspectionArchive = null)
-                    }
-                }
+                val listing = if (publicR2) entry else renderReport(entry)
                 val inspectionPages = if (listing.inspectionArchive == null) listing.inspectionReportPages else emptyList()
                 for (page in inspectionPages) {
                     val digest = MessageDigest.getInstance("SHA-256")
@@ -112,6 +130,7 @@ internal class StaticPublisher(
             writeText(stage, "sitemap.xml", renderer.sitemap())
             if (privateR2 || publicR2) writeText(stage, "robots.txt", "User-agent: *\nDisallow: /\n")
             Files.move(stage, destination)
+            return catalog.listings.size
         } finally {
             if (Files.exists(stage)) {
                 Files.walk(stage).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::delete) }

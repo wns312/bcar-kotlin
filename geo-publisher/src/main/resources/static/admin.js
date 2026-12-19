@@ -737,6 +737,90 @@
     let data;
     let busy = false;
 
+    const dialog = $('#disclosure');
+    const editor = $('#disclosure-form');
+    const editBusiness = $('#edit-business');
+    const clearInfo = $('#disclosure-clear');
+    const editMessage = $('#disclosure-feedback');
+    const businessLabels = {
+      name: '상호', representative: '대표자', number: '사업자등록번호 (000-00-00000)',
+      address: '영업소 주소', phone: '대표전화', email: '공개 이메일 (선택)', fax: '팩스 (선택)',
+      association: '매매사업조합', associationPhone: '조합 전화', associationAddress: '조합 주소',
+      agent: '매매종사원 성명', card: '사원증번호',
+    };
+    const optionLabels = {options: '차량 옵션 (쉼표로 구분)'};
+    let editing;
+
+    function openEditor(item) {
+      if (busy || !data) return;
+      editing = item;
+      const values = item ? item.seller ?? {} : data.business;
+      clearInfo.hidden = item ? !item.seller : !data.customBusiness;
+      clearInfo.textContent = item ? '차량 옵션 삭제' : '기본 정보로 복원';
+      $('#disclosure-title').textContent = item ? '차량 옵션' : '공통 사업자·판매자 정보';
+      $('#disclosure-note').textContent = item
+        ? item.name + ' · ' + item.id + ' · 매매유형과 판매상사는 차량 상세에서 자동 수집합니다.'
+        : '사업자 정보는 사이트 하단에, 상사·조합·종사원 정보는 모든 매물 상세에 표시됩니다.';
+      const fields = Object.entries(item ? optionLabels : businessLabels).map(([key, title]) => {
+        const label = element('label', title);
+        const field = document.createElement('input');
+        field.name = key;
+        field.required = !['fax', 'email'].includes(key);
+        field.maxLength = key === 'options' ? 500 : 120;
+        if (key === 'email') field.type = 'email';
+        if (key === 'number') field.pattern = '[0-9]{3}-[0-9]{2}-[0-9]{5}';
+        field.value = values[key] ?? '';
+        label.append(field);
+        return label;
+      });
+      $('#disclosure-fields').replaceChildren(...fields);
+      editMessage.textContent = '';
+      $('#disclosure-confirm').checked = false;
+      dialog.showModal();
+    }
+
+    async function saveInfo(fields) {
+      if (busy) return;
+      busy = true;
+      controls();
+      try {
+        await api('approvals', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            action: 'disclose', scope: editing ? 'seller' : 'business', editVersion: data.editVersion,
+            source: data.source, revision: data.revision, page: data.page, ids: editing ? [editing.id] : [],
+            confirmed: true, fields,
+          }),
+        });
+        dialog.close();
+        showProgress({stage: 'queued', requestedAt: Date.now()});
+        refreshProgress();
+        await load(data.source, data.page);
+        resultNote.textContent = '표시 정보 변경을 저장했습니다. 매물 공개 승인 상태는 그대로입니다.';
+        resultNote.hidden = false;
+      } catch (code) {
+        if (code === 409) {
+          dialog.close();
+          await load(data.source);
+          status.textContent = '목록이나 표시 정보가 바뀌었습니다. 다시 확인해 주세요.';
+        } else editMessage.textContent = code === 400 ? '입력 항목과 형식을 확인해 주세요.' : feedback(code);
+      } finally {
+        busy = false;
+        controls();
+      }
+    }
+
+    editBusiness.addEventListener('click', () => openEditor(null));
+    $('#disclosure-close').addEventListener('click', () => dialog.close());
+    editor.addEventListener('submit', event => {
+      event.preventDefault();
+      saveInfo(Object.fromEntries(new FormData(editor)));
+    });
+    clearInfo.addEventListener('click', () => {
+      const message = editing ? '이 매물의 차량 옵션을 삭제할까요?' : '모든 매물의 공통 정보와 하단을 기본값으로 복원할까요?';
+      if (window.confirm(message)) saveInfo(null);
+    });
+
     function showProgress(state) {
       const labels = {
         idle: '승인된 매물이 없습니다',
@@ -795,6 +879,8 @@
 
     const selected = () => [...body.querySelectorAll('input:checked')].map(input => input.value);
     const controls = () => {
+      editBusiness.disabled = busy || !data;
+      for (const button of editor.querySelectorAll('button')) button.disabled = busy;
       source.disabled = busy || !data?.groups.length;
       previous.disabled = busy || !data?.page;
       next.disabled = busy || !data || data.page + 1 >= data.pages;
@@ -838,6 +924,13 @@
         const approved = item.approved === null ? '이전 승인 대조' : item.approved ? '승인됨' : '검토 대기';
         row.append(selection, name, element('td', number.format(item.priceManwon) + '만원'),
           element('td', number.format(item.photoCount) + '장'), element('td', approved, item.approved ? 'approved' : 'pending'));
+        const info = document.createElement('td');
+        const edit = element('button', item.seller ? '수정' : '입력');
+        edit.type = 'button';
+        edit.setAttribute('aria-label', item.name + ' 차량 옵션 ' + edit.textContent);
+        edit.addEventListener('click', () => openEditor(item));
+        info.append(edit);
+        row.append(info);
         return row;
       }));
       labelCells(table);

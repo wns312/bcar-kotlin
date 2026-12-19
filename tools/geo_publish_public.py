@@ -24,6 +24,7 @@ from geo_refresh_preview import (
 )
 
 ORIGIN = "https://bcarmotors.com/"
+BUSINESS_DEFAULTS = Path(__file__).resolve().parents[1] / "geo-publisher/pages/src/business.json"
 PREFIX = "geo-public/inventory"
 APPROVALS = "geo-public/approvals.json"
 PUBLIC_ID = re.compile(r"v[a-f0-9]{21}")
@@ -36,7 +37,7 @@ def is_hash(value):
 def read_approvals(client, bucket):
     response = get_optional(client, bucket, APPROVALS)
     if response is None:
-        return {}, {}, None
+        return {}, {}, None, {}, {}
     data = json.loads(read_body(response))
     if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("listings"), dict):
         raise ValueError("Invalid public approval manifest")
@@ -52,14 +53,36 @@ def read_approvals(client, bucket):
     groups = data.get("groups", {})
     if not isinstance(groups, dict) or any(not SOURCE.fullmatch(source) or not is_hash(value) for source, value in groups.items()):
         raise ValueError("Invalid source approval snapshots")
-    return data["listings"], groups, response["ETag"].strip('"')
+    return data["listings"], groups, response["ETag"].strip('"'), data.get("business", {}), data.get("sellers", {})
 
 
-def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None, *, preview=None, cached=None):
+def trade_details(detail, business_name):
+    """A mirror's direct sale need not be a direct sale by our dealership."""
+    trade = detail.get("tradeType")
+    dealer = detail.get("sellingDealer")
+    dealer = dealer.strip() if isinstance(dealer, str) else ""
+    normalized = "".join(dealer.split())
+    if not business_name.strip() or normalized in {"개인", "개인판매자", "개인소유", "없음", "미확인", "미정", "정보없음"}:
+        return {}
+    if not any(char.isalpha() for char in normalized):
+        return {}
+    same_business = normalized == "".join(business_name.split())
+    if trade == "직접매도":
+        return {"trade": trade} if same_business else {}
+    if trade == "매매알선" and not same_business:
+        return {"trade": trade, "ownerDealer": dealer}
+    return {}
+
+
+def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None, *,
+                    preview=None, cached=None, sellers=None, business=None):
     vehicles, pointers, photos, reports = inventory
     groups = groups or {}
     cached = cached or {}
     renderer_digest = report_renderer_digest()
+    profile = json.loads(BUSINESS_DEFAULTS.read_text(encoding="utf-8")) | (business or {})
+
+    missing_trade = object()
 
     def project(key):
         vehicle = vehicles[key]
@@ -75,21 +98,39 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
         listing = listing_for(vehicle, [(order, row) for order, row in matched if row["sha256"] in authorized], salt)
         if listing is None:
             return None
+        detail = vehicle["detail"]
+        listing["seller"] = trade_details(detail, profile["name"])
+        if not listing["seller"]:
+            return missing_trade
         listing.pop("sourceVehicleNumber")
         archive, _, reused, _ = report_view(
             listing, reports.get(key, ()), read_object, assets, renderer_digest, preview, cached,
         )
-        if archive:
-            listing["inspectionArchive"] = archive
+        if not archive or not archive.get("snapshot"):
+            return None
+        listing["inspectionArchive"] = archive
+        listing["registrationNumber"] = vehicle["carNumber"]
+        listing["presentationNumber"] = detail.get("presentationNumber")
+        for field in ("hasSeizure", "hasMortgage"):
+            if isinstance(detail.get(field), bool):
+                listing[field] = detail[field]
+        seller = (sellers or {}).get(public_id)
+        if seller and seller.get("source") == source:
+            listing["options"] = seller["fields"].get("options", "").split(",")
         return listing, reused
 
+    projected = []
+    excluded = 0
     with ThreadPoolExecutor(max_workers=16) as pool:
-        projected = sorted(
-            (item for item in pool.map(project, vehicles) if item is not None),
-            key=lambda item: item[0]["publicId"],
-        )
+        for item in pool.map(project, vehicles):
+            if item is missing_trade:
+                excluded += 1
+            elif item is not None:
+                projected.append(item)
+    projected.sort(key=lambda item: item[0]["publicId"])
+    print(f"Excluded for missing or conflicting trade information: {excluded} (before ZIP checks).")
     return {
-        "site": {"baseUrl": ORIGIN, "consultationInbox": True, "analyticsEnabled": True},
+        "site": {"baseUrl": ORIGIN, "consultationInbox": True, "analyticsEnabled": True, "business": profile},
         "listings": [listing for listing, _ in projected],
         "reusedInspectionViews": [listing["publicId"] for listing, reused in projected if reused],
     }
@@ -109,7 +150,7 @@ def main():
 
 
 def publish_inventory(options, client, bucket):
-    approvals, groups, revision = read_approvals(client, bucket)
+    approvals, groups, revision, business, sellers = read_approvals(client, bucket)
     requested = os.environ.get("GEO_APPROVAL_REVISION")
     if requested and requested != revision:
         print("A newer approval request superseded this build.")
@@ -136,7 +177,7 @@ def publish_inventory(options, client, bucket):
     previous = current_release(client, bucket, prefix=PREFIX)
 
     def check_approvals():
-        _, _, current = read_approvals(client, bucket)
+        _, _, current, _, _ = read_approvals(client, bucket)
         if current != revision:
             raise ValueError("Public approvals changed during this build. Run it again with the current manifest.")
 
@@ -152,7 +193,7 @@ def publish_inventory(options, client, bucket):
         cached = released_json(client, bucket, preview, REPORT_CACHE)
         catalog = prepare_catalog(
             inventory, approvals, read_object, assets, id_key(client, bucket), group_members,
-            preview=preview, cached=cached,
+            preview=preview, cached=cached, sellers=sellers, business=business,
         )
         # Pin only the viewer hashes selected above. Never follow a moving preview pointer at request time.
         report_routes = {
@@ -176,16 +217,19 @@ def publish_inventory(options, client, bucket):
         output = root / "site"
         arguments = f'--public-r2 "{source}" "{assets}" "{output}"'
         subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
-        published_ids = json.loads((output / "_geo-listings.json").read_bytes())
-        listing_count = len(published_ids)
-        covers = approved_covers(catalog["listings"], published_ids)
+        published = set(json.loads((output / "_geo-listings.json").read_bytes()))
+        listing_count = len(published)
+        viewers = set(report_routes) | {file.relative_to(output).as_posix() for file in (output / "reports").glob("*/index.html")}
+        if viewers != {f"reports/{public_id}/index.html" for public_id in published}:
+            raise ValueError("Every public listing must have exactly one verified ZIP viewer")
+        reports = len(viewers)
+        covers = approved_covers(catalog["listings"], published)
         hot_paths = prepare_home(output, covers, read_object, client, bucket)
-        reports = len(report_routes) + sum(1 for _ in (output / "reports").glob("*/index.html"))
         progress("publishing", count=listing_count)
         (output / RELEASE_INPUT).write_bytes(json_bytes(rendered_input))
         photo_routes = {
             f"photos/{photo['file']}": photo["file"].split(".", 1)[0]
-            for listing in catalog["listings"] for photo in listing["photos"]
+            for listing in catalog["listings"] if listing["publicId"] in published for photo in listing["photos"]
         }
         with ThreadPoolExecutor(max_workers=40) as pool:
             thumbnails = card_routes(client, bucket, PREFIX, previous, covers, read_object, pool)
