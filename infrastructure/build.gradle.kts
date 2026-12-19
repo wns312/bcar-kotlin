@@ -26,8 +26,9 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-starter-test")
 }
 
-tasks.register<JavaExec>("auditOptions") {
-    classpath = sourceSets["main"].runtimeClasspath
-    mainClass.set("jyk.bcar.asset.CheckOptionSourceKt")
-    maxHeapSize = "2200m"
+tasks.register("prepareOptionAudit") {
+    val runtime = sourceSets["main"].runtimeClasspath
+    dependsOn(runtime)
+    val output = layout.buildDirectory.file("auditClasspath")
+    doLast { output.get().asFile.writeText(runtime.asPath) }
 }
