@@ -96,6 +96,10 @@ def summary(job):
     result=boto3.client('logs',region_name=region).get_log_events(logGroupName='/aws/batch/bcar-prod',
              logStreamName=stream,limit=1200,startFromHead=False)
     lines=[e['message'] for e in result['events']]
+    if any('ApiCallTimeoutException' in line for line in lines):
+        print('HEALTH API timeout entries',sum('ApiCallTimeoutException' in line for line in lines),
+              'thumbnail deferrals',sum('Vehicle thumbnail deferred to publication' in line for line in lines),
+              'HTTP 403/429',sum('HTTP 403' in line or 'HTTP 429' in line for line in lines))
     text='\n'.join(lines)
     metrics=re.findall(r'incremental photo collection: (\d+) processed, (\d+) superseded, (\d+) deferred',text)
     totals=[sum(map(int,re.findall(p,text))) for p in [r'archived (\d+) images',r'(\d+) missing at source',r'(\d+) empty at source',r'(\d+) URLs outside the allowlist',r'(\d+) non-photo responses']]
@@ -158,7 +162,8 @@ def progress():
     regular=[j for j in batchjobs if j['status'] in ('SUCCEEDED','FAILED') and j['jobName']=='asset-incremental']
     recovery=[j for j in batchjobs if j['status'] in ('SUCCEEDED','FAILED') and j['jobName']!='asset-incremental']
     print("SUMMARY last 3h since deployment",dict(Counter(('scheduled' if j['jobName']=='asset-incremental' else 'recovery',j['status']) for j in batchjobs)))
-    for j in regular[:2]+recovery[:2]+live:
+    timing=[j for j in recovery if j["jobId"]=="f1cdbd85-a0f5-43ad-9c7a-61b5a302dc63"]
+    for j in regular[:2]+recovery[:2]+live+timing:
         summary(j)
 
 def verify_recovered():
