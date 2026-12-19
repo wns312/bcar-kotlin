@@ -4,12 +4,15 @@ import os
 import tempfile
 import unittest
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from botocore.exceptions import ClientError
 from PIL import Image
 
+from geo_disclosures import checked_liens, report_registration, vehicle_options
 from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
 from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, publish, switch_release
@@ -18,7 +21,49 @@ from geo_refresh_preview import public_listing_id, report_renderer_digest, repor
 from test_geo_refresh_preview import Bucket, car
 
 
+def checked_car(number, listing):
+    vehicle = car(number, listing)
+    vehicle["detail"].update(
+        options=["열선"], hasSeizure=False, hasMortgage=False,
+        disclosureCheckedAt=datetime.now(timezone.utc).isoformat(),
+    )
+    return vehicle
+
+
+def verified_view(listing, *_):
+    listing["modelYear"] = 2022
+    return {"snapshot": {"contentType": "application/zip"}}, None, False, False
+
+
+FORM = """<table>
+<tr><th>② 자동차등록번호</th><td>example-one</td></tr>
+<tr><th>③ 연식</th><td colspan="2">2022</td></tr>
+<tr><th>⑤ 최초등록일</th><td>2021-12-01</td></tr>
+</table>""".encode()
+
+
 class PublicLaunchTest(unittest.TestCase):
+    def test_disclosures_require_explicit_recent_values_and_unique_report_fields(self):
+        now = datetime.now(timezone.utc)
+        detail = checked_car("example-one", "111")["detail"]
+        detail["disclosureCheckedAt"] = now.isoformat()
+        self.assertFalse(checked_liens(detail, now)["hasSeizure"])
+        for invalid in (None, "없음", 0):
+            self.assertIsNone(checked_liens(dict(detail, hasMortgage=invalid), now))
+        for stamp in (None, "", "not a date", "2026-01-01", (now + timedelta(hours=1)).isoformat()):
+            self.assertIsNone(checked_liens(dict(detail, disclosureCheckedAt=stamp), now))
+        self.assertIsNone(checked_liens(detail, now + timedelta(days=8)))
+        self.assertEqual(["열선"], vehicle_options({"options": ["열선 ", " 열선", ""]}))
+        self.assertEqual([], vehicle_options({"options": "열선"}))
+        self.assertEqual(["가죽"], vehicle_options(detail, " 가죽, 가죽"))
+        self.assertEqual(["없음"], vehicle_options(detail, "없음"))
+        for value in ("미확인", "정보 없음", "없음,가죽"):
+            self.assertEqual([], vehicle_options(detail, value))
+        self.assertEqual({"modelYear": 2022, "firstRegistration": "2021-12"}, report_registration(FORM, "example-one"))
+        self.assertIsNone(report_registration(FORM, "different"))
+        for body in (FORM + FORM, FORM.replace(b"2022", b""), FORM.replace(b"12-01", b"13-01")):
+            self.assertIsNone(report_registration(body, "example-one"))
+
     def test_only_trades_attributable_to_the_public_dealer_are_shown(self):
         self.assertEqual({}, trade_details({}, "테스트상사"))
         self.assertEqual({}, trade_details({"tradeType": "상담"}, "테스트상사"))
@@ -91,11 +136,11 @@ class PublicLaunchTest(unittest.TestCase):
                 publish_inventory(None, storage, "private")
         self.assertNotIn(f"{PREFIX}/current.json", storage.objects)
 
-    @patch("geo_publish_public.report_view", return_value=({"snapshot": {"contentType": "application/zip"}}, None, False, False))
+    @patch("geo_publish_public.report_view", side_effect=verified_view)
     def test_source_approval_uses_the_reviewed_snapshot_and_pins_the_photos(self, _view):
         bucket = Bucket()
         salt = b"x" * 32
-        vehicle = car("example", "333")
+        vehicle = checked_car("example", "333")
         vehicle["detail"].update(tradeType="직접매도", sellingDealer="더베스트자동차")
         key = ("thebestcar:333", vehicle["carNumber"])
         listing = {
@@ -128,7 +173,7 @@ class PublicLaunchTest(unittest.TestCase):
 
     def test_only_active_listings_with_approved_current_photos_are_projected(self):
         salt = b"x" * 32
-        first = car("example-one", "111")
+        first = checked_car("example-one", "111")
         second = car("example-two", "222")
         first["detail"]["images"].append("/new-photo.jpg")
         first["detail"].update(tradeType="매매알선", sellingDealer="테스트상사")
@@ -147,7 +192,7 @@ class PublicLaunchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as assets:
             inventory = (vehicles, {}, photos, {})
             self.assertEqual([], prepare_catalog(inventory, approvals, None, Path(assets), salt)["listings"])
-            with patch("geo_publish_public.report_view", return_value=({"snapshot": {"contentType": "application/zip"}}, None, False, False)):
+            with patch("geo_publish_public.report_view", side_effect=verified_view):
                 listing, = prepare_catalog(inventory, approvals, None, Path(assets), salt)["listings"]
             self.assertEqual([f"{approved}.jpg"], [photo["file"] for photo in listing["photos"]])
             self.assertNotIn("sourceVehicleNumber", listing)
@@ -161,7 +206,7 @@ class PublicLaunchTest(unittest.TestCase):
             return {"type": kind, "sha256": fingerprint, "collectedAt": date, "sizeBytes": len(body),
                     "contentType": content_type, "objectKey": f"inspection/sha256/{fingerprint[:2]}/{fingerprint}"}
 
-        original_body = b"private original"
+        original_body = FORM
         original = archive_row(REPORT, original_body, "1", "text/html")
         bundle = io.BytesIO()
         with zipfile.ZipFile(bundle, "w") as archive:
@@ -171,7 +216,7 @@ class PublicLaunchTest(unittest.TestCase):
         snapshot = archive_row(SNAPSHOT, snapshot_body, "1", "application/zip")
         storage = {original["objectKey"]: original_body, snapshot["objectKey"]: snapshot_body}
         salt = b"x" * 32
-        vehicle = car("example-one", "111")
+        vehicle = checked_car("example-one", "111")
         key = ("thebestcar:111", vehicle["carNumber"])
         public_id = public_listing_id(vehicle, salt)
         photo = {"order": 0, "sourceUrl": "/photo.jpg", "sha256": "1" * 64, "contentType": "image/jpeg",
@@ -205,7 +250,13 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual(["내비", "열선"], with_seller["options"])
             seller["source"] = "carmodoo:other"
             other = catalog(rows, sellers={public_id: seller})["listings"][0]
-            self.assertNotIn("options", other)
+            self.assertEqual(["열선"], other["options"])
+            self.assertEqual(2022, other["modelYear"])
+            self.assertEqual("2021-12", other["firstRegistration"])
+            for key_to_remove in ("hasMortgage", "hasSeizure", "options", "disclosureCheckedAt"):
+                value = vehicle["detail"].pop(key_to_remove)
+                self.assertEqual([], catalog(rows)["listings"])
+                vehicle["detail"][key_to_remove] = value
             self.assertEqual(with_seller["seller"], other["seller"])
             fresh = catalog(rows)
             listing, = fresh["listings"]
@@ -213,8 +264,14 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual([], fresh["reusedInspectionViews"])
             self.assertEqual(snapshot_body, (assets / (snapshot["sha256"] + ".zip")).read_bytes())
 
-            archive, fingerprint, _, _ = report_view(listing, rows, storage.__getitem__, assets, report_renderer_digest(), None, {})
+            raw = dict(listing, sourceVehicleNumber=vehicle["carNumber"])
+            archive, fingerprint, _, _ = report_view(raw, rows, storage.__getitem__, assets, report_renderer_digest(), None, {})
             cache = {public_id: {"fingerprint": fingerprint, "archive": archive}}
+            legacy = catalog(rows, reader={original["objectKey"]: original_body}.__getitem__, cache=cache)
+            self.assertEqual(fresh["listings"], legacy["listings"])
+            cache[public_id]["registration"] = None
+            self.assertEqual([], catalog(rows, reader=None, cache=cache)["listings"])
+            cache[public_id]["registration"] = {"modelYear": 2022, "firstRegistration": "2021-12"}
             reused = catalog(rows, reader=None, cache=cache)
             self.assertEqual([public_id], reused["reusedInspectionViews"])
             self.assertEqual(fresh["listings"], reused["listings"])
@@ -234,6 +291,27 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual([], catalog(rows)["listings"])
             vehicle["isActive"] = False
             self.assertEqual([], catalog(rows, reader=None)["listings"])
+
+    def test_dry_run_never_creates_keys_progress_or_releases(self):
+        from geo_preview_release import ID_KEY
+        storage = Bucket()
+        storage.objects[APPROVALS] = b'{"version":1,"listings":{}}'
+        args = SimpleNamespace(dry_run=True)
+        before = storage.objects.copy()
+        with self.assertRaisesRegex(ValueError, "ID key"):
+            publish_inventory(args, storage, "private")
+        self.assertEqual(before, storage.objects)
+        storage.objects[ID_KEY] = b"a" * 32
+        before = storage.objects.copy()
+
+        def render(command, **_):
+            site = Path(command[-1].split('"')[-2])
+            site.mkdir()
+            (site / "_geo-listings.json").write_text("[]")
+
+        with patch("geo_publish_public.subprocess.run", side_effect=render):
+            self.assertEqual(0, publish_inventory(args, storage, "private"))
+        self.assertEqual(before, storage.objects)
 
     def test_only_rendered_listings_keep_photo_routes_and_mismatched_viewers_block_release(self):
         storage = Bucket()

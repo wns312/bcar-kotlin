@@ -168,6 +168,11 @@ class StaticPublisherTest {
             val file = index.toString().padStart(64, '0') + ".jpg"
             approved.copy(
                 publicId = "car" + index.toString().padStart(3, '0'),
+                modelYear = 2023,
+                disclosureCheckedAt = "2026-12-18T16:00:00Z",
+                options = listOf("열선"),
+                hasSeizure = false,
+                hasMortgage = false,
                 sourceListingId = "supplier:$index",
                 seller = mapOf("trade" to "매매알선", "ownerDealer" to "테스트상사"),
                 inspectionArchive = InspectionArchiveInput(

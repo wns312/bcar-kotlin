@@ -756,10 +756,10 @@
       editing = item;
       const values = item ? item.seller ?? {} : data.business;
       clearInfo.hidden = item ? !item.seller : !data.customBusiness;
-      clearInfo.textContent = item ? '차량 옵션 삭제' : '기본 정보로 복원';
+      clearInfo.textContent = item ? '자동 수집값 사용' : '기본 정보로 복원';
       $('#disclosure-title').textContent = item ? '차량 옵션' : '공통 사업자·판매자 정보';
       $('#disclosure-note').textContent = item
-        ? item.name + ' · ' + item.id + ' · 매매유형과 판매상사는 차량 상세에서 자동 수집합니다.'
+        ? item.name + ' · ' + item.id + ' · 확인한 옵션을 모두 입력하면 자동 수집 목록을 대체합니다. 장착 옵션이 없는 경우에만 ‘없음’으로 입력하세요.'
         : '사업자 정보는 사이트 하단에, 상사·조합·종사원 정보는 모든 매물 상세에 표시됩니다.';
       const fields = Object.entries(item ? optionLabels : businessLabels).map(([key, title]) => {
         const label = element('label', title);
@@ -817,7 +817,7 @@
       saveInfo(Object.fromEntries(new FormData(editor)));
     });
     clearInfo.addEventListener('click', () => {
-      const message = editing ? '이 매물의 차량 옵션을 삭제할까요?' : '모든 매물의 공통 정보와 하단을 기본값으로 복원할까요?';
+      const message = editing ? '직접 입력한 옵션을 지우고 자동 수집값을 사용할까요? 수집한 옵션이 없으면 게시가 보류됩니다.' : '모든 매물의 공통 정보와 하단을 기본값으로 복원할까요?';
       if (window.confirm(message)) saveInfo(null);
     });
 

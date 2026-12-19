@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import time
 from botocore.exceptions import BotoCoreError, ClientError
 
 from geo_attach_inspection_archives import connect_storage, object_reader
+from geo_disclosures import checked_liens, vehicle_options
 from geo_thumbnails import CARD_DIR, approved_covers, card_routes, prepare_home
 from geo_approval_candidates import SOURCE, approved_group_members, listing_source
 from geo_preview_release import (
@@ -83,6 +85,8 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
     profile = json.loads(BUSINESS_DEFAULTS.read_text(encoding="utf-8")) | (business or {})
 
     missing_trade = object()
+    missing_options, missing_liens, missing_year = object(), object(), object()
+    now = datetime.now(timezone.utc)
 
     def project(key):
         vehicle = vehicles[key]
@@ -102,33 +106,45 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
         listing["seller"] = trade_details(detail, profile["name"])
         if not listing["seller"]:
             return missing_trade
-        listing.pop("sourceVehicleNumber")
+        seller = (sellers or {}).get(public_id)
+        if seller and seller.get("source") == source:
+            listing["options"] = vehicle_options(detail, seller["fields"].get("options"))
+        if not listing["options"]:
+            return missing_options
+        liens = checked_liens(detail, now)
+        if not liens:
+            return missing_liens
+        listing.update(liens)
         archive, _, reused, _ = report_view(
             listing, reports.get(key, ()), read_object, assets, renderer_digest, preview, cached,
         )
         if not archive or not archive.get("snapshot"):
             return None
+        if not listing.get("modelYear"):
+            return missing_year
+        listing.pop("sourceVehicleNumber")
         listing["inspectionArchive"] = archive
         listing["registrationNumber"] = vehicle["carNumber"]
         listing["presentationNumber"] = detail.get("presentationNumber")
-        for field in ("hasSeizure", "hasMortgage"):
-            if isinstance(detail.get(field), bool):
-                listing[field] = detail[field]
-        seller = (sellers or {}).get(public_id)
-        if seller and seller.get("source") == source:
-            listing["options"] = seller["fields"].get("options", "").split(",")
         return listing, reused
 
     projected = []
-    excluded = 0
+    excluded = no_options = no_liens = no_year = 0
     with ThreadPoolExecutor(max_workers=16) as pool:
         for item in pool.map(project, vehicles):
             if item is missing_trade:
                 excluded += 1
+            elif item is missing_options:
+                no_options += 1
+            elif item is missing_liens:
+                no_liens += 1
+            elif item is missing_year:
+                no_year += 1
             elif item is not None:
                 projected.append(item)
     projected.sort(key=lambda item: item[0]["publicId"])
     print(f"Excluded for missing or conflicting trade information: {excluded} (before ZIP checks).")
+    print(f"Additional exclusions: options={no_options}, liens={no_liens}, report year={no_year}.")
     return {
         "site": {"baseUrl": ORIGIN, "consultationInbox": True, "analyticsEnabled": True, "business": profile},
         "listings": [listing for listing, _ in projected],
@@ -142,14 +158,16 @@ def main():
     parser.add_argument("--cars-table", default="bcar-prod-cars")
     parser.add_argument("--reference-table", default="bcar-prod-asset-references")
     parser.add_argument("--r2-secret", default="bcar-prod-asset-r2")
+    parser.add_argument("--dry-run", action="store_true", help="Render and count eligible listings without writing to storage")
     options = parser.parse_args()
     _, _, client, bucket = connect_storage(
-        options.region, options.cars_table, options.reference_table, options.r2_secret, for_writes=True,
+        options.region, options.cars_table, options.reference_table, options.r2_secret, for_writes=not options.dry_run,
     )
     publish_inventory(options, client, bucket)
 
 
 def publish_inventory(options, client, bucket):
+    dry_run = getattr(options, "dry_run", False)
     approvals, groups, revision, business, sellers = read_approvals(client, bucket)
     requested = os.environ.get("GEO_APPROVAL_REVISION")
     if requested and requested != revision:
@@ -157,7 +175,7 @@ def publish_inventory(options, client, bucket):
         return
 
     def progress(stage, **fields):
-        if not revision:
+        if dry_run or not revision:
             return
         try:
             client.put_object(
@@ -192,7 +210,7 @@ def publish_inventory(options, client, bucket):
         preview = current_release(client, bucket)
         cached = released_json(client, bucket, preview, REPORT_CACHE)
         catalog = prepare_catalog(
-            inventory, approvals, read_object, assets, id_key(client, bucket), group_members,
+            inventory, approvals, read_object, assets, id_key(client, bucket, read_only=dry_run), group_members,
             preview=preview, cached=cached, sellers=sellers, business=business,
         )
         # Pin only the viewer hashes selected above. Never follow a moving preview pointer at request time.
@@ -202,7 +220,7 @@ def publish_inventory(options, client, bucket):
             for path in [f"reports/{public_id}/index.html"]
         }
         rendered_input = release_input(catalog, report_routes, {"cardProfile": CARD_DIR})
-        if rendered_input == released_json(client, bucket, previous, RELEASE_INPUT, prefix=PREFIX):
+        if not dry_run and rendered_input == released_json(client, bucket, previous, RELEASE_INPUT, prefix=PREFIX):
             if revision and previous.pointer.get("approvalRevision") != revision:
                 # The current files already match, including when a decision
                 # was saved again or all the approved vehicles became inactive.
@@ -223,6 +241,11 @@ def publish_inventory(options, client, bucket):
         if viewers != {f"reports/{public_id}/index.html" for public_id in published}:
             raise ValueError("Every public listing must have exactly one verified ZIP viewer")
         reports = len(viewers)
+        if dry_run:
+            check_approvals()
+            before = (previous.pointer or {}).get("listingCount", 0)
+            print(f"Dry run: {before} current, {listing_count} eligible, {reports} ZIP viewers. No changes published.")
+            return listing_count
         covers = approved_covers(catalog["listings"], published)
         hot_paths = prepare_home(output, covers, read_object, client, bucket)
         progress("publishing", count=listing_count)

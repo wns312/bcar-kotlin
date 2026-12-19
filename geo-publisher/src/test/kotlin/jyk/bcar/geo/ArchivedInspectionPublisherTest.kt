@@ -122,6 +122,9 @@ class ArchivedInspectionPublisherTest {
             ),
             listOf(paired, paired, paired.copy(snapshot = null), invalid, paired, paired).mapIndexed { index, archive ->
                 listing("car10$index", archive).copy(
+                    modelYear = 2022,
+                    disclosureCheckedAt = "2026-12-18T16:00:00Z",
+                    options = listOf("열선", "내비게이션"),
                     presentationNumber = "제시-1234",
                     registrationNumber = "12가3456",
                     hasSeizure = true,
@@ -161,6 +164,13 @@ class ArchivedInspectionPublisherTest {
             assertContains(detail.select(".spec-table").text(), "제시-1234")
             assertContains(detail.select(".spec-table").text(), "12가3456")
             assertContains(detail.select(".spec-table").text(), "저당 없음")
+            assertContains(detail.select(".spec-table").text(), "압류 있음")
+            assertContains(detail.select(".spec-table").text(), "2026.12.19 01:00")
+            assertContains(detail.select(".key-specs").text(), "2022년식")
+            assertContains(detail.select(".spec-table").text(), "최초 등록 2021년 1월")
+            assertContains(detail.select(".vehicle-options").text(), "열선 내비게이션")
+            assertContains(detail.html(), "vehicleModelDate")
+            assertContains(detail.html(), "dateVehicleFirstRegistered")
         }
         for (index in 2..5) {
             assertFalse(output.resolve("cars/car10$index/index.html").exists())
@@ -170,6 +180,16 @@ class ArchivedInspectionPublisherTest {
             }
         }
         assertContains(output.resolve("_geo-listings.json").readText(), "car101")
+        val valid = catalog.listings.first()
+        val missing = listOf(
+            valid.copy(id = "noflags", hasMortgage = null),
+            valid.copy(id = "noyear", modelYear = null),
+            valid.copy(id = "noopts", options = emptyList()),
+            valid.copy(id = "legacy", disclosureCheckedAt = null),
+        )
+        val held = directory.resolve("held")
+        assertEquals(0, publisher.write(catalog.copy(listings = missing), held))
+        assertEquals("[]", held.resolve("_geo-listings.json").readText())
         val paged = directory.resolve("paged")
         val additional = (1..INVENTORY_PAGE_SIZE).map { catalog.listings.first().copy(id = "extra$it") }
         val expanded = catalog.copy(listings = catalog.listings + additional)
@@ -178,6 +198,7 @@ class ArchivedInspectionPublisherTest {
         for (path in listOf("cars/catalog.json", "cars/pages/2.json")) {
             val rows = paged.resolve(path).readText()
             assertContains(rows, "extra$INVENTORY_PAGE_SIZE")
+            assertContains(rows, "\"year\":2022")
             for (index in 2..5) assertFalse("car10$index" in rows)
         }
         assertFalse(output.resolve("reports/car100/inspection.html").exists())

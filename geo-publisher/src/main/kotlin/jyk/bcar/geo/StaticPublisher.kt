@@ -67,7 +67,15 @@ internal class StaticPublisher(
                             "매매알선" -> !entry.seller["ownerDealer"].isNullOrBlank()
                             else -> false
                         }
-                        tradeReady && entry.inspectionArchive?.snapshot != null && renderReport(entry).inspectionArchive != null
+                        val disclosuresReady = entry.modelYear != null &&
+                            entry.options.isNotEmpty() &&
+                            entry.disclosureCheckedAt != null &&
+                            entry.hasSeizure != null &&
+                            entry.hasMortgage != null
+                        tradeReady &&
+                            disclosuresReady &&
+                            entry.inspectionArchive?.snapshot != null &&
+                            renderReport(entry).inspectionArchive != null
                     },
                 )
             } else {
@@ -147,7 +155,7 @@ internal class StaticPublisher(
                 "trim" to car.trim,
                 "body" to car.body,
                 "fuel" to car.fuel,
-                "year" to car.firstRegistration.year,
+                "year" to car.modelYear,
                 "price" to car.priceManwon,
                 "km" to car.mileageKm,
                 "photo" to car.photos.firstOrNull()?.cardFile(publicR2),
