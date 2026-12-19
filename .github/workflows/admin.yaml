@@ -1,5 +1,5 @@
 name: Admin
-run-name: Trade 259 follow-up for three missing detail pages
+run-name: Trade 259 final source check and audit
 on: workflow_dispatch
 concurrency:
   group: bcar-prod-trade-backfill
