@@ -244,6 +244,17 @@ def publish_inventory(options, client, bucket):
         if dry_run:
             check_approvals()
             before = (previous.pointer or {}).get("listingCount", 0)
+            qualifying = [l for l in catalog["listings"] if l["publicId"] in published]
+            print("Verified lien distribution", {
+                "no_lien": sum(not (l["hasSeizure"] or l["hasMortgage"]) for l in qualifying),
+                "seizure_only": sum(l["hasSeizure"] and not l["hasMortgage"] for l in qualifying),
+                "mortgage_only": sum(l["hasMortgage"] and not l["hasSeizure"] for l in qualifying),
+                "both": sum(l["hasSeizure"] and l["hasMortgage"] for l in qualifying),
+                "missing_presentation": sum(not (l.get("presentationNumber") or "").strip() for l in qualifying),
+            })
+            prior_ids = set(released_json(client, bucket, previous, "_geo-listings.json", prefix=PREFIX))
+            print("Listing comparison", {"current": len(prior_ids), "retained": len(published & prior_ids),
+                  "held": len(prior_ids - published), "new": len(published - prior_ids)})
             print(f"Dry run: {before} current, {listing_count} eligible, {reports} ZIP viewers. No changes published.")
             return listing_count
         covers = approved_covers(catalog["listings"], published)

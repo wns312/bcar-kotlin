@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: bcar-prod-disclosure-refresh
+  group: bcar-prod-disclosure-${{ inputs.step == 'audit' && 'audit' || 'refresh' }}
   cancel-in-progress: false
 jobs:
   disclosures:

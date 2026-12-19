@@ -93,6 +93,19 @@ def inventory():
     print("INVENTORY", dict(sum(rows, Counter())), "due by shard", [r["due"] for r in rows])
     return rows
 
+
+def progress():
+    for state in ("SUBMITTED","RUNNABLE","STARTING","RUNNING","FAILED","SUCCEEDED"):
+        jobs = batch.list_jobs(jobQueue=queue,jobStatus=state,maxResults=100)["jobSummaryList"]
+        matched = [j for j in jobs if j["jobName"].startswith("bcar-disclosures-")]
+        if matched:
+            print("COLLECTOR",state,len(matched),sorted(j["jobName"].split("-")[-2:] for j in matched) if state!="SUCCEEDED" else "")
+    cb = boto3.client("codebuild",region_name=region)
+    recent = cb.list_builds_for_project(projectName="bcar-prod-geo-refresh")["ids"][:3]
+    if recent:
+        for b in cb.batch_get_builds(ids=recent)["builds"]:
+            print("GEO",b["buildNumber"],b["buildStatus"],[p["phaseType"] for p in b["phases"] if p.get("phaseStatus")=="FAILED"])
+
 def ensure_no_overlap():
     for state in ("SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING"):
         pages = batch.get_paginator("list_jobs").paginate(jobQueue=queue,jobStatus=state)
@@ -155,7 +168,7 @@ def run():
     else:
         if mode=="audit":
             print("Stop detail",stopped())
-            for check in (check_image, check_job, gates, ensure_no_overlap):
+            for check in (check_image, check_job, gates, progress):
                 try:
                     value = check()
                     if check is gates:
