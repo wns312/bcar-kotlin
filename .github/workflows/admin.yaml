@@ -4,7 +4,7 @@ on: workflow_dispatch
 permissions:
   contents: read
 concurrency:
-  group: bcar-read-only-inventory-check
+  group: bcar-source-health-read
   cancel-in-progress: false
 jobs:
   compare:
