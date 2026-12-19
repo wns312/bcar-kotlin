@@ -25,3 +25,9 @@ dependencies {
     implementation("org.jsoup:jsoup:1.21.2")
     testImplementation("org.springframework.boot:spring-boot-starter-test")
 }
+
+tasks.register<JavaExec>("auditOptions") {
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("jyk.bcar.asset.CheckOptionSourceKt")
+    maxHeapSize = "2200m"
+}

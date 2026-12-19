@@ -48,6 +48,7 @@ internal data class ListingInput(
     val hasSeizure: Boolean? = null,
     val hasMortgage: Boolean? = null,
     val seller: Map<String, String> = emptyMap(),
+    val sourceOptionsEmpty: Boolean = false,
 )
 
 internal data class InspectionReportInput(
@@ -127,6 +128,7 @@ internal data class PublicListing(
     val hasSeizure: Boolean? = null,
     val hasMortgage: Boolean? = null,
     val seller: Map<String, String> = emptyMap(),
+    val sourceOptionsEmpty: Boolean = false,
 ) {
     val name: String get() = "$manufacturer $model"
     val priceKrw: Long get() = priceManwon.toLong() * 10_000
@@ -239,6 +241,7 @@ internal class CatalogProjector(
             input.hasSeizure,
             input.hasMortgage,
             input.seller,
+            input.sourceOptionsEmpty && input.options.isEmpty(),
         )
     }
 

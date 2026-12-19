@@ -109,10 +109,15 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
         if not listing["seller"]:
             return missing_trade
         seller = (sellers or {}).get(public_id)
-        if seller and seller.get("source") == source:
-            listing["options"] = vehicle_options(detail, seller["fields"].get("options"))
+        override = seller["fields"].get("options") if seller and seller.get("source") == source else None
+        if override is not None:
+            listing["options"] = vehicle_options(detail, override)
         if not listing["options"]:
-            return missing_options
+            # A legacy [] may also mean the collector could not read the table.
+            if (detail.get("sourceOptionsEmpty") is not True or detail.get("options") != []
+                    or (override is not None and (not isinstance(override, str) or override.strip()))):
+                return missing_options
+            listing["sourceOptionsEmpty"] = True
         liens = checked_liens(detail, now)
         if not liens:
             return missing_liens

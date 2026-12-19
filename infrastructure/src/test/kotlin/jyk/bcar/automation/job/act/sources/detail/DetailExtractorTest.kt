@@ -188,6 +188,43 @@ class DetailExtractorTest {
         assertThrows(IllegalArgumentException::class.java) { extractor.extract(Jsoup.parse(html), "11나1234") }
     }
 
+    @Test
+    fun distinguishesUncheckedOptionsFromAnUnrecognizedOrIncompleteSource() {
+        val cols = listOf(15, 20, 24, 21).mapIndexed { col, count ->
+            (1..count).joinToString("<br>", "<td>", "</td>") {
+                """<img src="/images/sub/checkbox_nochecked.gif"> <span>장치$col-$it</span>"""
+            }
+        }
+        val full =
+            """
+            <table class="detail_category">
+              <thead><tr><th>외관</th><th>내장</th><th>안전</th><th>편의</th></tr></thead>
+              <tbody><tr>${cols.joinToString("")}</tr></tbody>
+            </table>
+            """.trimIndent()
+
+        fun parse(table: String) = extractor.extract(
+            Jsoup.parse(detailHtml().replace("<div id=\"detail_box\">", "<div id=\"detail_box\">$table")),
+        )
+        val empty = parse(full)
+        assertTrue(empty.options.isEmpty() && empty.sourceOptionsEmpty)
+        val checked = parse(full.replaceFirst("nochecked", "checked"))
+        assertEquals(listOf("장치0-1"), checked.options)
+        assertTrue(!checked.sourceOptionsEmpty)
+        for (unknown in listOf(
+            "",
+            full + full,
+            full.replace("외관", "기타"),
+            full.replace(cols.first(), ""),
+            full.replaceFirst("nochecked", "unknown"),
+            full.replaceFirst("장치0-1", ""),
+            full.replaceFirst("<br>", "<input checked>"),
+            full.replaceFirst("<span>장치0-1</span>", ""),
+        )) {
+            assertTrue(!parse(unknown).sourceOptionsEmpty)
+        }
+    }
+
     private fun detailHtml(): String {
         val keys = listOf(
             "차종",

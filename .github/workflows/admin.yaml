@@ -1,5 +1,5 @@
 name: Admin
-run-name: Compare current and reviewable inventory (read only)
+run-name: Check original empty options without publishing
 on: workflow_dispatch
 permissions:
   contents: read
@@ -8,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   compare:
-    if: github.ref == 'refs/heads/ops/review-capacity-20261220'
+    if: github.ref == 'refs/heads/ops/source-option-audit-20261220'
     environment: prod
     runs-on: ubuntu-latest
     timeout-minutes: 55
@@ -31,7 +31,15 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
           allowed-account-ids: '313736530215'
-      - name: Count current and reviewable inventory in a temporary directory
+      - name: Check source and simulate publication in a temporary directory
         run: |
           test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
+          umask 077
+          export AUDIT_EVIDENCE="$RUNNER_TEMP/evidence.txt"
+          trap 'rm -f "$AUDIT_EVIDENCE" "$RUNNER_TEMP/collector.log"' EXIT
+          if ! ./gradlew --no-daemon :infrastructure:auditOptions > "$RUNNER_TEMP/collector.log" 2>&1; then
+            grep -E '^AUDIT_|^e: file:|^Execution failed|^Exception in thread' "$RUNNER_TEMP/collector.log" | cut -c1-160
+            exit 1
+          fi
+          grep '^AUDIT_' "$RUNNER_TEMP/collector.log"
           python -u tools/review_capacity.py

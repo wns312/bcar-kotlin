@@ -68,7 +68,7 @@ internal class StaticPublisher(
                             else -> false
                         }
                         val disclosuresReady = entry.modelYear != null &&
-                            entry.options.isNotEmpty() &&
+                            (entry.options.isNotEmpty() || entry.sourceOptionsEmpty) &&
                             entry.disclosureCheckedAt != null &&
                             entry.hasSeizure != null &&
                             entry.hasMortgage != null

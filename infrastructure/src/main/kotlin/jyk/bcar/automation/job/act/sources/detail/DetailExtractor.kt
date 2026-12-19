@@ -74,6 +74,7 @@ class DetailExtractor(
         }
         val topValues = parseTopValues(detailBox)
         val (tradeType, sellingDealer) = extractTrade(detailBox)
+        val options = extractOptions(detailBox)
         val images = extractImages(detailBox)
         val carCheckSrc = extractCarCheckSrc(detailBox)
 
@@ -95,7 +96,8 @@ class DetailExtractor(
             images = images,
             tradeType = tradeType,
             sellingDealer = sellingDealer,
-            options = extractOptions(detailBox),
+            options = options.orEmpty(),
+            sourceOptionsEmpty = options?.isEmpty() == true,
             disclosureCheckedAt = Instant.now(),
         )
     }
@@ -184,23 +186,43 @@ class DetailExtractor(
             else -> null
         }
 
-    // The same table lists every available option. Only the checked icon indicates selection.
-    private fun extractOptions(box: Element): List<String> {
-        val table = box.select("table.detail_category").singleOrNull() ?: return emptyList()
+    // null means unreadable. An empty list is reserved for a complete, unchecked source table.
+    private fun extractOptions(box: Element): List<String>? {
+        val table = box.select("table.detail_category").singleOrNull() ?: return null
         val options = linkedSetOf<String>()
         for (image in table.select("td img")) {
             val icon = image.attr("src").substringBefore('?').substringAfterLast('/')
             if (icon == "checkbox_nochecked.gif") continue
-            if (icon != "checkbox_checked.gif") return emptyList()
+            if (icon != "checkbox_checked.gif") return null
             val label = image
                 .nextElementSibling()
                 ?.takeIf { it.normalName() == "span" }
                 ?.text()
                 ?.trim()
-            if (label.isNullOrEmpty() || label.length > 80) return emptyList()
+            if (label.isNullOrEmpty() || label.length > 80) return null
             options.add(label)
         }
+        if (options.isEmpty() && !completeOptionTable(table)) return null
         return options.toList()
+    }
+
+    // A truncated column or a changed control must not be treated as a negative answer.
+    private fun completeOptionTable(table: Element): Boolean {
+        if (table.select("th").eachText() != listOf("외관", "내장", "안전", "편의")) return false
+        val cells = table.select("td")
+        if (cells.map { it.select("img").size } != listOf(15, 20, 24, 21)) return false
+        if (table.select("img").size != 80 || table.select("span").size != 80) return false
+        val labels = mutableSetOf<String>()
+        for (cell in cells) {
+            if (cell.ownText().isNotBlank() || cell.select("*:not(td, img, span, br)").isNotEmpty()) return false
+            for (image in cell.select("img")) {
+                val label = image.nextElementSibling() ?: return false
+                if (image.parent() != cell || label.normalName() != "span" || label.childrenSize() != 0) return false
+                val text = label.text().trim()
+                if (text.isEmpty() || text.length > 80 || !labels.add(text)) return false
+            }
+        }
+        return true
     }
 
     private fun extractImages(detailBox: Element): List<String> {

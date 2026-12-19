@@ -102,6 +102,12 @@ class DynamoDbCarRepository(
         )
         val set = mutableListOf("#d.disclosureCheckedAt = :checked", "#d.#options = :options")
         val remove = mutableListOf<String>()
+        if (observed.sourceOptionsEmpty && observed.options.isEmpty()) {
+            values[":emptyAtSource"] = AttributeValue.fromBool(true)
+            set.add("#d.sourceOptionsEmpty = :emptyAtSource")
+        } else {
+            remove.add("#d.sourceOptionsEmpty")
+        }
         for ((field, flag) in listOf("hasSeizure" to observed.hasSeizure, "hasMortgage" to observed.hasMortgage)) {
             if (flag == null) {
                 remove.add("#d.$field")
@@ -346,6 +352,7 @@ private fun detailToItem(detail: CarDetail): Map<String, AttributeValue> = build
     detail.hasSeizure?.let { put("hasSeizure", AttributeValue.fromBool(it)) }
     detail.hasMortgage?.let { put("hasMortgage", AttributeValue.fromBool(it)) }
     if (detail.options.isNotEmpty() || detail.disclosureCheckedAt != null) put("options", AttributeValue.fromL(detail.options.map(::s)))
+    if (detail.sourceOptionsEmpty && detail.options.isEmpty()) put("sourceOptionsEmpty", AttributeValue.fromBool(true))
     detail.disclosureCheckedAt?.let { put("disclosureCheckedAt", s(it.toString())) }
     put("carCheckSrc", s(detail.carCheckSrc))
     put("images", AttributeValue.fromL(detail.images.map(::s)))
@@ -371,6 +378,7 @@ private fun itemToDetail(item: Map<String, AttributeValue>): CarDetail =
         hasMortgage = item["hasMortgage"]?.bool(),
         options = item["options"]?.l()?.map { it.s() }.orEmpty(),
         disclosureCheckedAt = item["disclosureCheckedAt"]?.s()?.let(Instant::parse),
+        sourceOptionsEmpty = item["sourceOptionsEmpty"]?.bool() == true,
         carCheckSrc = item.str("carCheckSrc"),
         images = item.getValue("images").l().map { it.s() },
         sourceKey = item["sourceKey"]?.s(),

@@ -3,6 +3,8 @@ from collections import Counter
 
 from datetime import datetime, timezone
 import json
+import hashlib
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -68,6 +70,17 @@ for key, car in vehicles.items():
 print("CURRENT PHOTO MATCH",len(permitted),len(reviewable),len(reviewable-permitted),len(selected))
 print("LIVE OUTSIDE ACTIVE",len(live-matched_ids))
 print("FIRST STEP",dict(Counter(stage.values())))
+proof = set(Path(os.environ["AUDIT_EVIDENCE"]).read_text().splitlines())
+verified=set()
+for key,car in vehicles.items():
+    d=car["detail"]
+    if d.get("options")!=[] or not d.get("presentationNumber") or not d.get("disclosureCheckedAt"):
+        continue
+    identity="\0".join([car["detailPageNum"],car["carNumber"],d["presentationNumber"],d["disclosureCheckedAt"]])
+    if hashlib.sha256(identity.encode()).hexdigest() in proof:
+        d["sourceOptionsEmpty"]=True
+        verified.add(geo.public_listing_id(car,salt))
+print("AUDIT_SNAPSHOT", len(proof),len(verified),len(verified & permitted),len(verified & live))
 reasons = {}
 with TemporaryDirectory(prefix="bcar-capacity-") as work:
     root=Path(work)
@@ -89,6 +102,11 @@ with TemporaryDirectory(prefix="bcar-capacity-") as work:
         raise RuntimeError("Approval set changed")
     now=geo.current_release(client,bucket,prefix=geo.PREFIX)
     final=set(geo.released_json(client,bucket,now,"_geo-listings.json",prefix=geo.PREFIX))
+    allowed={row["publicId"] for row in catalog["listings"] if row.get("sourceOptionsEmpty") is True} & eligible
+    assert allowed<=verified and all("원본 매물에 선택 표시된 옵션이 없습니다." in (out/"cars"/pid/"index.html").read_text() for pid in allowed)
+    print("AUDIT_ADDITIONAL",len(allowed),"already approved",len(allowed&permitted),"already live",len(allowed&live),"review only",len(allowed-permitted))
+    print("AUDIT_PRIOR",len(eligible-allowed),len((eligible-allowed)&permitted))
+    print("AUDIT_REMAINDER",dict(Counter(reasons[p] for p in (verified & selected.keys())-allowed)))
     print("FINAL LIVE",len(final),"ID drift",len(final^live))
     print("ELIGIBLE",len(eligible),"existing approvals",len(eligible&permitted),"additional review",len(eligible-permitted),
           "currently public",len(live&eligible),"not public",len(eligible-live),"current review only",len(eligible&reviewable))

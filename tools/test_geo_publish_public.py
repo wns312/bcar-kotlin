@@ -257,6 +257,32 @@ class PublicLaunchTest(unittest.TestCase):
                 value = vehicle["detail"].pop(key_to_remove)
                 self.assertEqual([], catalog(rows)["listings"])
                 vehicle["detail"][key_to_remove] = value
+            detail = vehicle["detail"]
+            original_options = detail["options"]
+            detail.update(options=[], sourceOptionsEmpty=True)
+            empty, = catalog(rows)["listings"]
+            self.assertEqual([], empty["options"])
+            self.assertTrue(empty["sourceOptionsEmpty"])
+            self.assertEqual([], catalog([original])["listings"])
+            self.assertEqual([], catalog(rows, grants={})["listings"])
+            seller["source"] = "thebestcar"
+            manual, = catalog(rows, sellers={public_id: seller})["listings"]
+            self.assertEqual(["내비", "열선"], manual["options"])
+            self.assertNotIn("sourceOptionsEmpty", manual)
+            seller["fields"]["options"] = "미확인"
+            self.assertEqual([], catalog(rows, sellers={public_id: seller})["listings"])
+            for key_to_remove in ("sourceOptionsEmpty", "disclosureCheckedAt", "hasMortgage", "options"):
+                value = detail.pop(key_to_remove)
+                self.assertEqual([], catalog(rows)["listings"])
+                detail[key_to_remove] = value
+            for invalid in (False, "true", 1):
+                detail["sourceOptionsEmpty"] = invalid
+                self.assertEqual([], catalog(rows)["listings"])
+            detail["sourceOptionsEmpty"] = True
+            detail["options"] = ["미확인"]
+            self.assertEqual([], catalog(rows)["listings"])
+            del detail["sourceOptionsEmpty"]
+            detail["options"] = original_options
             self.assertEqual(with_seller["seller"], other["seller"])
             fresh = catalog(rows)
             listing, = fresh["listings"]

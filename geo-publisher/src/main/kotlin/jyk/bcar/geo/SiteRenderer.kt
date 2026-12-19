@@ -120,7 +120,7 @@ internal class SiteRenderer(
         val base = "../../"
         val values = vehicle(listing, base) + mapOf(
             "specs" to specs(listing),
-            "options" to options(listing.options),
+            "options" to options(listing),
             "galleryControls" to galleryControls(listing.photos.size),
             "galleryThumbnails" to galleryThumbnails(listing.photos, base),
             "zoomDisabled" to if (listing.photos.isEmpty()) " disabled" else "",
@@ -442,10 +442,12 @@ internal class SiteRenderer(
         ).filter { it.second.isNotBlank() }.joinToString("") { (name, value) -> "<div><dt>$name</dt><dd>${escape(value)}</dd></div>" }
     }
 
-    private fun options(options: List<String>): String = if (options.isEmpty()) {
-        "<p class=\"options-empty\">등록된 옵션 정보가 없습니다.</p>"
-    } else {
-        options.joinToString("", prefix = "<ul class=\"vehicle-options\">", postfix = "</ul>") { "<li>${escape(it)}</li>" }
+    private fun options(listing: PublicListing): String = when {
+        listing.options.isNotEmpty() ->
+            listing.options.joinToString("", prefix = "<ul class=\"vehicle-options\">", postfix = "</ul>") { "<li>${escape(it)}</li>" }
+        listing.sourceOptionsEmpty ->
+            "<p class=\"options-empty\">원본 매물에 선택 표시된 옵션이 없습니다. 실제 장착 여부는 판매자에게 확인해 주세요.</p>"
+        else -> "<p class=\"options-empty\">등록된 옵션 정보가 없습니다.</p>"
     }
 
     private fun canonical(path: String): String = catalog.baseUrl.resolve(path).toASCIIString()

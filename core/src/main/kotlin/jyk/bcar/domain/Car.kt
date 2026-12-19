@@ -187,4 +187,6 @@ data class CarDetail(
     val options: List<String> = emptyList(),
     // Older rows may have defaulted unreadable lien values to false.
     val disclosureCheckedAt: Instant? = null,
+    // The complete source checklist was present and unchecked. This does not imply no features are installed.
+    val sourceOptionsEmpty: Boolean = false,
 )

@@ -163,6 +163,41 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `the public renderer accepts only a proven unchecked table for empty options`() {
+        val car = approved.copy(
+            modelYear = 2023,
+            disclosureCheckedAt = "2026-12-18T16:00:00Z",
+            sourceOptionsEmpty = true,
+            hasSeizure = false,
+            hasMortgage = false,
+            sourceListingId = "supplier:9",
+            seller = mapOf("trade" to "매매알선", "ownerDealer" to "테스트상사"),
+            inspectionArchive = InspectionArchiveInput(
+                "supplier:9",
+                InspectionArchiveFile("inspection.html", "a".repeat(64), "text/html"),
+                InspectionArchiveFile("inspection.zip", "b".repeat(64), "application/zip"),
+            ),
+            photos = listOf(PhotoInput("c".repeat(64) + ".jpg", "사진", approvedForPublicDisplay = true)),
+        )
+        val cases = listOf(
+            car,
+            car.copy(publicId = "hidden1", sourceOptionsEmpty = false),
+            car.copy(publicId = "hidden2", hasMortgage = null),
+            car.copy(publicId = "hidden3", modelYear = null),
+            car.copy(publicId = "hidden4", options = listOf(" ")),
+        )
+        val catalog = CatalogProjector().project(CatalogInput(site, cases))
+        val out = directory.resolve("unchecked")
+        val json = jacksonObjectMapper()
+        StaticPublisher(json, publicR2 = true) { error("Reused report") }
+            .write(catalog, out, setOf("car42x"))
+        for (id in listOf("hidden1", "hidden2", "hidden3", "hidden4")) assertFalse(out.resolve("cars/$id/index.html").exists())
+        val html = out.resolve("cars/car42x/index.html").readText()
+        assertTrue("원본 매물에 선택 표시된 옵션이 없습니다." in html)
+        assertFalse("옵션 없음" in html)
+    }
+
+    @Test
     fun `home features twelve different listings without personalized history and cards use prebuilt thumbnails`() {
         val listings = (1..32).map { index ->
             val file = index.toString().padStart(64, '0') + ".jpg"
