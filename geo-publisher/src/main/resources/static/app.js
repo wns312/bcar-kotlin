@@ -258,7 +258,7 @@
     card.querySelector('h3').textContent = car.name;
     card.querySelector('.card-trim').textContent = car.trim;
     const specs = card.querySelectorAll('.card-specs li');
-    specs[0].textContent = car.year + '년';
+    specs[0].textContent = car.year ? car.year + '년식' : '연식 미확인';
     specs[1].textContent = car.km.toLocaleString('ko-KR') + 'km';
     specs[2].textContent = car.fuel;
     card.querySelector('.price').firstChild.nodeValue = car.price.toLocaleString('ko-KR');

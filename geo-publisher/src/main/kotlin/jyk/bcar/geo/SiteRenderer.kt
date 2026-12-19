@@ -3,6 +3,8 @@ package jyk.bcar.geo
 import com.fasterxml.jackson.databind.ObjectMapper
 import java.security.MessageDigest
 import java.text.NumberFormat
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.HexFormat
 import java.util.Locale
 
@@ -12,6 +14,7 @@ internal class SiteRenderer(
     private val hideUnavailableReports: Boolean = false,
     private val publicSite: Boolean = false,
 ) {
+    private val checkedTime = DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm").withZone(ZoneId.of("Asia/Seoul"))
     private val templateNames = listOf("page", "home", "inventory", "card", "feature", "detail", "inspection-report")
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
     private val assetVersion = MessageDigest.getInstance("SHA-256").run {
@@ -132,6 +135,7 @@ internal class SiteRenderer(
             put("brand", mapOf("@type" to "Brand", "name" to listing.manufacturer))
             put("model", listing.model)
             put("url", url)
+            listing.modelYear?.let { put("vehicleModelDate", it.toString()) }
             put("dateVehicleFirstRegistered", listing.firstRegistration.toString())
             put("fuelType", listing.fuel)
             put("mileageFromOdometer", mapOf("@type" to "QuantitativeValue", "value" to listing.mileageKm, "unitCode" to "KMT"))
@@ -279,7 +283,7 @@ internal class SiteRenderer(
         "price" to number(listing.priceManwon),
         "mileageRaw" to listing.mileageKm.toString(),
         "mileage" to number(listing.mileageKm),
-        "year" to listing.firstRegistration.year.toString(),
+        "year" to (listing.modelYear?.let { "${it}년식" } ?: "연식 미확인"),
         "body" to escape(listing.body),
         "fuel" to escape(listing.fuel),
         "catalogLabel" to escapedCatalogLabel,
@@ -434,6 +438,7 @@ internal class SiteRenderer(
             "제시신고번호" to listing.presentationNumber.orEmpty(),
             "압류" to listing.hasSeizure?.let { if (it) "있음" else "없음" }.orEmpty(),
             "저당" to listing.hasMortgage?.let { if (it) "있음" else "없음" }.orEmpty(),
+            "압류·저당 정보 기준" to listing.disclosureCheckedAt?.let { "매물 정보 ${checkedTime.format(it)}" }.orEmpty(),
         ).filter { it.second.isNotBlank() }.joinToString("") { (name, value) -> "<div><dt>$name</dt><dd>${escape(value)}</dd></div>" }
     }
 

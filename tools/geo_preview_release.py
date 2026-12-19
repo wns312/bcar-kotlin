@@ -44,9 +44,11 @@ def read_body(response):
         body.close()
 
 
-def id_key(client, bucket):
+def id_key(client, bucket, *, read_only=False):
     current = get_optional(client, bucket, ID_KEY)
     if current is None:
+        if read_only:
+            raise ValueError("Missing private preview ID key")
         value = os.urandom(32)
         try:
             client.put_object(Bucket=bucket, Key=ID_KEY, Body=value, IfNoneMatch="*")

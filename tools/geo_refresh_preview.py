@@ -18,9 +18,10 @@ import zlib
 from threading import local
 
 from geo_attach_inspection_archives import (
-    REPORT, SNAPSHOT, archive_files, attach_archives, connect_storage, connect_tables, object_reader,
+    REPORT, SNAPSHOT, archive_files, attach_archives, connect_storage, connect_tables, object_reader, read_verified,
 )
 from geo_approval_candidates import listing_source, prepare_candidates
+from geo_disclosures import report_registration, vehicle_options
 from geo_photo_review import review_gallery
 from geo_preview_release import MISSING, current_release, digest, id_key, json_bytes, publish, released_json
 from botocore.exceptions import ClientError
@@ -162,6 +163,7 @@ def listing_for(vehicle, photos, salt):
         "publicId": public_listing_id(vehicle, salt), "active": True, "approvedForPublicDisplay": True,
         "manufacturer": brand, "model": model, "priceManwon": price, "mileageKm": distance,
         "firstRegistration": registered, "fuel": fuel, "body": body, "verifiedAt": observed,
+        "options": vehicle_options(detail),
         "transmission": detail.get("gearBox") or "", "color": detail.get("color") or "",
         "hasAccident": detail.get("hasAccident"), "sourceVehicleNumber": vehicle["carNumber"],
         "sourceListingId": "thebestcar:" + vehicle["detailPageNum"],
@@ -214,6 +216,9 @@ def prepare_catalog(
             attach_archives({"listings": [entry]}, current_cars, current_references, read_object, assets, snapshots_only=True)
             if include_reports else 0
         )
+        if attached:
+            original = entry["inspectionArchive"]["original"]
+            entry.update(report_registration((assets / original["file"]).read_bytes(), latest["carNumber"]) or {})
         return entry, attached
 
     listings = []
@@ -307,24 +312,38 @@ def report_view(listing, choices, read_object, assets, renderer_digest, previous
     prior = cached.get(public_id, {})
     archive = prior.get("archive", {})
     snapshot = archive.get("snapshot") or {}
-    if (
+    reuse = (
         prior.get("fingerprint") == fingerprint and previous and HASH.fullmatch(previous.routes.get(view_path, ""))
         and archive.get("sourceListingId") == source_id
         and archive.get("original", {}).get("sha256") == original["sha256"]
         and snapshot.get("contentType") == "application/zip"
         and any(row["type"] == SNAPSHOT and row["contentType"] == "application/zip"
                 and row["sha256"] == snapshot.get("sha256") for row in choices)
-    ):
-        return archive, fingerprint, True, False
+    )
     try:
-        files = archive_files(source_id, choices, read_object, assets, snapshots_only=True)
+        # Older cached ZIPs need just the small verified original once, not a new viewer.
+        if reuse:
+            if "registration" in prior:
+                registration = prior["registration"]
+            else:
+                registration = report_registration(read_verified(original, read_object), listing["sourceVehicleNumber"])
+            files = archive
+        else:
+            files = archive_files(source_id, choices, read_object, assets, snapshots_only=True)
+            registration = None
+            if files:
+                body = (assets / files["original"]["file"]).read_bytes()
+                registration = report_registration(body, listing["sourceVehicleNumber"])
+        if registration:
+            listing["modelYear"] = registration["modelYear"]
+            listing["firstRegistration"] = registration["firstRegistration"]
     except (ValueError, EOFError, zlib.error):
         return None, None, False, True
     except ClientError as error:
         if error.response["Error"]["Code"] not in MISSING:
             raise
         return None, None, False, True
-    return files, fingerprint, False, False
+    return files, fingerprint, reuse, False
 
 
 def prepare_release_inventory(options, read_object, assets, salt, previous, cached):
@@ -340,7 +359,6 @@ def prepare_release_inventory(options, read_object, assets, salt, previous, cach
         listing = listing_for(vehicle, matching_photos(vehicle, pointers.get(key), photos.get(key, ())), salt)
         if listing is None:
             return None
-        listing.pop("sourceVehicleNumber")
         listing["approvalSource"] = listing_source(vehicle)
         choices = reports.get(key, ())
         return listing, *report_view(listing, choices, read_object, assets, renderer_digest, previous, cached)
@@ -351,12 +369,16 @@ def prepare_release_inventory(options, read_object, assets, salt, previous, cach
             if item is None:
                 continue
             listing, archive, fingerprint, reuse, invalid = item
+            listing.pop("sourceVehicleNumber")
             rejected += invalid
             catalog["listings"].append(listing)
             if archive:
                 public_id = listing["publicId"]
                 listing["inspectionArchive"] = archive
-                cache[public_id] = {"fingerprint": fingerprint, "archive": archive}
+                registration = None
+                if "modelYear" in listing:
+                    registration = {key: listing[key] for key in ("modelYear", "firstRegistration")}
+                cache[public_id] = {"fingerprint": fingerprint, "archive": archive, "registration": registration}
                 if reuse:
                     reused_ids.append(public_id)
                     reused_paths.append(f"reports/{public_id}/index.html")
