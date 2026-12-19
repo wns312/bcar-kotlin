@@ -18,10 +18,15 @@
     ['naver', 'search', 'naver.com', 'naver.me'],
     ['gemini', 'ai', 'gemini.google.com', 'bard.google.com'], ['claude', 'ai', 'claude.ai'],
     ['copilot', 'ai', 'copilot.microsoft.com'], ['pickle', 'referral'],
-    ['google', 'search', 'google.com', 'google.co.kr'],
-    ['daum', 'search', 'daum.net'], ['bing', 'search', 'bing.com'],
-    ['kakao', 'social', 'kakao.com', 'kakao.link'], ['instagram', 'social', 'instagram.com'],
-    ['facebook', 'social', 'facebook.com', 'fb.com'], ['youtube', 'social', 'youtube.com', 'youtu.be'],
+    ['google', 'search', 'google.com', 'google.co.kr', 'google.co.jp', 'google.co.uk'],
+    ['daum', 'search', 'daum.net'], ['bing', 'search', 'bing.com'], ['duckduckgo', 'search', 'duckduckgo.com'],
+    ['yahoo', 'search', 'search.yahoo.com', 'search.yahoo.co.jp'], ['nate', 'search', 'search.nate.com'],
+    ['zum', 'search', 'zum.com'], ['kakao', 'social', 'kakao.com', 'kakao.link', 'kakaocorp.com'],
+    ['instagram', 'social', 'instagram.com'], ['facebook', 'social', 'facebook.com', 'fb.com', 'fb.me'],
+    ['youtube', 'social', 'youtube.com', 'youtu.be'], ['x', 'social', 'x.com', 'twitter.com', 't.co'],
+    ['threads', 'social', 'threads.net', 'threads.com'], ['band', 'social', 'band.us'],
+    ['reddit', 'social', 'reddit.com'], ['linkedin', 'social', 'linkedin.com', 'lnkd.in'],
+    ['tiktok', 'social', 'tiktok.com'], ['grok', 'ai', 'grok.com'], ['deepseek', 'ai', 'deepseek.com'],
     ['chatgpt', 'ai', 'chatgpt.com', 'chat.openai.com'], ['perplexity', 'ai', 'perplexity.ai']
   ];
   let activeVisit;
@@ -31,35 +36,61 @@
     return providers.find(([, , ...domains]) => domains.some(domain => host === domain || host.endsWith('.' + domain)));
   }
 
+  function validHost(value) {
+    return typeof value === 'string' && value.length <= 96 && !/\d{5}/.test(value)
+      && !/(?:^|\.)(?:local|localhost|internal|lan|cloudflareaccess\.com)$/.test(value)
+      && /^(?:[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.)+[a-z]{2,24}$/.test(value);
+  }
+
+  function validTag(value) {
+    return typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value) && !/\d{5}/.test(value);
+  }
+
+  function externalHost() {
+    if (!document.referrer) return;
+    try {
+      const ref = new URL(document.referrer);
+      if (!['http:', 'https:'].includes(ref.protocol) || ref.hostname.replace(/^www\./, '') === location.hostname.replace(/^www\./, '')) return;
+      const host = ref.hostname.replace(/^www\./, '');
+      if (validHost(host)) return host;
+    } catch { /* Ignore non-URL referrers from embedded browsers. */ }
+  }
+
   function attribution() {
     const query = params();
     const source = query.get('utm_source')?.toLowerCase();
     const medium = query.get('utm_medium')?.toLowerCase();
     const code = query.get('utm_campaign')?.toLowerCase();
-    if (source || medium || code) {
-      const aliases = {cpc: 'cpc', ppc: 'cpc', paid: 'cpc', display: 'display', social: 'social', organic: 'search',
-        search: 'search', email: 'email', referral: 'referral', qr: 'qr', ai: 'ai'};
-      const tagged = providers.find(([key]) => key === source) ?? providerFor(source ?? '');
-      return {
-        channel: tagged?.[0] ?? 'other',
-        medium: Object.hasOwn(aliases, medium) ? aliases[medium] : tagged?.[1] === 'ai' ? 'ai' : 'campaign',
-        campaign: validCampaign(code) ? code : undefined
-      };
-    }
-    if (query.has('gclid')) return {channel: 'google', medium: 'cpc'};
-    if (query.has('n_media') && query.has('n_ad')) return {channel: 'naver', medium: 'cpc'};
-    if (!document.referrer) return;
-    const referrer = new URL(document.referrer);
-    if (referrer.origin === location.origin) return;
-    if (/^(?:m\.)?(?:blog|cafe)\.naver\.com$/.test(referrer.hostname)) return {channel: 'naver', medium: 'referral'};
-    const match = providerFor(referrer.hostname);
-    return match ? {channel: match[0], medium: match[1]} : {channel: 'external', medium: 'referral'};
+    const sourceTag = validTag(source) || validHost(source) ? source : undefined;
+    const mediumTag = validTag(medium) ? medium : undefined;
+    const campaign = validCampaign(code) ? code : undefined;
+    const referrerHost = externalHost();
+    const ad = ['gclid', 'gbraid', 'wbraid'].some(key => query.get(key)) ? 'google'
+      : query.get('n_media') && query.get('n_ad') ? 'naver' : query.get('msclkid') ? 'bing' : undefined;
+    if (!sourceTag && !mediumTag && !campaign && !ad && !referrerHost) return;
+
+    const aliases = {fb: 'facebook', ig: 'instagram', twitter: 'x', kakao_talk: 'kakao', kakaotalk: 'kakao', yt: 'youtube'};
+    const sourceKey = Object.hasOwn(aliases, sourceTag) ? aliases[sourceTag] : sourceTag;
+    const provider = sourceTag ? providers.find(([key]) => key === sourceKey) ?? providerFor(sourceTag)
+      : referrerHost && providerFor(referrerHost);
+    const channel = sourceTag ? provider?.[0] ?? 'other' : ad ?? provider?.[0] ?? (referrerHost ? 'external' : 'other');
+    const types = {cpc: 'cpc', ppc: 'cpc', paid: 'cpc', paid_search: 'cpc', paid_social: 'display', display: 'display',
+      banner: 'display', social: 'social', organic_social: 'social', organic: 'search', search: 'search', email: 'email',
+      newsletter: 'email', referral: 'referral', qr: 'qr', ai: 'ai'};
+    const defaultType = /^(?:m\.)?(?:blog|cafe|post)\.naver\.com$/.test(sourceTag ?? referrerHost) ? 'referral'
+      : /^(?:mail|outlook)\./.test(sourceTag ?? referrerHost) ? 'email' : provider?.[1];
+    return {
+      channel, sourceTag, mediumTag, campaign, referrerHost,
+      signal: sourceTag ? 'utm' : ad ? 'ad' : referrerHost ? 'referral' : 'utm',
+      medium: Object.hasOwn(types, mediumTag) ? types[mediumTag] : ad ? 'cpc'
+        : mediumTag ? 'campaign' : defaultType ?? (sourceTag || campaign ? 'campaign' : 'referral')
+    };
   }
 
   function storedVisit() {
     try {
       const raw = sessionStorage.getItem(visitKey);
-      if (!raw || raw.length > 400) return;
+      if (!raw || raw.length > 720) return;
       const {last, visit} = JSON.parse(raw);
       // Only forward metadata from the fixed schema, even if tab storage was changed.
       if (!Number.isSafeInteger(last) || !Number.isInteger(visit?.step) || visit.step < 1 || visit.step >= 1e9 ||
@@ -71,10 +102,14 @@
             : visit.entryListing !== undefined) ||
           (!['direct', 'other', 'external'].includes(visit.channel) && !providers.some(([key]) => key === visit.channel)) ||
           !['unknown', 'search', 'social', 'referral', 'ai', 'cpc', 'display', 'email', 'qr', 'campaign'].includes(visit.medium) ||
+          (visit.sourceTag !== undefined && !validTag(visit.sourceTag) && !validHost(visit.sourceTag)) ||
+          (visit.mediumTag !== undefined && !validTag(visit.mediumTag)) ||
+          (visit.referrerHost !== undefined && !validHost(visit.referrerHost)) ||
+          (visit.signal !== undefined && !['utm', 'ad', 'referral', 'direct'].includes(visit.signal)) ||
           (visit.campaign !== undefined && !validCampaign(visit.campaign))) return;
-      const {id, visitorId, step, entryPage, entryListing, channel, medium, campaign} = visit;
+      const {id, visitorId, step, entryPage, entryListing, channel, medium, campaign, sourceTag, mediumTag, referrerHost, signal} = visit;
       if (visitorId !== undefined && (typeof visitorId !== 'string' || !uuid.test(visitorId))) return;
-      return {last, visit: {id, visitorId, step, entryPage, entryListing, channel, medium, campaign}};
+      return {last, visit: {id, visitorId, step, entryPage, entryListing, channel, medium, campaign, sourceTag, mediumTag, referrerHost, signal}};
     } catch { /* Use the page's in-memory visit when tab storage is unavailable. */ }
   }
 
@@ -105,7 +140,7 @@
         now - activeVisit.last >= 30 * 60 * 1000 || newNavigation) {
       activeVisit = {visit: {
         id: crypto.randomUUID(), visitorId, step: 0, entryPage: page(), entryListing: currentListing,
-        ...(entry || {channel: 'direct', medium: 'unknown'})
+        ...(entry || {channel: 'direct', medium: 'unknown', signal: 'direct'})
       }};
     }
     activeVisit.last = now;
@@ -142,6 +177,11 @@
     else if (link.pathname === '/' && !link.hash) recordEvent('navigation', currentListing, 'home');
   });
   const inspection = select('[data-inspection-available]');
+  let wasOpen = inspection?.open;
+  inspection?.addEventListener('toggle', () => {
+    if (!wasOpen && inspection.open) recordEvent('inspection_open');
+    wasOpen = inspection.open;
+  });
   if (inspection && 'IntersectionObserver' in window) {
     const observer = new IntersectionObserver((entries) => {
       if (entries.some(entry => entry.isIntersecting)) {
@@ -149,7 +189,7 @@
         observer.disconnect();
       }
     });
-    observer.observe(inspection);
+    observer.observe(inspection.querySelector('.inspection-pages'));
   }
 
   function readSaved() {
@@ -263,6 +303,12 @@
     add(current + 1, '다음');
   }
 
+  function inventoryCount(count) {
+    if (count >= 10000) return Math.floor(count / 10000) + '만+대';
+    if (count >= 1000) return Math.floor(count / 1000) + '천+대';
+    return count + '대';
+  }
+
   async function renderInventory() {
     if (!searchForm) return;
     const revision = ++renderRevision;
@@ -344,8 +390,9 @@
     }
     feedback.hidden = true;
     grid.hidden = false;
-    select('#count').textContent = found + '대';
-    resultsStatus.textContent = title + ' ' + found + '대가 표시됩니다.';
+    const label = savedView ? found + '대' : inventoryCount(found);
+    select('#count').textContent = label;
+    resultsStatus.textContent = title + ' ' + label.replace('+대', ' 대 이상');
     const criteria = [];
     if (keyword) criteria.push('검색어 “' + keyword + '”');
     if (budget) criteria.push(Number(budget).toLocaleString('ko-KR') + '만 원 이하');
@@ -472,8 +519,8 @@
     consultVehicle.replaceChildren(...options);
     if (options.some(o => o.value === selected)) consultVehicle.value = selected;
     select('#consult-matches').textContent = count > 50
-      ? '검색 결과 ' + count.toLocaleString('ko-KR') + '대 중 50대 표시 · 매물번호로 좁혀 보세요.'
-      : '검색 결과 ' + count + '대';
+      ? '검색 결과 ' + inventoryCount(count) + ' 중 50대 표시 · 매물번호로 좁혀 보세요.'
+      : '검색 결과 ' + inventoryCount(count);
   }
 
   async function findConsultVehicles() {
@@ -614,6 +661,60 @@
     }
   }
 
+  // Runs only in the opaque sandbox. Images and the issuer's markings can change the page height after load.
+  function measureInspection() {
+    document.documentElement.style.overflow = 'hidden';
+    const body = document.body;
+    Object.assign(body.style, {display: 'flow-root', margin: '0', height: 'auto'});
+    function measure() {
+      const height = Math.max(body.scrollHeight, Math.ceil(body.getBoundingClientRect().height));
+      parent.postMessage({type: 'inspection-size', width: body.scrollWidth, height}, '*');
+    }
+    new ResizeObserver(measure).observe(body);
+    window.addEventListener('load', measure);
+    measure();
+  }
+
+  async function loadInspection(sheet) {
+    const frame = sheet.querySelector('.inspection-viewer');
+    const status = sheet.querySelector('[role="status"]');
+    try {
+      const response = await fetch(frame.dataset.src, {
+        mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(30000)
+      });
+      if (!response.ok) throw new Error('Inspection unavailable');
+      // Read the verified viewer as inert markup. Only the isolated frame may run its archived document.
+      const viewer = document.createElement('template');
+      const html = await response.text();
+      viewer.innerHTML = html;
+      const snapshot = viewer.content.querySelector('iframe[sandbox="allow-scripts"][srcdoc]');
+      const source = frame.hasAttribute('data-text-only') ? html : snapshot?.srcdoc;
+      if (!source) throw new Error('Missing inspection document');
+
+      function fit() {
+        const width = sheet.getBoundingClientRect().width;
+        if (width && frame.offsetWidth) frame.style.transform = `scale(${width / frame.offsetWidth})`;
+      }
+      window.addEventListener('message', event => {
+        if (event.source !== frame.contentWindow || event.origin !== 'null' || event.data?.type !== 'inspection-size') return;
+        const {width, height} = event.data;
+        if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+            width < 1 || width > 4096 || height < 1 || height > 100000) return;
+        frame.style.width = sheet.style.maxWidth = width + 'px';
+        frame.style.height = height + 'px';
+        sheet.style.aspectRatio = width + ' / ' + height;
+        status.hidden = true;
+        sheet.setAttribute('aria-busy', 'false');
+        fit();
+      });
+      new ResizeObserver(fit).observe(sheet);
+      frame.srcdoc = source + `<script>(${measureInspection})();</script>`;
+    } catch {
+      status.textContent = '기록부를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.';
+      sheet.setAttribute('aria-busy', 'false');
+    }
+  }
+
   function loadDeferred(target) {
     if (target?.dataset.src) {
       target.src = target.dataset.src;
@@ -621,13 +722,13 @@
     }
   }
 
-  function deferUntilVisible(targets, settings) {
+  function deferUntilVisible(targets, settings, load = loadDeferred) {
     if (!targets.length) return;
-    if (!('IntersectionObserver' in window)) return targets.forEach(loadDeferred);
+    if (!('IntersectionObserver' in window)) return targets.forEach(load);
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
-        loadDeferred(entry.target);
+        load(entry.target);
         observer.unobserve(entry.target);
       }
     }, settings);
@@ -635,7 +736,7 @@
   }
   deferUntilVisible(selectAll('.home-grid img[data-src]'), {rootMargin: '220px 0px'});
   deferUntilVisible(selectAll('.gallery-thumbnail img[data-src]'), {root: select('.gallery-thumbnails'), rootMargin: '0px 48px'});
-  deferUntilVisible(selectAll('iframe.inspection-viewer[data-src]'), {rootMargin: '120px'});
+  deferUntilVisible(selectAll('.inspection-sheet'), {rootMargin: '120px'}, loadInspection);
 
   const thumbnails = selectAll('[data-photo-index]');
   if (thumbnails.length > 1) {

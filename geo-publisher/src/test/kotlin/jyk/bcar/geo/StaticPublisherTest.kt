@@ -2,6 +2,7 @@ package jyk.bcar.geo
 
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.jsoup.Jsoup
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
@@ -117,6 +118,24 @@ class StaticPublisherTest {
         assertEquals(listOf("car423", "car422", "car421"), listing.findAll(home).map { it.groupValues[1] }.toList())
         assertEquals(listOf("car424", "car423", "car422", "car421"), listing.findAll(inventory).map { it.groupValues[1] }.toList())
         assertTrue("<loc>https://example.test/catalog/</loc>" in output.resolve("sitemap.xml").readText())
+    }
+
+    @Test
+    fun `home and inventory round down large display counts but keep exact pagination and structured data`() {
+        val catalog = CatalogProjector().project(CatalogInput(site, listOf(approved)))
+        val json = jacksonObjectMapper()
+        val cases = mapOf(0 to "0", 999 to "999", 1_000 to "1천+", 9_999 to "9천+", 10_000 to "1만+", 20_045 to "2만+")
+        for ((count, label) in cases) {
+            val listings = List(count) { catalog.listings.first().copy(id = "car${it.toString().padStart(5, '0')}") }
+            val renderer = SiteRenderer(catalog.copy(listings = listings), json)
+            val home = renderer.home()
+            val inventory = renderer.inventory("../")
+            assertTrue("전체 ${label}대</span>" in home)
+            if (count > 12) assertTrue("전체 ${label}대 보기" in home)
+            assertTrue("""id="count">${label}대</span>""" in inventory)
+            if (count > 24) assertTrue("""data-inventory-size="$count"""" in inventory)
+            assertTrue(""""numberOfItems":$count,""" in inventory)
+        }
     }
 
     @Test
@@ -261,7 +280,10 @@ class StaticPublisherTest {
         assertTrue("성능·상태점검기록부" in html)
         assertTrue(html.indexOf("차량 기본 정보") in 0 until html.indexOf("차량 옵션"))
         assertTrue(html.indexOf("차량 옵션") in 0 until html.indexOf("성능·상태점검기록부"))
-        assertFalse("<details" in html)
+        val reportSection = checkNotNull(Jsoup.parse(html).selectFirst("details#inspection-report[open][data-inspection-available]"))
+        assertEquals(1, reportSection.select("summary").size)
+        assertEquals(pages.size, reportSection.select(".inspection-pages img").size)
+        assertTrue(reportSection.select("a, button, details details").isEmpty())
         assertTrue(html.indexOf(pages.first()) in 0 until html.indexOf(pages.last()))
         for (page in pages) {
             assertTrue(output.resolve("reports/car42x/$page").exists())
@@ -391,6 +413,28 @@ class StaticPublisherTest {
         val sample = CatalogProjector(sample = true).project(CatalogInput(live, listings))
         val home = SiteRenderer(sample, jacksonObjectMapper()).home()
         assertFalse("data-inbox" in home || "data-geo-events" in home)
+    }
+
+    @Test
+    fun `admin assets share the customer styles and start with a single analytics tab`() {
+        val live = SiteInput("https://example.test/", consultationInbox = true, analyticsEnabled = true)
+        val catalog = CatalogProjector().project(CatalogInput(live, emptyList()))
+        for (mode in listOf("public", "review")) {
+            val output = directory.resolve(mode)
+            StaticPublisher(jacksonObjectMapper(), publicR2 = mode == "public", privateR2 = mode == "review") {
+                error("No listing assets expected")
+            }.write(catalog, output)
+            val page = Jsoup.parse(output.resolve("admin/index.html").readText())
+            assertEquals(mode, page.body().attr("data-inventory"))
+            assertEquals(listOf("/styles.css", "/admin.css"), page.select("link[rel=stylesheet]").eachAttr("href"))
+            val tabs = page.select("[role=tablist] [role=tab]")
+            assertEquals("tab-reports", tabs.filter { it.attr("aria-selected") == "true" }.single().id())
+            assertEquals("panel-reports", page.select("[role=tabpanel]:not([hidden])").single().id())
+            for (tab in tabs) {
+                val panel = checkNotNull(page.getElementById(tab.attr("aria-controls")))
+                assertEquals(tab.id(), panel.attr("aria-labelledby"))
+            }
+        }
     }
 
     @Test

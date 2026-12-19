@@ -1,3 +1,4 @@
+import { acquisitionReport, topSources } from "./acquisition.ts";
 import { agentName } from "./agents.ts";
 import { error, isSiteOrigin, json, listingIdPattern, readJson, uuidPattern } from "./http.ts";
 import type { Env } from "./http.ts";
@@ -83,8 +84,9 @@ export async function reportEvents(request: Request, db: D1Database): Promise<Re
   const since = until - Number(period) * day;
   const bounds = [since, until];
   if (query.get("view") === "log" || query.get("view") === "visitors") return activityLog(db, query, bounds, listing);
+  if (query.get("view") === "acquisition") return acquisitionReport(db, query, since, until);
   const byListing = listing === null ? "listing_id IS NOT NULL" : "listing_id = ?";
-  const [summary, listings, status, acquisition, agents] = await db.batch([
+  const [summary, listings, status, acquisition, agents, sources] = await db.batch([
     db.prepare(`SELECT name, COUNT(*) AS count FROM events WHERE received_at >= ? AND received_at < ? GROUP BY name`).bind(...bounds),
     db.prepare(`WITH top_listings AS (
       SELECT listing_id FROM events WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND ${byListing}
@@ -105,8 +107,9 @@ export async function reportEvents(request: Request, db: D1Database): Promise<Re
     db.prepare(`SELECT detail AS agent, COUNT(*) AS count, SUM(page = 'detail') AS listings
       FROM events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
       GROUP BY detail ORDER BY count DESC, detail`).bind(...bounds),
+    topSources(db, since, until),
   ]);
-  return json({ agents: agents.results, since, until, totals: summary.results, listings: listings.results, status: status.results[0], acquisition: acquisition.results });
+  return json({ topSources: sources.results, agents: agents.results, since, until, totals: summary.results, listings: listings.results, status: status.results[0], acquisition: acquisition.results });
 }
 
 async function activityLog(db: D1Database, query: URLSearchParams, bounds: number[], listing: string | null) {
@@ -147,6 +150,7 @@ async function activityLog(db: D1Database, query: URLSearchParams, bounds: numbe
   const size = 30;
   const { results } = await db.prepare(`SELECT e.id, ${position} AS position, e.received_at AS receivedAt, e.name, e.page,
     e.listing_id AS listingId, e.detail, e.visit_id AS visitId, v.channel, v.medium, v.campaign,
+    v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal,
     v.entry_page AS entryPage, v.entry_listing AS entryListing
     FROM events e LEFT JOIN visits v ON v.id = e.visit_id
     WHERE ${conditions.join(" AND ")} ORDER BY position ${direction}, e.id ${direction} LIMIT ?`)
@@ -178,7 +182,8 @@ async function visitorGroups(db: D1Database, conditions: string[], bindings: (st
     FROM counts c JOIN actions a ON a.visitorId = c.visitorId AND a.receivedAt = c.lastAt
     GROUP BY a.visitorId
   )
-  SELECT l.*, e.name, e.page, e.listing_id AS listingId, v.channel, v.medium, v.campaign
+  SELECT l.*, e.name, e.page, e.listing_id AS listingId, v.channel, v.medium, v.campaign,
+    v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal, v.entry_page AS entryPage
   FROM latest l JOIN events e ON l.lastId = e.id JOIN visits v ON v.id = e.visit_id
   ${cursor ? "WHERE (l.receivedAt, l.lastId) < (?, ?)" : ""}
   ORDER BY l.receivedAt DESC, l.lastId DESC LIMIT ?`)

@@ -112,6 +112,8 @@ docker run --rm bcar-kotlin:local --job=collect-draft --next=false --spring.prof
 ### `sync-upload`
 유저 한 명의 매물을 대상 사이트와 맞춘다. **사이트가 원천이다** — 관리자가 손으로 올리거나 내린 것도 DB에 반영된다.
 
+구리 교차로(`grkcr.co.kr`)의 업로드 세션은 Chromium에서 [만료된 인증서](https://crt.sh/?id=22169792207)의 공개키(SPKI SHA-256)와 일치하는 인증서의 검증 오류를 예외 처리한다. 이 예외는 해당 브라우저 프로세스 전체에서 같은 키에 적용되며, 날짜 외의 검증 오류도 무시할 수 있다. 다른 키는 계속 검증한다. 인증서 갱신 후 로그인과 매물 관리 주소가 정상인 것을 확인하고 `PlaywrightSessionRunner`의 예외를 제거한다.
+
 1. 로그인 → 관리 페이지를 **뒷 페이지부터** 순회(삭제 때문에 앞 페이지가 밀리지 않게)
 2. 각 행의 차량번호가 이 유저 할당분(`NEEDS_REMOVAL` 제외)에 없으면 체크해서 일괄 삭제 — `NEEDS_REMOVAL` 내리기가 여기서 같이 처리된다
 3. 결과를 `Car.syncedWith`로 반영: 사이트에 있으면 `UPLOADED`, 없으면 다시 올릴 대상(`PENDING`). `FAILED`는 그대로 두고(재시도 가드), `NEEDS_REMOVAL`은 `Car.release()`로 할당을 비운다
