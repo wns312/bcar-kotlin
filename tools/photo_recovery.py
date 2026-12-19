@@ -131,15 +131,145 @@ def activate():
     print("CONFIG confirmed, detail remains paused")
     inspect_gates()
 
+import re
+
+def gate_check():
+    detail, image=guard()
+    if int(image.get("requestIntervalMs",-1))!=400 or "workerRequestIntervalMs" in image:
+        raise RuntimeError("Unexpected image throttle")
+
+def summary(job):
+    detail=batch.describe_jobs(jobs=[job["jobId"]])['jobs'][0]
+    stream=detail.get('container',{}).get('logStreamName')
+    status=job['status']
+    label="regular" if job['jobName']=='asset-incremental' else "recovery"
+    if not stream:
+        print("JOB",label,status,"no log stream")
+        return None
+    result=boto3.client('logs',region_name=region).get_log_events(logGroupName='/aws/batch/bcar-prod',
+             logStreamName=stream,limit=1200,startFromHead=False)
+    lines=[e['message'] for e in result['events']]
+    text='\n'.join(lines)
+    metrics=re.findall(r'incremental photo collection: (\d+) processed, (\d+) superseded, (\d+) deferred',text)
+    totals=[sum(map(int,re.findall(p,text))) for p in [r'archived (\d+) images',r'(\d+) missing at source',r'(\d+) empty at source',r'(\d+) URLs outside the allowlist',r'(\d+) non-photo responses']]
+    errors=sorted(set(re.findall(r'HTTP (\d{3})|\b([A-Za-z]{2,50}(?:Error|Exception))\b',text)))
+    print("JOB",label,job['jobId'],status,metrics[-1:] or None,'photos/missing/empty/excluded/nonphoto',totals,errors[:4])
+    if any(k in text for k in ('HTTP 403','HTTP 429','AccessDenied','not authorized to perform')):
+        raise RuntimeError('Request restriction or IAM failure')
+    return tuple(map(int,metrics[-1])) if metrics else None
+
+def get_batch(table,keypairs,projection,aliases=None):
+    found=[]
+    for i in range(0,len(keypairs),85):
+        req={table.name:dict(Keys=keypairs[i:i+85],ConsistentRead=True,ProjectionExpression=projection)}
+        if aliases:
+            req[table.name]["ExpressionAttributeNames"]=aliases
+        for k in range(5):
+            reply=db.batch_get_item(RequestItems=req)
+            found.extend(reply["Responses"].get(table.name,[]))
+            req=reply.get("UnprocessedKeys",{})
+            if not req: break
+            time.sleep(1+k)
+        if req: raise RuntimeError("Unfinished inventory read")
+    return found
+
+def snapshot(rows):
+    vehicles=get_batch(cars,[{"carNumber":r["referenceId"]} for r in rows],
+                    "carNumber,detailPageNum,isActive,#d.images",{"#d":"detail"})
+    indexed={v['carNumber']:v for v in vehicles}
+    active={}
+    c=Counter()
+    for r in rows:
+        v=indexed.get(r['referenceId'])
+        if not v or not v.get("isActive") or "thebestcar:"+v.get('detailPageNum',"")!=r["sourceListingId"]:
+            c["inactive_or_replaced"]+=1
+            continue
+        urls=v.get("detail",{}).get("images",[])
+        if photo_list_hash(urls)!=r["photoListHash"]:
+            c["superseded"]+=1
+            continue
+        c["active"]+=1
+        c["slots"]+=len(urls)
+        c["cdn"]+=sum(urlsplit(urljoin(base,u)).hostname==cdn for u in urls if u.strip())
+        active[v["carNumber"]]=v
+    print("TARGET backlog",dict(c))
+    return active
+
+def pointers(active):
+    keys=[{"listingId":"asset-current:thebestcar:"+v['detailPageNum'],"referenceId":hashlib.sha256(v["carNumber"].encode()).hexdigest()} for v in active.values()]
+    data=get_batch(refs,keys,'listingId,referenceId,carNumber,photoListHash,versionsByOrder,observedAtMs')
+    current={r['carNumber']:r for r in data if r.get('carNumber') in active and r.get("photoListHash")==photo_list_hash(active[r["carNumber"]]["detail"]["images"])}
+    print("OBSERVED active car mappings",len(current),"with images",sum(bool(p.get('versionsByOrder')) for p in current.values()),"photos",sum(len(p.get('versionsByOrder',{})) for p in current.values()))
+    return current
+
+def drain(initial):
+    revision=build()
+    if not revision: raise RuntimeError("Version mismatch")
+    gate_check()
+    if len(initial)>1200: raise RuntimeError("Unexpected queue size")
+    active=snapshot(initial)
+    start=int(time.time()*1000)
+    pointers(active)
+    seen=set()
+    launched=0
+    failed=0
+    first=True
+    idle=0
+    lowest=len(initial)
+    while time.time() < min(start/1000+310*60,datetime(2026,12,19,22,0,tzinfo=timezone.utc).timestamp()):
+        gate_check()
+        rows=pending()
+        c=queued_state(rows)
+        batchjobs=jobs()
+        live=[j for j in batchjobs if j['status'] not in ('FAILED','SUCCEEDED')]
+        for j in batchjobs:
+            if j['createdAt']<start or j in live or j['jobId'] in seen: continue
+            seen.add(j['jobId'])
+            stats=summary(j)
+            if stats and sum(stats[:2])>0:
+                failed=0
+            elif j['status']=='FAILED':
+                failed+=1
+        if failed>=2:
+            raise RuntimeError('Two consecutive failures without progress')
+        if len(rows)<lowest:
+            lowest=len(rows)
+            idle=0
+        elif live or c['ready']:
+            idle+=1
+        if idle>26:
+            raise RuntimeError("No change for 15 minutes")
+        if not live and not rows: break
+        if not live and not c['ready']:
+            first=False
+        cap = 1 if first else min(3,1+c['ready']//25)
+        if c['ready'] and len(live)<cap:
+            if launched>=185 or not build(): raise RuntimeError('Check job budget or deployed collector')
+            gate_check()
+            result=batch.submit_job(jobName=f"asset-incremental-recovery-{os.environ['GITHUB_RUN_ID']}-{launched+1}",
+                     jobQueue=queue,jobDefinition=revision,retryStrategy={'attempts':1})
+            launched+=1
+            print("RUN",launched,result['jobId'])
+        if first and len(rows)<len(initial): first=False
+        time.sleep(35)
+    print("SUMMARY submissions",launched)
+    final=pending()
+    queued_state(final)
+    inspect_gates()
+    current=pointers(active)
+    print("RESULT changed since recovery",sum(int(p.get("observedAtMs",0))>=start for p in current.values()))
+    if final: raise RuntimeError("Queue still has work")
+
+
 if __name__=='__main__':
-    assert mode in ('audit','quick','activate')
+    assert mode in ('audit','quick','drain')
     inspect_gates()
     rows=pending()
     queued_state(rows)
     if mode=='audit':
-        audit(rows[:15])
-    if mode=='activate':
-        activate()
+        pointers(snapshot(rows))
+    if mode=='drain':
+        drain(rows)
     else:
         build()
     recent()
