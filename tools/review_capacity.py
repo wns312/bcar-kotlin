@@ -42,6 +42,10 @@ print("TOTALS",datetime.now(timezone.utc).isoformat(), active,len(vehicles),len(
 print("SNAPSHOTS",sum(map(len,approved.values())),sum(map(len,candidates.values())))
 # For each car keep the current approved photos if possible, otherwise
 # model a review of the authentic currently available photo set in memory.
+recovery_start=int(datetime.fromisoformat("2026-12-19T16:28:43+00:00").timestamp()*1000)
+recovery_end=int(datetime.fromisoformat("2026-12-19T19:53:19+00:00").timestamp()*1000)
+recovered=set()
+recovered_slots=0
 selected = {}
 permitted, reviewable, matched_ids = set(),set(),set()
 stage = {}
@@ -52,6 +56,9 @@ for key, car in vehicles.items():
     prior = single.get(pid, approved.get(source,{}).get(pid))
     fresh = candidates.get(source,{}).get(pid)
     matched = geo.matching_photos(car,pointers.get(key),photos.get(key,()))
+    if matched and recovery_start <= pointers.get(key,{}).get('observedAtMs',0) <= recovery_end:
+        recovered.add(pid)
+        recovered_slots+=len(matched)
     def can_use(row):
         if not row or row.get("source",source)!=source:
             return False
@@ -71,7 +78,8 @@ print("CURRENT PHOTO MATCH",len(permitted),len(reviewable),len(reviewable-permit
 print("LIVE OUTSIDE ACTIVE",len(live-matched_ids))
 print("FIRST STEP",dict(Counter(stage.values())))
 proof = set(Path(os.environ["AUDIT_EVIDENCE"]).read_text().splitlines())
-verified=set()
+verified={geo.public_listing_id(car,salt) for car in vehicles.values() if car.get('detail',{}).get("sourceOptionsEmpty") is True and car["detail"].get("options")==[]}
+print("PHOTO_RECHECK recovered",len(recovered),"photo slots",recovered_slots,"approved",len(recovered & permitted),"reviewable",len(recovered & reviewable),"verified in storage",len(verified))
 for key,car in vehicles.items():
     d=car["detail"]
     if d.get("options")!=[] or not d.get("presentationNumber") or not d.get("disclosureCheckedAt"):
@@ -106,7 +114,25 @@ with TemporaryDirectory(prefix="bcar-capacity-") as work:
     assert allowed<=verified and all("원본 매물에 선택 표시된 옵션이 없습니다." in (out/"cars"/pid/"index.html").read_text() for pid in allowed)
     print("AUDIT_ADDITIONAL",len(allowed),"already approved",len(allowed&permitted),"already live",len(allowed&live),"review only",len(allowed-permitted))
     print("AUDIT_PRIOR",len(eligible-allowed),len((eligible-allowed)&permitted))
-    print("AUDIT_REMAINDER",dict(Counter(reasons[p] for p in (verified & selected.keys())-allowed)))
+    print("AUDIT_REMAINDER",dict(Counter(reasons.get(p,stage.get(p)) if p in selected else stage[p] for p in verified-allowed)))
+    newer=geo.current_release(client,bucket)
+    print("CAPACITY snapshot stable",preview.pointer["approvalReview"]==newer.pointer["approvalReview"],"as of",datetime.now(timezone.utc).isoformat())
+    print("CAPACITY qualified",len(eligible),"approved",len(eligible & permitted),"review",len(eligible-permitted),"public",len(final),"retained",len(final & eligible),"held",len(final-eligible),"new",len(eligible-final),"delta",len(eligible)-len(final))
+    print("CAPACITY current approvals newly eligible",len((eligible & permitted)-final),"current public requiring review",len((eligible & final)-permitted))
+    print("CAPACITY public held",dict(Counter((reasons.get(p) if p in selected else stage.get(p,"inactive")) for p in final-eligible)))
+    print("CAPACITY all held",dict(Counter((reasons.get(p) if p in selected else stage.get(p,"inactive")) for p in matched_ids-eligible)))
+    def count(group,title):
+        print("CAPACITY",title,len(group),"approved",len(group & permitted),"review",len(group-permitted),"public",len(group & final),"not live",len(group-final))
+    count(eligible-recovered-allowed,"other")
+    count((eligible & recovered)-allowed,"only recovered")
+    count(allowed-recovered,"only empty")
+    count(allowed & recovered,"both")
+    count(eligible & recovered,"recovered eligible")
+    count(allowed,"confirmed empty eligible")
+    print("PHOTO_HOLD",dict(Counter((reasons.get(p) if p in selected else stage.get(p,"inactive")) for p in recovered-eligible)))
+    print("CAPACITY empty checked but held",len(verified-allowed),"outside review",len(verified-set(selected)))
+    assert len(eligible)==len(eligible-recovered-allowed)+len((eligible & recovered)-allowed)+len(allowed-recovered)+len(allowed & recovered)
+    assert len(matched_ids)==len(vehicles)
     print("FINAL LIVE",len(final),"ID drift",len(final^live))
     print("ELIGIBLE",len(eligible),"existing approvals",len(eligible&permitted),"additional review",len(eligible-permitted),
           "currently public",len(live&eligible),"not public",len(eligible-live),"current review only",len(eligible&reviewable))

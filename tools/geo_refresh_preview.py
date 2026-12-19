@@ -258,7 +258,7 @@ def scan_live_inventory(cars_name, references_name, region):
         ) for segment in range(4)]
         references = [pool.submit(
             scan, references_name, segment, 8,
-            ProjectionExpression="listingId,referenceId,carNumber,photoListHash,versionsByOrder,sourceUrl,#t,#o,sha256,objectKey,contentType,collectedAt,sizeBytes",
+            ProjectionExpression="listingId,referenceId,carNumber,photoListHash,versionsByOrder,observedAtMs,sourceUrl,#t,#o,sha256,objectKey,contentType,collectedAt,sizeBytes",
             FilterExpression="begins_with(listingId, :source) OR begins_with(listingId, :pointer)",
             ExpressionAttributeNames={"#t": "type", "#o": "order"},
             ExpressionAttributeValues={":source": "thebestcar:", ":pointer": "asset-current:thebestcar:"},
