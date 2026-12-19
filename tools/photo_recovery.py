@@ -5,7 +5,7 @@ import hashlib, os, time
 from urllib.parse import urlsplit, urljoin
 import boto3
 from botocore.exceptions import ClientError
-from geo_refresh_preview import attached_photos, photo_list_hash, read_pages
+from geo_refresh_preview import photo_list_hash, read_pages
 
 region = 'ap-northeast-2'
 mode = os.environ['MODE']
@@ -38,14 +38,6 @@ def pending():
     return list(read_pages(refs.query,KeyConditionExpression='listingId = :q',
             ExpressionAttributeValues={':q':'asset-photo-queue:thebestcar'},ConsistentRead=True))
 
-def vehicle(row):
-    item=cars.get_item(Key={'carNumber':row['referenceId']},ConsistentRead=True,
-                ProjectionExpression='carNumber,detailPageNum,isActive,#d.images',ExpressionAttributeNames={'#d':'detail'}).get('Item',{})
-    urls=item.get('detail',{}).get('images',[])
-    if (item.get('isActive') is True and 'thebestcar:'+item['detailPageNum']==row['sourceListingId']
-            and photo_list_hash(urls)==row['photoListHash']):
-        return item
-
 def queued_state(rows):
     c=Counter()
     now=int(time.time()*1000)
@@ -63,23 +55,6 @@ def queued_state(rows):
     times=[datetime.fromtimestamp(s,timezone.utc).isoformat(timespec="seconds") for s in sorted(later)]
     print("QUEUE",utc(),len(rows),dict(c),"retry windows",times[:1],times[-1:])
     return c
-
-def audit(rows):
-    counts=Counter()
-    for row in rows[:300]:
-        car=vehicle(row)
-        if not car:
-            counts["stale"]+=1
-            continue
-        counts["active"]+=1
-        urls=car['detail']['images']
-        counts['listed_slots']+=len(urls)
-        counts['cdn_slots']+=sum(urlsplit(urljoin(base,u)).hostname==cdn for u in urls if u.strip())
-        existing=len(attached_photos(car,refs))
-        counts['attached_before']+=existing
-        if existing:
-            counts['already_have_photos']+=1
-    print("TARGET",dict(counts))
 
 def build():
     jobs=batch.describe_job_definitions(jobDefinitionName=definition,status='ACTIVE')['jobDefinitions']
@@ -105,38 +80,7 @@ def recent():
               j['status'], "scheduled" if j['jobName']=='asset-incremental' else "manual")
 
 
-def guard():
-    detail,image=controls()
-    if detail.get('pausedStatus')!=403 or detail.get('pausedAt')!='2026-12-19T15:57:50.326229298Z':
-        raise RuntimeError("Shared source changed, inspect before proceeding")
-    if 'pausedStatus' in image:
-        raise RuntimeError("Photo-host pause is active")
-    return detail,image
-
-def activate():
-    target=build()
-    if not target:
-        raise RuntimeError("Photo job definition or image not validated")
-    detail,image=guard()
-    if not image:
-        ms=int(detail.get('requestIntervalMs',1000))
-        if not 400<=ms<=10000:
-            raise RuntimeError('Unexpected prior pacing')
-        refs.put_item(Item={**photo_key, 'requestIntervalMs':ms},
-                      ConditionExpression='attribute_not_exists(listingId) AND attribute_not_exists(referenceId)')
-        print("CONFIG photo control added at",ms,"ms")
-    post,after=guard()
-    if not 400<=int(after.get('requestIntervalMs',0))<=10000 or post.get('pausedAt')!=detail.get('pausedAt'):
-        raise RuntimeError("Control verification failed")
-    print("CONFIG confirmed, detail remains paused")
-    inspect_gates()
-
 import re
-
-def gate_check():
-    detail, image=guard()
-    if int(image.get("requestIntervalMs",-1))!=400 or "workerRequestIntervalMs" in image:
-        raise RuntimeError("Unexpected image throttle")
 
 def summary(job):
     detail=batch.describe_jobs(jobs=[job["jobId"]])['jobs'][0]
@@ -153,7 +97,7 @@ def summary(job):
     metrics=re.findall(r'incremental photo collection: (\d+) processed, (\d+) superseded, (\d+) deferred',text)
     totals=[sum(map(int,re.findall(p,text))) for p in [r'archived (\d+) images',r'(\d+) missing at source',r'(\d+) empty at source',r'(\d+) URLs outside the allowlist',r'(\d+) non-photo responses']]
     errors=sorted(set(re.findall(r'HTTP (\d{3})|\b([A-Za-z]{2,50}(?:Error|Exception))\b',text)))
-    print("JOB",label,job['jobId'],status,metrics[-1:] or None,'photos/missing/empty/excluded/nonphoto',totals,errors[:4])
+    print("JOB",label,datetime.fromtimestamp(job['createdAt']/1000,timezone.utc).isoformat(timespec='seconds'),status,metrics[-1:] or None,'photos/missing/empty/excluded/nonphoto',totals,errors[:4])
     if any(k in text for k in ('HTTP 403','HTTP 429','AccessDenied','not authorized to perform')):
         raise RuntimeError('Request restriction or IAM failure')
     return tuple(map(int,metrics[-1])) if metrics else None
@@ -202,74 +146,116 @@ def pointers(active):
     print("OBSERVED active car mappings",len(current),"with images",sum(bool(p.get('versionsByOrder')) for p in current.values()),"photos",sum(len(p.get('versionsByOrder',{})) for p in current.values()))
     return current
 
-def drain(initial):
-    revision=build()
-    if not revision: raise RuntimeError("Version mismatch")
-    gate_check()
-    if len(initial)>1200: raise RuntimeError("Unexpected queue size")
-    active=snapshot(initial)
-    start=int(time.time()*1000)
-    pointers(active)
-    seen=set()
-    launched=0
-    failed=0
-    first=True
-    idle=0
-    lowest=len(initial)
-    while time.time() < min(start/1000+310*60,datetime(2026,12,19,22,0,tzinfo=timezone.utc).timestamp()):
-        gate_check()
-        rows=pending()
-        c=queued_state(rows)
-        batchjobs=jobs()
-        live=[j for j in batchjobs if j['status'] not in ('FAILED','SUCCEEDED')]
-        for j in batchjobs:
-            if j['createdAt']<start or j in live or j['jobId'] in seen: continue
-            seen.add(j['jobId'])
-            stats=summary(j)
-            if stats and sum(stats[:2])>0:
-                failed=0
-            elif j['status']=='FAILED':
-                failed+=1
-        if failed>=2:
-            raise RuntimeError('Two consecutive failures without progress')
-        if len(rows)<lowest:
-            lowest=len(rows)
-            idle=0
-        elif live or c['ready']:
-            idle+=1
-        if idle>26:
-            raise RuntimeError("No change for 15 minutes")
-        if not live and not rows: break
-        if not live and not c['ready']:
-            first=False
-        cap = 1 if first else min(3,1+c['ready']//25)
-        if c['ready'] and len(live)<cap:
-            if launched>=185 or not build(): raise RuntimeError('Check job budget or deployed collector')
-            gate_check()
-            result=batch.submit_job(jobName=f"asset-incremental-recovery-{os.environ['GITHUB_RUN_ID']}-{launched+1}",
-                     jobQueue=queue,jobDefinition=revision,retryStrategy={'attempts':1})
-            launched+=1
-            print("RUN",launched,result['jobId'])
-        if first and len(rows)<len(initial): first=False
-        time.sleep(35)
-    print("SUMMARY submissions",launched)
-    final=pending()
-    queued_state(final)
-    inspect_gates()
-    current=pointers(active)
-    print("RESULT changed since recovery",sum(int(p.get("observedAtMs",0))>=start for p in current.values()))
-    if final: raise RuntimeError("Queue still has work")
+from concurrent.futures import ThreadPoolExecutor
+from geo_refresh_preview import matching_photos
+from geo_attach_inspection_archives import connect_storage
+import io
+from PIL import Image
 
+since=int(datetime.fromisoformat('2026-12-19T16:28:43+00:00').timestamp()*1000)
+
+def progress():
+    batchjobs=[j for j in jobs() if j['createdAt']>=since]
+    live=[j for j in batchjobs if j['status']=='RUNNING']
+    regular=[j for j in batchjobs if j['status'] in ('SUCCEEDED','FAILED') and j['jobName']=='asset-incremental']
+    recovery=[j for j in batchjobs if j['status'] in ('SUCCEEDED','FAILED') and j['jobName']!='asset-incremental']
+    print("SUMMARY last 3h since deployment",dict(Counter(('scheduled' if j['jobName']=='asset-incremental' else 'recovery',j['status']) for j in batchjobs)))
+    for j in regular[:2]+recovery[:2]+live:
+        summary(j)
+
+def track_retries(rows):
+    watch=[r for r in rows if int(r.get('retryAfter',0)) in range(1,since+30*60*1000)]
+    print("RETRY previous failures",len(watch))
+    active=snapshot(watch)
+    while watch and time.time()*1000<since+95*60*1000:
+        current={r['referenceId'] for r in pending()}
+        watch=[r for r in watch if r['referenceId'] in current]
+        if watch: time.sleep(60)
+    after=pointers(active)
+    print("RETRY finished",len(active)-len(watch),"links checked",len(after),"remaining",len(watch))
+    verify_links(after, active)
+
+def verify_links(linked,active):
+    matches={}
+    expected={}
+    c=Counter()
+    for plate,p in linked.items():
+        v=active[plate]
+        source='thebestcar:'+v['detailPageNum']
+        urls=v['detail']['images']
+        c['image_slots']+=len(urls)
+        for order,digest in p.get('versionsByOrder',{}).items():
+            legacy=f"VEHICLE_IMAGE|{order}|{digest}|{urls[int(order)]}"
+            ident=f"vehicle|{len(plate.encode('utf-16-le'))//2}:{plate}|{legacy}"
+            ref=hashlib.sha256(ident.encode()).hexdigest()
+            expected[(source,ref)]=plate
+        matches[plate]=[]
+    keys=[dict(listingId=a,referenceId=b) for a,b in expected]
+    data=get_batch(refs,keys,'listingId,referenceId,carNumber,sourceUrl,#t,#o,sha256,objectKey,contentType,sizeBytes',{'#t':'type','#o':'order'})
+    for r in data:
+        if r['type']=='VEHICLE_IMAGE' and r['carNumber']==expected[(r['listingId'],r['referenceId'])]:
+            matches[r['carNumber']].append(r)
+    objects={}
+    for plate,results in matches.items():
+        v=active[plate]
+        final=matching_photos(v,linked[plate],results)
+        c['cars']+=1
+        c['photos']+=len(final)
+        c['cars_with_photos']+=bool(final)
+        c['cars_all_slots']+=len(final)==len(v['detail']['images'])
+        for order,r in final:
+            objects[r['sha256']]=r
+    print("RESULT expected",len(keys),"references",len(data),"distinct",len(objects),dict(c))
+    verify_storage(objects)
+    if c['photos']!=len(keys):
+        raise RuntimeError("Not all observations linked to valid images")
+
+def verify_storage(objects):
+    if not objects: return
+    _,_,s3,bucket=connect_storage(region,cars.name,refs.name,'bcar-prod-asset-r2',for_writes=False)
+    def read_only(model,**kwargs):
+        if model.name not in ('HeadObject','GetObject'):
+            raise RuntimeError("Only image reads allowed")
+    s3.meta.events.register('before-call.s3',read_only)
+    def check(key):
+        digest,thumb,sample=key
+        r=objects[digest]
+        path=f'assets/thumbnails/cards-v1/{digest[:2]}/{digest}.webp' if thumb else r['objectKey']
+        label='card' if thumb else 'original'
+        for attempt in range(3):
+            try:
+                resp=(s3.get_object if sample else s3.head_object)(Bucket=bucket,Key=path)
+                meta=resp['Metadata']
+                length=resp['ContentLength']
+                if sample:
+                    raw=resp['Body'].read()
+                    if len(raw)!=length or hashlib.sha256(raw).hexdigest()!=meta.get('sha256'):
+                        return label+'_content_mismatch'
+                    with Image.open(io.BytesIO(raw)) as im: im.load()
+                if thumb:
+                    ok=length>0 and resp.get('ContentType')=='image/webp' and meta.get('source-sha256')==digest
+                else:
+                    ok=length==r['sizeBytes'] and resp.get('ContentType')==r['contentType'] and meta.get('sha256')==digest
+                return label+('_ok' if ok else '_metadata_mismatch')
+            except Exception as e:
+                if attempt==2 or isinstance(e,ClientError) and e.response.get('Error',{}).get('Code') in ('403','404','AccessDenied','NoSuchKey'):
+                    return label+'_'+(str(e.response['Error']['Code']) if isinstance(e,ClientError) else type(e).__name__)
+                time.sleep(attempt+1)
+    keys=[(d,thumb,i<48) for i,d in enumerate(sorted(objects)) for thumb in (False,True)]
+    with ThreadPoolExecutor(18) as pool:
+        totals=Counter(pool.map(check,keys))
+    print("STORAGE",dict(totals),"sample GET each kind",min(len(objects),48))
+    if totals["original_ok"]!=len(objects) or totals["card_ok"]!=len(objects):
+        raise RuntimeError("Inspect storage differences")
 
 if __name__=='__main__':
-    assert mode in ('audit','quick','drain')
+    assert mode in ('audit','quick','status','retry')
     inspect_gates()
     rows=pending()
     queued_state(rows)
     if mode=='audit':
         pointers(snapshot(rows))
-    if mode=='drain':
-        drain(rows)
-    else:
-        build()
+    build()
     recent()
+    if mode=='status': progress()
+    if mode=='retry': track_retries(rows)
