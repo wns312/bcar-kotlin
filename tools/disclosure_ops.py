@@ -174,6 +174,7 @@ def ensure_no_overlap():
 def run_shard(i, initial, revision):
     sample = mode == "sample"
     before = initial
+    prev_delta = 0
     for wave in range(1, 2 if sample else 19):
         if time.time() >= datetime(2026,12,19,11,32,tzinfo=timezone.utc).timestamp():
             break
@@ -204,6 +205,12 @@ def run_shard(i, initial, revision):
         after = stats(i)
         delta = after["checked"] - before["checked"]
         print(f"SHARD {i} WAVE {wave} added={delta} remaining={after['due']} all_fields={after['all_fields']}")
+        if mode=="finish" and due>50 and delta==0 and wave<10:
+            time.sleep(180)
+            if not stopped() and (wave==1 or prev_delta>0):
+                prev_delta=0
+                continue
+        prev_delta=delta
         if delta < 1 or (due<=limit and delta<limit//2 and due<50):
             break
         before = after
@@ -244,7 +251,7 @@ def resume():
                     op,i,wave=map(int,m.groups())
                     if j["status"] not in ("SUCCEEDED","FAILED"):
                         ongoing.add(i)
-                    if op==50465309171 and wave>initial.get(i,(0,None))[0]:
+                    if op==(50467729778 if mode=="finish" else 50465309171) and wave>initial.get(i,(0,None))[0]:
                         initial[i]=(wave,j)
             for i,(wave,j) in initial.items():
                 if i in retired or i in ongoing:
@@ -262,7 +269,9 @@ def resume():
                    logGroupName="/aws/batch/bcar-prod", logStreamName=last["container"]["logStreamName"],
                    limit=15,startFromHead=False)["events"]
                 saved=[int(n) for e in tail for n in re.findall(r"refreshed=(\d+)",e["message"])]
-                if not saved or (wave<13 and saved[-1]>0 and not (limit<500 and saved[-1]<limit//2)):
+                last_wave=18 if mode=="finish" else 13
+                small=50 if mode=="finish" else 500
+                if not saved or (wave<last_wave and saved[-1]>0 and not (limit<small and saved[-1]<limit//2)):
                     if limit<500 and saved and saved[-1]==limit:
                         retired.add(i)
                     continue
@@ -271,16 +280,20 @@ def resume():
                     continue
                 print("RESUME",i,"after",wave,"saved",saved[-1])
                 futures.append(pool.submit(assist,i))
+            if mode=="finish" and len(retired)<7:
+                for i in set(range(7))-retired-ongoing-set(initial):
+                    if stats(i)["due"]<50:
+                        retired.add(i)
             if len(retired)<7:
-                time.sleep(90)
+                time.sleep(150)
         for f in futures:
             f.result()
     inventory()
 
 def run():
     import concurrent.futures
-    assert mode in ("audit","count","sample","refresh","resume")
-    if mode=="resume":
+    assert mode in ("audit","count","sample","refresh","resume","finish")
+    if mode in ("resume","finish"):
         return resume()
     if mode in ("sample","refresh"):
         check_image()
