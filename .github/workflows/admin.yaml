@@ -5,7 +5,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [audit, quick, status, retry]
+        options: [audit, quick, status, verify]
         default: audit
         required: true
 permissions:
@@ -18,7 +18,7 @@ jobs:
     if: github.ref == 'refs/heads/ops/photo-recovery-20261220'
     runs-on: ubuntu-latest
     environment: prod
-    timeout-minutes: 100
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:

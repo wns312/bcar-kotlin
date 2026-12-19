@@ -5,6 +5,11 @@ import hashlib, os, time
 from urllib.parse import urlsplit, urljoin
 import boto3
 from botocore.exceptions import ClientError
+from concurrent.futures import ThreadPoolExecutor
+from geo_refresh_preview import matching_photos
+from geo_attach_inspection_archives import connect_storage
+import re, io
+from PIL import Image
 from geo_refresh_preview import photo_list_hash, read_pages
 
 region = 'ap-northeast-2'
@@ -80,8 +85,6 @@ def recent():
               j['status'], "scheduled" if j['jobName']=='asset-incremental' else "manual")
 
 
-import re
-
 def summary(job):
     detail=batch.describe_jobs(jobs=[job["jobId"]])['jobs'][0]
     stream=detail.get('container',{}).get('logStreamName')
@@ -146,11 +149,6 @@ def pointers(active):
     print("OBSERVED active car mappings",len(current),"with images",sum(bool(p.get('versionsByOrder')) for p in current.values()),"photos",sum(len(p.get('versionsByOrder',{})) for p in current.values()))
     return current
 
-from concurrent.futures import ThreadPoolExecutor
-from geo_refresh_preview import matching_photos
-from geo_attach_inspection_archives import connect_storage
-import io
-from PIL import Image
 
 since=int(datetime.fromisoformat('2026-12-19T16:28:43+00:00').timestamp()*1000)
 
@@ -163,17 +161,41 @@ def progress():
     for j in regular[:2]+recovery[:2]+live:
         summary(j)
 
-def track_retries(rows):
-    watch=[r for r in rows if int(r.get('retryAfter',0)) in range(1,since+30*60*1000)]
-    print("RETRY previous failures",len(watch))
-    active=snapshot(watch)
-    while watch and time.time()*1000<since+95*60*1000:
-        current={r['referenceId'] for r in pending()}
-        watch=[r for r in watch if r['referenceId'] in current]
-        if watch: time.sleep(60)
-    after=pointers(active)
-    print("RETRY finished",len(active)-len(watch),"links checked",len(after),"remaining",len(watch))
-    verify_links(after, active)
+def verify_recovered():
+    def scan(i):
+        table=boto3.Session(region_name=region).resource('dynamodb').Table(refs.name)
+        return list(read_pages(table.scan,Segment=i,TotalSegments=5,ConsistentRead=True,
+            FilterExpression="begins_with(listingId, :prefix) AND observedAtMs >= :start",
+            ProjectionExpression="listingId,referenceId,carNumber,photoListHash,versionsByOrder,observedAtMs",
+            ExpressionAttributeValues={":prefix":"asset-current:thebestcar:", ":start":since}))
+    with ThreadPoolExecutor(5) as pool:
+        changed=[r for part in pool.map(scan,range(5)) for r in part]
+    print("OBSERVED since deployment",len(changed),"cars",len({p["carNumber"] for p in changed}),
+          "photos",sum(len(r['versionsByOrder']) for r in changed),
+          "with images",sum(bool(r['versionsByOrder']) for r in changed))
+    if not changed:
+        raise RuntimeError('No image observations')
+    vehicles=get_batch(cars,[{"carNumber":plate} for plate in sorted({p["carNumber"] for p in changed})],
+                    "carNumber,detailPageNum,isActive,#d.images",{"#d":"detail"})
+    active={v['carNumber']:v for v in vehicles if v.get("isActive")}
+    current={}
+    stale=Counter()
+    for p in changed:
+        plate=p["carNumber"]
+        vehicle=active.get(plate)
+        if not vehicle or "asset-current:thebestcar:"+vehicle["detailPageNum"]!=p["listingId"]:
+            stale["inactive_or_replaced"]+=1
+        elif p["photoListHash"]!=photo_list_hash(vehicle.get('detail',{}).get('images',[])):
+            stale["replaced_photos"]+=1
+        elif p['referenceId']!=hashlib.sha256(plate.encode()).hexdigest():
+            raise RuntimeError("Pointer key mismatch")
+        else:
+            current[plate]=p
+    print("OBSERVED active current",len(current),"outdated",dict(stale))
+    verify_links(current,active)
+    queued_state(pending())
+    inspect_gates()
+    progress()
 
 def verify_links(linked,active):
     matches={}
@@ -249,7 +271,7 @@ def verify_storage(objects):
         raise RuntimeError("Inspect storage differences")
 
 if __name__=='__main__':
-    assert mode in ('audit','quick','status','retry')
+    assert mode in ('audit','quick','status','verify')
     inspect_gates()
     rows=pending()
     queued_state(rows)
@@ -258,4 +280,4 @@ if __name__=='__main__':
     build()
     recent()
     if mode=='status': progress()
-    if mode=='retry': track_retries(rows)
+    if mode=='verify': verify_recovered()
