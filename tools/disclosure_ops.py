@@ -126,6 +126,32 @@ def release_status():
     previous = geo.current_release(client,bucket,prefix=geo.PREFIX)
     print("GEO release", (previous.pointer or {}).get("listingCount"), "approval groups",len(groups), "individual approvals",len(approvals))
 
+def latest_outcomes():
+    import re
+    cw = boto3.client("logs",region_name=region)
+    pages = batch.get_paginator("list_jobs").paginate(jobQueue=queue,filters=[{"name":"JOB_NAME","values":["bcar-disclosures-*"]}])
+    latest = {}
+    for page in pages:
+        for j in page["jobSummaryList"]:
+            m=re.fullmatch(r"bcar-disclosures-\d+-([0-6])-\d+", j["jobName"])
+            if not m:
+                continue
+            i=int(m[1])
+            if i not in latest or latest[i]["createdAt"]<j["createdAt"]:
+                latest[i]=j
+    for i,j in sorted(latest.items()):
+        if j["status"]!="SUCCEEDED":
+            print("LATEST",i,j["status"])
+            continue
+        last=batch.describe_jobs(jobs=[j["jobId"]])["jobs"][0]
+        args=last["container"]["command"]
+        limit=int(next(x.split("=")[1] for x in args if x.startswith("--disclosure-limit=")))
+        messages=cw.get_log_events(logGroupName="/aws/batch/bcar-prod", logStreamName=last["container"]["logStreamName"],
+                          limit=550,startFromHead=False)["events"]
+        results=[int(x) for e in messages for x in re.findall(r"refreshed=(\d+)",e["message"])]
+        indicators={s:sum(s in e["message"] for e in messages) for s in ("Unparseable detail", "월납입금 가격 제외","승계 매물 제외")}
+        print("LATEST",i,limit,results[-1] if results else "unknown",indicators)
+
 def shards():
     import re
     import concurrent.futures
@@ -313,7 +339,7 @@ def run():
     else:
         if mode=="audit":
             print("Stop detail",stopped())
-            for check in (check_image, check_job, gates, progress, shards, release_status):
+            for check in (check_image, check_job, gates, progress, latest_outcomes, release_status):
                 try:
                     value = check()
                     if check is gates:
