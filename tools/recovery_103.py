@@ -51,6 +51,57 @@ def log_index():
     return events
 
 
+# Evidence is limited to the earlier upload log, original segment profiles,
+# and the one queue entry compared at the diagnostic timestamp.
+# Run 50450538376 confirmed the same listing, generation and photo-list hash at CHECK only for the 20-photo row.
+MATCHED_PHOTOS = 20
+
+
+def queue_candidate(car):
+    if MATCHED_PHOTOS not in (18, 20):
+        return False
+    db = boto3.resource("dynamodb", region_name=tb.REGION)
+    current = (
+        db.Table(tb.CARS)
+        .get_item(
+            Key={"carNumber": car["carNumber"]},
+            ConsistentRead=True,
+            ProjectionExpression="isActive,detailPageNum,#d.images,#d.presentationNumber",
+            ExpressionAttributeNames={"#d": "detail"},
+        )
+        .get("Item", {})
+    )
+    if (
+        not current.get("isActive")
+        or current.get("detailPageNum") != car["detailPageNum"]
+        or current.get("detail", {}).get("presentationNumber")
+        != car["detail"]["presentationNumber"]
+    ):
+        return False
+    images = current["detail"].get("images") or []
+    if len(images) != MATCHED_PHOTOS:
+        return False
+    import hashlib
+
+    value = "".join(f"{len(url.encode('utf-16-le')) // 2}:{url}" for url in images)
+    queued = (
+        db.Table(tb.REFS)
+        .get_item(
+            Key={
+                "listingId": "asset-photo-queue:thebestcar",
+                "referenceId": car["carNumber"],
+            },
+            ConsistentRead=True,
+            ProjectionExpression="sourceListingId,photoListHash",
+        )
+        .get("Item", {})
+    )
+    return (
+        queued.get("sourceListingId") == "thebestcar:" + car["detailPageNum"]
+        and queued.get("photoListHash") == hashlib.sha256(value.encode()).hexdigest()
+    )
+
+
 def cohort(rows, events):
     budget = limits()
     buckets = defaultdict(list)
@@ -91,8 +142,11 @@ def cohort(rows, events):
         if uploaded == "before" and car.get("uploadStatus") != "NONE":
             continue
         key = part, site, origin, assigned, uploaded
-        if key in budget:
-            buckets[key].append(car)
+        if key not in budget or (part, site) == (51, "no1-kcar"):
+            continue
+        if (part, site) == (46, "no1-kcar") and not queue_candidate(car):
+            continue
+        buckets[key].append(car)
     targets = []
     for key, n in budget.items():
         matched = buckets.get(key, [])
@@ -102,7 +156,7 @@ def cohort(rows, events):
         if len(matched) < n:
             print("RECOVERY absent", key[:2], n - len(matched))
         targets.extend((key[0], key[1], car) for car in matched)
-    if len(targets) > 84 or len(targets) != len(
+    if len(targets) > 83 or len(targets) != len(
         {c["carNumber"] for _, _, c in targets}
     ):
         raise RuntimeError("Cohort mismatch")
@@ -156,7 +210,10 @@ def run(targets):
             if tb.stopped(cars):
                 raise RuntimeError("Control stopped")
             current = read(prior)
-            if not valid(current, prior):
+            if not valid(current, prior) or (
+                (part, site) == (46, "no1-kcar")
+                and len(current["detail"].get("images", [])) != MATCHED_PHOTOS
+            ):
                 counts["changed"] += 1
                 continue
             if site in held or not pace.permit(refs, site):
