@@ -2,6 +2,7 @@ package jyk.bcar.automation.job
 
 import jyk.bcar.automation.job.assign.AssignPlan
 import jyk.bcar.domain.Car
+import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.ExcludedAgencies
 import jyk.bcar.domain.SourceAdminUser
 import jyk.bcar.domain.TargetAdminUser
@@ -59,6 +60,8 @@ class AssignCarsJobTest {
                 override suspend fun findAll(segment: Int, totalSegments: Int) = cars
 
                 override suspend fun findByAssignedUser(userId: String) = cars.filter { it.assignedUserId == userId }
+
+                override suspend fun refreshDisclosures(car: Car, observed: CarDetail) = error("Unexpected refresh")
 
                 override suspend fun saveAll(cars: List<Car>) {
                     saved += cars

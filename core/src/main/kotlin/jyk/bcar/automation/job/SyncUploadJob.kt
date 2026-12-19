@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
+import java.time.Duration
 import java.time.Instant
 
 /**
@@ -89,7 +90,11 @@ class SyncUploadJob(
                 val pending = cars
                     .map { byNumber[it.carNumber] ?: it }
                     .filter { it.isUploadable(uploadPolicy.maxAttempts) }
-                    .filter { previewCarNumber == null || it.carNumber == previewCarNumber }
+                    .filter {
+                        val detail = it.detail ?: return@filter false
+                        val checked = detail.disclosureCheckedAt ?: return@filter false
+                        detail.hasSeizure != null && detail.hasMortgage != null && checked in now.minus(Duration.ofDays(7))..now
+                    }.filter { previewCarNumber == null || it.carNumber == previewCarNumber }
                     .filter { pilotListingId == null || it.detailPageNum == pilotListingId }
                     .take(limit)
                 val uploaded = upload(session, user, pending, submit, persist = submit && !preview, freeOnly = pilot)

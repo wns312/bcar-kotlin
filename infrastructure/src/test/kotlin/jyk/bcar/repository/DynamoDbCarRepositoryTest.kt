@@ -91,6 +91,15 @@ class DynamoDbCarRepositoryTest {
         assertEquals(assigned, itemToCar(carToItem(assigned)))
         val advertised = withDetail.copy(detail = withDetail.detail!!.copy(tradeType = "매매알선", sellingDealer = "(주)예시카"))
         assertEquals(advertised, itemToCar(carToItem(advertised)))
+        val checked = withDetail.copy(
+            detail = withDetail.detail!!.copy(
+                hasSeizure = null,
+                hasMortgage = true,
+                options = listOf("자동 에어컨", "스마트키"),
+                disclosureCheckedAt = Instant.parse("2026-12-19T06:00:01Z"),
+            ),
+        )
+        assertEquals(checked, itemToCar(carToItem(checked)))
     }
 
     @Test

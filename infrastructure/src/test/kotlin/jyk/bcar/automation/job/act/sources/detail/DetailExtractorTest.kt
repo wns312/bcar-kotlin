@@ -5,7 +5,6 @@ import jyk.bcar.port.TakeoverListing
 import kotlinx.coroutines.test.runTest
 import org.jsoup.Jsoup
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -34,8 +33,8 @@ class DetailExtractorTest {
         assertEquals("무사고", detail.hasAccident)
         assertEquals("등록-77", detail.registerNumber)
         assertEquals("2025-02-01", detail.presentationsDate)
-        assertTrue(detail.hasSeizure)
-        assertFalse(detail.hasMortgage)
+        assertEquals(true, detail.hasSeizure)
+        assertEquals(false, detail.hasMortgage)
         assertEquals("https://check.example.com/report/123", detail.carCheckSrc)
         assertEquals(listOf("/upload/car1.jpg", "https://cdn.example.com/car2.jpg", "/upload/car3.jpg", "/upload/car4.jpg"), detail.images)
     }
@@ -146,6 +145,47 @@ class DetailExtractorTest {
         val result = extractor.extract(Jsoup.parse(html))
         assertEquals("직접매도", result.tradeType)
         assertEquals("예시상사", result.sellingDealer)
+    }
+
+    @Test
+    fun onlyExplicitLienValuesAreBooleans() {
+        for ((source, seizure, mortgage) in listOf(
+            Triple("없음 / 있음", false, true),
+            Triple("있음/없음", true, false),
+            Triple("미확인 / 없음", null, false),
+            Triple("있음 /", true, null),
+            Triple("없음", null, null),
+            Triple("없음 / 없음 / 있음", null, null),
+            Triple("", null, null),
+        )) {
+            val row = extractor.extract(Jsoup.parse(detailHtml().replace("있음 / 없음", source)))
+            assertEquals(seizure, row.hasSeizure)
+            assertEquals(mortgage, row.hasMortgage)
+            assertTrue(row.disclosureCheckedAt != null)
+        }
+        val changed = extractor.extract(Jsoup.parse(detailHtml().replace("압류 / 저당", "저당 / 압류")))
+        assertEquals(null, changed.hasSeizure)
+        assertEquals(null, changed.hasMortgage)
+    }
+
+    @Test
+    fun readsOnlyCheckedVehicleOptionsAndChecksIdentity() {
+        val html = detailHtml().replace(
+            "<div id=\"detail_box\">",
+            """
+            <div id="detail_box">
+              <img src="/checkbox_checked.gif"><span>광고</span>
+              <table class="detail_category"><tr><td>
+                <img src="/images/sub/checkbox_nochecked.gif"><span>선루프</span><br>
+                <img src="/images/sub/checkbox_checked.gif"><span> 열선 </span><br>
+                <img src="/images/sub/checkbox_checked.gif"><span>열선</span>
+              </td><td><img src="/images/sub/checkbox_checked.gif?v=1"><span>후방 카메라</span></td></tr></table>
+            """.trimIndent(),
+        )
+        val detail = extractor.extract(Jsoup.parse(html), "99가 1234")
+        assertEquals(listOf("열선", "후방 카메라"), detail.options)
+        assertTrue(extractor.extract(Jsoup.parse(html.replace("checkbox_checked", "unknown"))).options.isEmpty())
+        assertThrows(IllegalArgumentException::class.java) { extractor.extract(Jsoup.parse(html), "11나1234") }
     }
 
     private fun detailHtml(): String {

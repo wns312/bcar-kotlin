@@ -61,11 +61,21 @@ class JobConfiguration {
         source: HttpDetailCarSource,
     ): CollectDetailJob {
         val options = if (args.option("job") == "collect-detail") {
+            val only = args.boolOption("disclosures-only", default = false)
+            val shards = args.intOption("shards") ?: 1
+            val gated = !properties.detailSourceGateTable.isNullOrBlank() && CarmodooDetailCarSource.supportsGatedRefresh(shards)
+            val limit = args.intOption("disclosure-limit") ?: if (gated) 150 else 0
+            require(limit in 0..500 && (limit == 0 || gated)) { "Use gated detail shards and a disclosure limit of 0..500" }
+            require(!only || (limit > 0 && !args.boolOption("next", default = true))) {
+                "A disclosures-only run requires --next=false and a positive disclosure limit."
+            }
             DetailCollectionOptions(
-                shards = args.intOption("shards") ?: 1,
+                shards = shards,
                 shard = args.intOption("shard") ?: System.getenv("AWS_BATCH_JOB_ARRAY_INDEX")?.toInt() ?: 0,
                 hop = args.intOption("hop") ?: 0,
                 idle = args.intOption("idle") ?: 0,
+                disclosureLimit = limit,
+                disclosuresOnly = only,
             )
         } else {
             DetailCollectionOptions()

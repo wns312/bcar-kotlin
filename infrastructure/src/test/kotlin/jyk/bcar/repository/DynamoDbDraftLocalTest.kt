@@ -51,6 +51,30 @@ class DynamoDbDraftLocalTest {
     )
 
     @Test
+    fun updatesOnlyCurrentDisclosuresAndRejectsStaleWrites() = withLocalTable { _, _, repository ->
+        val saved = sampleDraft("vehicle").copy(detail = detail, assignedUserId = "owner", price = 1234)
+        repository.saveAll(listOf(saved))
+        val now = Instant.parse("2026-12-19T06:00:00Z")
+        val refreshed = detail.copy(
+            options = listOf("내비게이션", "후방 카메라"),
+            disclosureCheckedAt = now,
+            hasSeizure = null,
+            hasMortgage = true,
+        )
+        val observed = refreshed.copy(images = emptyList(), carCheckSrc = "", sellingDealer = "미러")
+        assertEquals(false, repository.refreshDisclosures(saved.copy(detailPageNum = "changed"), observed))
+        assertEquals(true, repository.refreshDisclosures(saved, observed))
+        assertEquals(false, repository.refreshDisclosures(saved, observed))
+        val current = saved.copy(detail = refreshed)
+        assertEquals(current, repository.findAll().single())
+        val cleared = refreshed.copy(options = emptyList(), hasSeizure = false, hasMortgage = null)
+        assertEquals(true, repository.refreshDisclosures(current, cleared))
+        assertEquals(saved.copy(detail = cleared), repository.findAll().single())
+        repository.saveAll(listOf(saved.copy(isActive = false)))
+        assertEquals(false, repository.refreshDisclosures(saved, observed))
+    }
+
+    @Test
     fun storesOnlyDraftChangesAndPreservesOtherAttributes() = withLocalTable { client, table, repository ->
         val saved = sampleDraft("price").copy(
             detail = detail,

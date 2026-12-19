@@ -105,6 +105,8 @@ class UploadCar(
         val car = source.car
         val detail = checkNotNull(car.detail) { "no detail for ${car.carNumber}" }
 
+        val seizure = checkNotNull(detail.hasSeizure) { "압류 정보 미확인" }
+        val mortgage = checkNotNull(detail.hasMortgage) { "저당 정보 미확인" }
         page.navigate(input.registerUrl, Page.NavigateOptions().setWaitUntil(WaitUntilState.NETWORKIDLE))
         // 무료 한도를 다 쓰면 상품 선택 페이지로 튕긴다. 여기서 그냥 진행하면 건당 결제가 된다
         if (page.url().contains("car_product")) {
@@ -130,8 +132,8 @@ class UploadCar(
         val hasAccident = detail.hasAccident == "유사고"
         radio("accident_yn", if (hasAccident) "y" else "n")
         if (hasAccident) fill("accident_description", "-")
-        radio("repo", if (detail.hasSeizure) "y" else "n")
-        radio("collateral", if (detail.hasMortgage) "y" else "n")
+        radio("repo", if (seizure) "y" else "n")
+        radio("collateral", if (mortgage) "y" else "n")
 
         fill("presented_repo_num", detail.presentationNumber)
         fill("sale_price", input.price.toString())

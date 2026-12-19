@@ -1,6 +1,7 @@
 package jyk.bcar.repository
 
 import jyk.bcar.domain.Car
+import jyk.bcar.domain.CarDetail
 
 interface CarRepository {
     /** DynamoDB 병렬 Scan 세그먼트. 여러 배치 잡이 테이블을 서로소로 나눠 읽을 때 사용 */
@@ -10,6 +11,9 @@ interface CarRepository {
     suspend fun findByAssignedUser(userId: String): List<Car>
 
     suspend fun saveAll(cars: List<Car>)
+
+    /** Only update the options and liens of the same, still active listing. */
+    suspend fun refreshDisclosures(car: Car, observed: CarDetail): Boolean
 
     suspend fun saveCollectedDetails(cars: List<Car>) = saveAll(cars)
 }

@@ -5,6 +5,8 @@ data class DetailCollectionOptions(
     val shard: Int = 0,
     val hop: Int = 0,
     val idle: Int = 0,
+    val disclosureLimit: Int = 0,
+    val disclosuresOnly: Boolean = false,
 )
 
 data class SyncUploadOptions(

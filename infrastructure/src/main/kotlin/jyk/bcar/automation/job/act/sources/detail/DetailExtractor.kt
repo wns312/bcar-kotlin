@@ -8,6 +8,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.select.Elements
 import org.slf4j.LoggerFactory
+import java.time.Instant
 
 class DetailExtractor(
     private val detailDocumentParser: DetailDocumentParser = DetailDocumentParser(),
@@ -48,13 +49,12 @@ class DetailExtractor(
             "사고유무",
             "등록번호",
             "제시일",
-            "압류 / 저당",
         )
     }
 
-    override suspend fun doAct(input: DetailExtractorRequest): CarDetail = extract(detailDocumentParser.doAct(input))
+    override suspend fun doAct(input: DetailExtractorRequest): CarDetail = extract(detailDocumentParser.doAct(input), input.expectedPlate)
 
-    fun extract(document: Document): CarDetail {
+    fun extract(document: Document, expectedPlate: String? = null): CarDetail {
         val text = document.text()
         // 리스·렌트 매물은 표시가가 차값이 아니라 월 납입금이라(2024년식 마이바흐 S680이 259만원) 그대로 올리면 허위 시세가 된다
         if (TAKEOVER.containsMatchIn(text)) throw TakeoverListing()
@@ -68,6 +68,10 @@ class DetailExtractor(
             "DetailExtractor: missing #detail_box"
         }
 
+        if (expectedPlate != null) {
+            val plate = field(detailBox, "차량번호")?.text()?.filterNot(Char::isWhitespace)
+            require(plate == expectedPlate.filterNot(Char::isWhitespace)) { "Detail page vehicle mismatch" }
+        }
         val topValues = parseTopValues(detailBox)
         val (tradeType, sellingDealer) = extractTrade(detailBox)
         val images = extractImages(detailBox)
@@ -91,6 +95,8 @@ class DetailExtractor(
             images = images,
             tradeType = tradeType,
             sellingDealer = sellingDealer,
+            options = extractOptions(detailBox),
+            disclosureCheckedAt = Instant.now(),
         )
     }
 
@@ -131,8 +137,7 @@ class DetailExtractor(
         validateTopKeys(keys)
 
         val values = extractTextList(detailBox.select(TOP_VALUE_SELECTOR))
-        val seizureAndMortgage = values.getOrNull(12) ?: throw IllegalStateException("no seizureAndMortgage")
-        val (hasSeizure, hasMortgage) = parseSeizureAndMortgage(seizureAndMortgage)
+        val liens = field(detailBox, "압류/저당")?.text()?.split('/')?.takeIf { it.size == 2 }
 
         return ParsedTopValues(
             category = values.getOrNull(0) ?: throw IllegalStateException("no category"),
@@ -146,8 +151,8 @@ class DetailExtractor(
             hasAccident = values.getOrNull(9) ?: throw IllegalStateException("no hasAccident"),
             registerNumber = values.getOrNull(10) ?: throw IllegalStateException("no registerNumber"),
             presentationsDate = values.getOrNull(11) ?: throw IllegalStateException("no presentationsDate"),
-            hasSeizure = hasSeizure,
-            hasMortgage = hasMortgage,
+            hasSeizure = lien(liens?.get(0)),
+            hasMortgage = lien(liens?.get(1)),
         )
     }
 
@@ -164,11 +169,38 @@ class DetailExtractor(
         return elements.map { it.text().trim() }
     }
 
-    private fun parseSeizureAndMortgage(value: String): Pair<Boolean, Boolean> {
-        val parsed = value.split(" / ").map { it.trim() }
-        val hasSeizure = parsed.getOrNull(0) == "있음"
-        val hasMortgage = parsed.getOrNull(1) == "있음"
-        return hasSeizure to hasMortgage
+    private fun field(box: Element, label: String): Element? =
+        box
+            .select(TOP_KEY_SELECTOR)
+            .singleOrNull { it.text().filterNot(Char::isWhitespace) == label }
+            ?.parent()
+            ?.select("span.txt")
+            ?.singleOrNull()
+
+    private fun lien(value: String?): Boolean? =
+        when (value?.trim()) {
+            "있음" -> true
+            "없음" -> false
+            else -> null
+        }
+
+    // The same table lists every available option. Only the checked icon indicates selection.
+    private fun extractOptions(box: Element): List<String> {
+        val table = box.select("table.detail_category").singleOrNull() ?: return emptyList()
+        val options = linkedSetOf<String>()
+        for (image in table.select("td img")) {
+            val icon = image.attr("src").substringBefore('?').substringAfterLast('/')
+            if (icon == "checkbox_nochecked.gif") continue
+            if (icon != "checkbox_checked.gif") return emptyList()
+            val label = image
+                .nextElementSibling()
+                ?.takeIf { it.normalName() == "span" }
+                ?.text()
+                ?.trim()
+            if (label.isNullOrEmpty() || label.length > 80) return emptyList()
+            options.add(label)
+        }
+        return options.toList()
     }
 
     private fun extractImages(detailBox: Element): List<String> {
@@ -237,8 +269,8 @@ class DetailExtractor(
         val hasAccident: String,
         val registerNumber: String,
         val presentationsDate: String,
-        val hasSeizure: Boolean,
-        val hasMortgage: Boolean,
+        val hasSeizure: Boolean?,
+        val hasMortgage: Boolean?,
     )
 }
 
@@ -248,4 +280,5 @@ class DetailExtractorRequest(
     val htmlBytes: ByteArray,
     val charSet: CharSet,
     val baseUri: String,
+    val expectedPlate: String? = null,
 )

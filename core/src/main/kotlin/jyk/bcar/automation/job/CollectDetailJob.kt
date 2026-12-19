@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
+import java.time.Duration
+import java.time.Instant
 
 /**
  * 한 구간의 활성 차량 상세를 수집한다. 요청이 실패하면 남은 건수를 결과로 돌려주고
@@ -43,9 +45,12 @@ class CollectDetailJob(
             return@withContext CollectDetailResult(shard, shards, hop, remaining = 0, stopped = true, message = "stopped")
         }
 
-        val cars = carRepository
-            .findAll(segment = shard, totalSegments = shards)
-            .filter { it.isActive && it.detail == null }
+        val active = carRepository.findAll(segment = shard, totalSegments = shards).filter { it.isActive }
+        if (options.disclosuresOnly) {
+            val count = refreshDisclosures(active)
+            return@withContext CollectDetailResult(shard, shards, hop, 0, message = "shard=$shard/$shards refreshed=$count")
+        }
+        val cars = active.filter { it.detail == null }
         var done = 0
         var blocked = false
 
@@ -77,6 +82,7 @@ class CollectDetailJob(
             delay(1000)
         }
 
+        val refreshed = if (!blocked && options.disclosureLimit > 0) refreshDisclosures(active) else 0
         val remaining = cars.size - done
         val idleHops = if (done == 0) idle + 1 else 0
         val chainEnded = remaining == 0 || hop >= policy.maxHops || idleHops >= policy.maxIdleHops
@@ -89,9 +95,39 @@ class CollectDetailJob(
             idleHops = idleHops,
             chainEnded = chainEnded,
             chainsDone = chainsDone,
-            message = "shard=$shard/$shards hop=$hop done=$done remaining=$remaining blocked=$blocked " +
+            message = "shard=$shard/$shards hop=$hop done=$done remaining=$remaining blocked=$blocked refreshed=$refreshed " +
                 "idleHops=$idleHops chainEnded=$chainEnded chainsDone=$chainsDone/$shards",
         )
+    }
+
+    // Use the existing per-source request gate after new details. Never enqueue photos, deactivate
+    // vehicles or replace a different listing when refreshing the disclosures of an older row.
+    private suspend fun refreshDisclosures(active: List<Car>): Int {
+        val cutoff = Instant.now().minus(Duration.ofDays(5))
+        val due = active.filter { car ->
+            val detail = car.detail ?: return@filter false
+            detail.presentationNumber.isNotBlank() && detail.disclosureCheckedAt?.isAfter(cutoff) != true
+        }
+        // Rotate unresolved rows so a bad page cannot pin the same batch indefinitely.
+        val batch = due.shuffled().sortedBy { it.detail?.disclosureCheckedAt }.take(options.disclosureLimit)
+        var updated = 0
+        for ((i, car) in batch.withIndex()) {
+            if (i % 5 == 0 && pipelineControl.isDetailCollectionStopped()) break
+            val result = try {
+                collectDetail(car)
+            } catch (_: DetailSourceUnavailable) {
+                break
+            }
+            if (result is ParsedDetail.Ok &&
+                result.detail.presentationNumber == car.detail?.presentationNumber &&
+                result.detail.disclosureCheckedAt != null &&
+                carRepository.refreshDisclosures(car, result.detail)
+            ) {
+                updated++
+            }
+            if (i % 5 == 4) delay(1000)
+        }
+        return updated
     }
 
     private suspend fun collectDetail(car: Car): ParsedDetail =

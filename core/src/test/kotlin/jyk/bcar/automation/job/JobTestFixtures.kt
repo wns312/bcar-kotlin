@@ -65,6 +65,10 @@ internal class RecordingCars(
 
     override suspend fun findByAssignedUser(userId: String) = cars.filter { it.assignedUserId == userId }
 
+    val refreshed = mutableListOf<Pair<Car, CarDetail>>()
+
+    override suspend fun refreshDisclosures(car: Car, observed: CarDetail): Boolean = refreshed.add(car to observed)
+
     override suspend fun saveAll(cars: List<Car>) {
         onSave(cars)
         writes += cars.toList()

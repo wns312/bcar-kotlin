@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.time.Instant
 import kotlin.test.assertFailsWith
 
 class CollectDetailJobTest {
@@ -149,6 +150,44 @@ class CollectDetailJobTest {
         assertEquals(cancelled.message, thrown.message)
         assertTrue(cars.writes.isEmpty())
         assertEquals(0, control.completed)
+    }
+
+    @Test
+    fun refreshesOnlyDueMatchingActiveRowsAfterNewDetails() = runTest {
+        val fresh = carDetail().copy(options = listOf("열선"), disclosureCheckedAt = Instant.now())
+        val old = draftCar("old").copy(detail = carDetail())
+        val cars = RecordingCars(
+            listOf(
+                old,
+                draftCar("new"),
+                draftCar("recent").copy(detail = fresh),
+                draftCar("inactive").copy(isActive = false, detail = carDetail()),
+                draftCar("changed").copy(detail = carDetail().copy(presentationNumber = "2")),
+                draftCar("failed").copy(detail = carDetail()),
+            ),
+        )
+        val source = FakeSource(parse = { if (it.decodeToString() == "failed") error("bad detail") else fresh })
+        val options = DetailCollectionOptions(disclosureLimit = 4)
+        val result = CollectDetailJob(cars, RecordingControl(), options, DetailCollectionPolicy(), source).execute()
+        assertEquals(0, result.remaining)
+        assertEquals("new", source.fetched.first())
+        assertEquals(setOf("new", "old", "changed", "failed"), source.fetched.toSet())
+        assertEquals(listOf(old to fresh), cars.refreshed)
+        assertEquals(listOf("new"), cars.saved.map { it.carNumber })
+    }
+
+    @Test
+    fun boundedBackfillLeavesNewDetailsAndChainAlone() = runTest {
+        val existing = listOf("a", "b").map { draftCar(it).copy(detail = carDetail()) }
+        val cars = RecordingCars(existing + draftCar("new"))
+        val control = RecordingControl()
+        val source = FakeSource(parse = { carDetail().copy(disclosureCheckedAt = Instant.now()) })
+        val options = DetailCollectionOptions(disclosureLimit = 1, disclosuresOnly = true)
+        CollectDetailJob(cars, control, options, DetailCollectionPolicy(), source).execute()
+        assertEquals(1, cars.refreshed.size)
+        assertEquals(1, source.fetched.size)
+        assertEquals(0, control.completed)
+        assertTrue(cars.writes.isEmpty())
     }
 
     private class FakeSource(

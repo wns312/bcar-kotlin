@@ -24,6 +24,7 @@ import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
@@ -87,6 +88,43 @@ class DynamoDbCarRepository(
             .map(::itemToCar)
         logger.info("Scanned ${cars.size} cars from ${properties.carsTable} (segment $segment/$totalSegments)")
         cars
+    }
+
+    override suspend fun refreshDisclosures(car: Car, observed: CarDetail): Boolean = withContext(Dispatchers.IO) {
+        val old = requireNotNull(car.detail)
+        val checked = requireNotNull(observed.disclosureCheckedAt)
+        val values = mutableMapOf(
+            ":active" to AttributeValue.fromBool(true),
+            ":listing" to s(car.detailPageNum),
+            ":old" to AttributeValue.fromM(detailToItem(old)),
+            ":checked" to s(checked.toString()),
+            ":options" to AttributeValue.fromL(observed.options.map(::s)),
+        )
+        val set = mutableListOf("#d.disclosureCheckedAt = :checked", "#d.#options = :options")
+        val remove = mutableListOf<String>()
+        for ((field, flag) in listOf("hasSeizure" to observed.hasSeizure, "hasMortgage" to observed.hasMortgage)) {
+            if (flag == null) {
+                remove.add("#d.$field")
+            } else {
+                set.add("#d.$field = :$field")
+                values[":$field"] = AttributeValue.fromBool(flag)
+            }
+        }
+        val update = "SET " + set.joinToString() + if (remove.isEmpty()) "" else " REMOVE " + remove.joinToString()
+        try {
+            client.updateItem {
+                it
+                    .tableName(properties.carsTable)
+                    .key(mapOf("carNumber" to s(car.carNumber)))
+                    .updateExpression(update)
+                    .conditionExpression("isActive = :active AND detailPageNum = :listing AND #d = :old")
+                    .expressionAttributeNames(mapOf("#d" to "detail", "#options" to "options"))
+                    .expressionAttributeValues(values)
+            }
+            true
+        } catch (_: ConditionalCheckFailedException) {
+            false
+        }
     }
 
     override suspend fun findByAssignedUser(userId: String): List<Car> = withContext(Dispatchers.IO) {
@@ -305,8 +343,10 @@ private fun detailToItem(detail: CarDetail): Map<String, AttributeValue> = build
     put("hasAccident", s(detail.hasAccident))
     put("registerNumber", s(detail.registerNumber))
     put("presentationsDate", s(detail.presentationsDate))
-    put("hasSeizure", AttributeValue.fromBool(detail.hasSeizure))
-    put("hasMortgage", AttributeValue.fromBool(detail.hasMortgage))
+    detail.hasSeizure?.let { put("hasSeizure", AttributeValue.fromBool(it)) }
+    detail.hasMortgage?.let { put("hasMortgage", AttributeValue.fromBool(it)) }
+    if (detail.options.isNotEmpty() || detail.disclosureCheckedAt != null) put("options", AttributeValue.fromL(detail.options.map(::s)))
+    detail.disclosureCheckedAt?.let { put("disclosureCheckedAt", s(it.toString())) }
     put("carCheckSrc", s(detail.carCheckSrc))
     put("images", AttributeValue.fromL(detail.images.map(::s)))
     detail.sourceKey?.let { put("sourceKey", s(it)) }
@@ -327,8 +367,10 @@ private fun itemToDetail(item: Map<String, AttributeValue>): CarDetail =
         hasAccident = item.str("hasAccident"),
         registerNumber = item.str("registerNumber"),
         presentationsDate = item.str("presentationsDate"),
-        hasSeizure = item.getValue("hasSeizure").bool(),
-        hasMortgage = item.getValue("hasMortgage").bool(),
+        hasSeizure = item["hasSeizure"]?.bool(),
+        hasMortgage = item["hasMortgage"]?.bool(),
+        options = item["options"]?.l()?.map { it.s() }.orEmpty(),
+        disclosureCheckedAt = item["disclosureCheckedAt"]?.s()?.let(Instant::parse),
         carCheckSrc = item.str("carCheckSrc"),
         images = item.getValue("images").l().map { it.s() },
         sourceKey = item["sourceKey"]?.s(),

@@ -2,6 +2,7 @@ package jyk.bcar.configuration
 
 import jyk.bcar.automation.job.boolOption
 import jyk.bcar.domain.Car
+import jyk.bcar.domain.CarDetail
 import jyk.bcar.port.TargetCarSite
 import jyk.bcar.repository.CarRepository
 import jyk.bcar.repository.CategoryTreeRepository
@@ -78,6 +79,8 @@ class JobConfigurationTest {
             }
 
             override suspend fun findByAssignedUser(userId: String) = error("Unexpected assigned query")
+
+            override suspend fun refreshDisclosures(car: Car, observed: CarDetail) = error("Unexpected refresh")
 
             override suspend fun saveAll(cars: List<Car>) = error("Unexpected write")
         }

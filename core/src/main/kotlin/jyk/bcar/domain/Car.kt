@@ -177,11 +177,14 @@ data class CarDetail(
     val hasAccident: String,
     val registerNumber: String,
     val presentationsDate: String,
-    val hasSeizure: Boolean,
-    val hasMortgage: Boolean,
+    val hasSeizure: Boolean?,
+    val hasMortgage: Boolean?,
     val carCheckSrc: String,
     val images: List<String>,
     val sourceKey: String? = null,
     val tradeType: String? = null,
     val sellingDealer: String? = null,
+    val options: List<String> = emptyList(),
+    // Older rows may have defaulted unreadable lien values to false.
+    val disclosureCheckedAt: Instant? = null,
 )

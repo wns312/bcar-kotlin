@@ -14,11 +14,12 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.time.Instant
 import kotlin.test.assertFailsWith
 
 class SyncUploadJobTest {
     private fun pending(number: String) = draftCar(number).copy(
-        detail = carDetail(),
+        detail = carDetail().copy(disclosureCheckedAt = Instant.now()),
         assignedUserId = targetUser.id,
         uploadStatus = UploadStatus.PENDING,
     )
@@ -35,6 +36,19 @@ class SyncUploadJobTest {
         UploadPolicy("설명", listOf(UploadPolicy.Margin(2000, 40, 60))),
         options,
     )
+
+    @Test
+    fun unverifiedLienValuesNeverReachTheFormOrConsumeAttempts() = runTest {
+        val legacy = pending("old").copy(detail = carDetail())
+        val unknown = pending("unknown").copy(detail = carDetail().copy(hasSeizure = null, disclosureCheckedAt = Instant.now()))
+        val stale = pending("stale").copy(detail = carDetail().copy(disclosureCheckedAt = Instant.EPOCH))
+        val cars = RecordingCars(listOf(legacy, unknown, stale))
+        val site = FakeSite()
+        val result = job(cars, site).execute()
+        assertTrue(result.success)
+        assertTrue(site.uploads.isEmpty())
+        assertTrue(cars.saved.isEmpty())
+    }
 
     @Test
     fun uploadsInOneSessionAndPersistsEachTransitionBeforeContinuing() = runTest {

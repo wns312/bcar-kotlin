@@ -28,6 +28,8 @@ class CarmodooDetailCarSource internal constructor(
             CarmodooAssetSite.HANGISA,
         )
 
+        fun supportsGatedRefresh(shards: Int): Boolean = shards == sites.size
+
         internal fun siteForShard(shard: Int, shards: Int): CarmodooAssetSite? =
             sites.getOrNull(shard).takeIf { shards == sites.size }
 
