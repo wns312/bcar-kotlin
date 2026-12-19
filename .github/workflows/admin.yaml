@@ -1,5 +1,5 @@
 name: Admin
-run-name: Check detail source status without issuing requests
+run-name: Check option tables on the seven assigned sources only
 on: workflow_dispatch
 permissions:
   contents: read
@@ -16,24 +16,32 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install -q boto3==1.44.18 Pillow==13.0.0
+      - name: Check collector build and dependencies
+        run: ./gradlew --console=plain :infrastructure:prepareOptionAudit
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
-      - name: Read collection controls only
+      - name: Check source and simulate publication in a temporary directory
         run: |
           test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
-          python - <<'PYTHON'
-          import boto3
-          db = boto3.resource("dynamodb", region_name="ap-northeast-2")
-          print("AUDIT_STOP", db.Table("bcar-prod-cars").get_item(Key={"carNumber":"_control"}, ConsistentRead=True).get("Item",{}).get("stopDetail",False))
-          for s in ["no1-kcar","jym","pocari","insaeng","gojunyong","eutteum","hangisa","thebestcar"]:
-              src=s if s=="thebestcar" else "carmodoo:"+s
-              entry=db.Table("bcar-prod-asset-references").get_item(Key={"listingId":"asset-request-gate:"+src,"referenceId":"source"},ConsistentRead=True).get("Item",{})
-              print("AUDIT_GATE",s,entry.get("pausedStatus"),entry.get("pausedAt"),entry.get("requestIntervalMs",1000))
-          PYTHON
+          umask 077
+          export AUDIT_EVIDENCE="$RUNNER_TEMP/evidence.txt"
+          trap 'rm -f "$AUDIT_EVIDENCE" "$RUNNER_TEMP/collector.log"' EXIT
+          if ! java -Xmx2200m -cp "$(cat infrastructure/build/auditClasspath)" jyk.bcar.asset.CheckOptionSourceKt > "$RUNNER_TEMP/collector.log" 2>&1; then
+            grep '^AUDIT_' "$RUNNER_TEMP/collector.log" || true
+            grep -Eo '[A-Za-z0-9]+(Exception|Error)|CheckOptionSource.kt:[0-9]+' "$RUNNER_TEMP/collector.log" | sort | uniq -c | head -25 || true
+            exit 1
+          fi
+          grep '^AUDIT_' "$RUNNER_TEMP/collector.log"
+          python -u tools/review_capacity.py

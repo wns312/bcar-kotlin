@@ -4,9 +4,8 @@ import jyk.bcar.configuration.DynamoDbProperties
 import jyk.bcar.domain.hasLeasePrice
 import jyk.bcar.port.DetailSourceUnavailable
 import jyk.bcar.repository.DynamoDbCarRepository
-import jyk.bcar.source.HttpDetailCarSource
+import jyk.bcar.automation.job.act.sources.detail.DetailExtractor
 import kotlinx.coroutines.*
-import org.springframework.web.reactive.function.client.WebClient
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -17,7 +16,7 @@ import java.time.Duration
 fun main() = runBlocking {
     val db = DynamoDbCarRepository(DynamoDbProperties("bcar-prod-cars"))
     check(!db.isDetailCollectionStopped())
-    val web = HttpDetailCarSource(WebClient.create())
+    val controls = DynamoDbCarRepository.defaultClient()
     val cutoff = Instant.now().minus(Duration.ofDays(7))
     val candidates = (0..6).map { shard ->
         async(Dispatchers.IO) {
@@ -33,7 +32,10 @@ fun main() = runBlocking {
     require(total <= 1600)
     val results = (0..6).map { shard ->
         async(Dispatchers.IO) {
-            val source = CarmodooDetailCarSource.forShard(shard,7,"bcar-prod-asset-references",web)
+            val site = requireNotNull(CarmodooDetailCarSource.siteForShard(shard,7))
+            val gate = DynamoDbAssetRequestGate(controls,"bcar-prod-asset-references",detailSource=site)
+            val source = CarmodooAssetSource(site,gate)
+            val extractor = DetailExtractor()
             val confirmed=mutableListOf<String>()
             var errors=0
             var consecutive=0
@@ -44,7 +46,7 @@ fun main() = runBlocking {
                 if(index%5==0 && db.isDetailCollectionStopped()) break
                 val old=requireNotNull(car.detail)
                 val observed=try {
-                    withTimeout(45000L) { source.collect(car) }
+                    withTimeout(45000L) { source.collectDetail(car,extractor) }
                 } catch(e: TimeoutCancellationException) {
                     errors++
                     if (++consecutive >= 3) break
@@ -63,6 +65,7 @@ fun main() = runBlocking {
                 }
                 consecutive=0
                 when {
+                    observed == null -> unexpected++
                     observed.presentationNumber!=old.presentationNumber || car.hasLeasePrice(observed) ||
                       observed.hasMortgage!=old.hasMortgage || observed.hasSeizure!=old.hasSeizure -> mismatched++
                     observed.options.isNotEmpty() -> checked++
