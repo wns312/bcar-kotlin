@@ -5,7 +5,7 @@ on:
     inputs:
       step:
         type: choice
-        options: [audit, sample, refresh, resume, finish, count]
+        options: [audit, count]
         required: true
         default: audit
 permissions:
@@ -41,10 +41,7 @@ jobs:
           allowed-account-ids: '313736530215'
       - name: Check target account
         run: test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
-      - name: Active inventory and detail collector
-        env:
-          MODE: ${{ inputs.step }}
-          IMAGE_REPO: ${{ secrets.ECR_REPOSITORY }}
+      - name: Reconcile active and public inventory without any updates
         run: python -u tools/disclosure_ops.py
       - name: Count eligible listings without publishing
         if: inputs.step == 'count'
