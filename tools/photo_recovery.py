@@ -104,11 +104,42 @@ def recent():
         print("BATCH",datetime.fromtimestamp(j['createdAt']/1000, timezone.utc).isoformat(timespec="seconds"),
               j['status'], "scheduled" if j['jobName']=='asset-incremental' else "manual")
 
+
+def guard():
+    detail,image=controls()
+    if detail.get('pausedStatus')!=403 or detail.get('pausedAt')!='2026-12-19T15:57:50.326229298Z':
+        raise RuntimeError("Shared source changed, inspect before proceeding")
+    if 'pausedStatus' in image:
+        raise RuntimeError("Photo-host pause is active")
+    return detail,image
+
+def activate():
+    target=build()
+    if not target:
+        raise RuntimeError("Photo job definition or image not validated")
+    detail,image=guard()
+    if not image:
+        ms=int(detail.get('requestIntervalMs',1000))
+        if not 400<=ms<=10000:
+            raise RuntimeError('Unexpected prior pacing')
+        refs.put_item(Item={**photo_key, 'requestIntervalMs':ms},
+                      ConditionExpression='attribute_not_exists(listingId) AND attribute_not_exists(referenceId)')
+        print("CONFIG photo control added at",ms,"ms")
+    post,after=guard()
+    if not 400<=int(after.get('requestIntervalMs',0))<=10000 or post.get('pausedAt')!=detail.get('pausedAt'):
+        raise RuntimeError("Control verification failed")
+    print("CONFIG confirmed, detail remains paused")
+    inspect_gates()
+
 if __name__=='__main__':
-    assert mode=='audit'
+    assert mode in ('audit','quick','activate')
     inspect_gates()
     rows=pending()
     queued_state(rows)
-    audit(rows)
-    build()
+    if mode=='audit':
+        audit(rows[:15])
+    if mode=='activate':
+        activate()
+    else:
+        build()
     recent()

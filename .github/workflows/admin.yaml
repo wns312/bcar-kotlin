@@ -5,7 +5,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [audit, recover, verify]
+        options: [audit, quick, activate]
         default: audit
         required: true
 permissions:
