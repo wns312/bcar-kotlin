@@ -132,7 +132,7 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
 
     projected = []
     excluded = no_options = no_liens = no_year = 0
-    with ThreadPoolExecutor(max_workers=16) as pool:
+    with ThreadPoolExecutor(max_workers=24) as pool:
         for key, item in zip(vehicles, pool.map(project, vehicles)):
             if reasons is not None:
                 reason = "candidate"
