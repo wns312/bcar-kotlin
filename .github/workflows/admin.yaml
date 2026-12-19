@@ -5,7 +5,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [scope, recover, preflight]
+        options: [scope, recover, preflight, trace]
         required: true
         default: scope
       sha:
@@ -37,7 +37,9 @@ jobs:
           aws-region: ap-northeast-2
       - if: inputs.mode == 'preflight'
         run: python -u tools/release_check.py
-      - if: inputs.mode != 'preflight'
+      - if: inputs.mode == 'trace'
+        run: python -u tools/trace_103.py
+      - if: inputs.mode == 'scope' || inputs.mode == 'recover'
         env:
           MODE: ${{ inputs.mode }}
           EXPECTED_SHA: ${{ inputs.sha }}
