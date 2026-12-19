@@ -42,7 +42,7 @@ jobs:
           EXPECTED_SHA: ${{ inputs.sha }}
         run: python -u tools/inspect_103.py
       - if: inputs.mode == 'queue-check'
-        run: python -u tools/queue_check_103.py
+        run: python -u tools/reconcile_lookup.py
       - if: inputs.mode == 'verify-release'
         run: python -u tools/verify_release_103.py
       - if: inputs.mode == 'trace'
