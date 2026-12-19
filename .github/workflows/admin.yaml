@@ -1,14 +1,17 @@
 name: Admin
-run-name: Read-only missing trade counts
+run-name: Recover 259 verified trade records
 on: workflow_dispatch
+concurrency:
+  group: bcar-prod-trade-backfill
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
-  counts:
-    if: github.ref == 'refs/heads/ops/trade-missing-readonly-20261219'
+  recover:
+    if: github.ref == 'refs/heads/ops/trade-259-20261219'
     runs-on: ubuntu-latest
     environment: prod
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,4 +22,5 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
-      - run: python -u tools/missing_counts.py
+      - run: PYTHONPATH=tools python -m unittest tools/test_trade_backfill.py tools/test_recover_259.py
+      - run: python -u tools/recover_259.py

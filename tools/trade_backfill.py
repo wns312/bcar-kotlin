@@ -257,7 +257,7 @@ class SharedPacing:
             return not self.halt.is_set()
 
 
-def run(site, rows, db, mode, pacing):
+def run(site, rows, db, mode, pacing, parser=None):
     cars, refs = db.Table(CARS), db.Table(REFS)
     counts = Counter()
     retry = False
@@ -273,7 +273,7 @@ def run(site, rows, db, mode, pacing):
                 retry = True
                 counts["paused"] += 1
                 break
-            observed = read_page(http, "https://" + SITES[site], car)
+            observed = read_page(http, "https://" + SITES[site], car, parser=parser or parse)
             if isinstance(observed, dict):
                 outcome = update(cars, car, observed)
                 if mode == "pilot" and outcome.startswith("saved"):
