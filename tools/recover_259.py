@@ -72,10 +72,40 @@ def strict_parse(data,car):
           "registration",registration,"photos",matching>=2)
     return result if ok else "identity_unconfirmed"
 
+def followup(rows):
+    from trade_check_source import classify
+    targets=[]
+    holds=Counter()
+    for part,site,car in rows:
+        if held(part,site,car):
+            holds[part,site]+=1
+            continue
+        key=(d.profile(part,site,car)[6]=='mirror',phase(stamp(car.get('assignedAt'))),
+             phase(stamp(car.get('uploadedAt'))),bool(car['detail'].get('presentationNumber')))
+        if (d.exclusion(car)!='eligible' or d.status(car)!='both_missing'
+                or key not in EXPECTED or car.get('paid') or not key[-1]
+                or any(k in car["detail"] for k in tb.FIELDS)):
+            raise RuntimeError("Unexpected profile")
+        origin=car['detail'].get('sourceKey','')
+        print("CHECK candidate",part,site,"origin",origin if origin in {'carmodoo:'+s for s in tb.SITES} else 'legacy')
+        targets.append((site,car))
+    if holds!=Counter(EXCLUDED) or Counter(s for s,_ in targets)!=Counter(['eutteum','jym','pocari']):
+        raise RuntimeError("Unexpected residuals")
+    return targets
+
+def retry_parse(data,car):
+    from trade_check_source import classify
+    result=strict_parse(data,car)
+    if result in ('no_detail','no_detail_small'):
+        label=classify(data,car)
+        print('CHECK response',label,'size',len(data))
+        return label
+    return result
+
 def main():
     if boto3.client("sts").get_caller_identity()["Account"] != "313736530215":
         raise RuntimeError("Account")
-    targets=select(snapshot())
+    targets=followup(snapshot())
     db=boto3.resource('dynamodb',region_name=tb.REGION)
     cars=db.Table(tb.CARS)
     if tb.stopped(cars): raise RuntimeError("Stopped")
@@ -89,7 +119,7 @@ def main():
     pace=tb.SharedPacing()
     def worker(site):
         try:
-            return tb.run(site,groups[site],dbs[site],'pilot',pace,parser=strict_parse)
+            return tb.run(site,groups[site],dbs[site],'pilot',pace,parser=retry_parse)
         except Exception:
             pace.halt.set()
             raise
@@ -102,7 +132,7 @@ def main():
         if retry: print('CHECK followup',site,hold)
     remaining=snapshot()
     print('CHECK remaining',len(remaining),'previous holds',sum(held(*r) for r in remaining))
-    if any(retry for _,retry,_ in outcomes.values()) or saved!=259:
+    if any(retry for _,retry,_ in outcomes.values()) or saved!=3:
         raise RuntimeError("Review residuals")
 
 if __name__=='__main__': main()

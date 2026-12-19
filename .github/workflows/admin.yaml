@@ -1,5 +1,5 @@
 name: Admin
-run-name: Recover 259 verified trade records
+run-name: Trade 259 follow-up for three missing detail pages
 on: workflow_dispatch
 concurrency:
   group: bcar-prod-trade-backfill
