@@ -2,6 +2,11 @@ const endpoint = "https://api.solapi.com/messages/v4/send-many/detail";
 const inbox = "https://bcarmotors.com/admin/#/inbox";
 const encode = new TextEncoder();
 
+function quietHours() {
+  const hourKST = (new Date().getUTCHours() + 9) % 24;
+  return hourKST >= 22 || hourKST < 8;
+}
+
 async function authorization(env) {
   const salt = crypto.randomUUID().replaceAll("-", "");
   const date = new Date().toISOString();
@@ -51,6 +56,13 @@ async function notify(env, recipient, to) {
     WHERE recipient=? AND state='pending' AND (attempted_at IS NULL OR attempted_at <= ?)`)
     .bind(batch, now, recipient, now - 60000).run();
   if (!claim.meta.changes) return true;
+  // The database request may finish after 22:00. Defer without spending a retry.
+  if (quietHours()) {
+    await db.prepare(`UPDATE consultation_sms
+      SET state='pending', batch=NULL, attempted_at=NULL, attempts=attempts-1
+      WHERE batch=? AND state='sending'`).bind(batch).run();
+    return true;
+  }
   const state = await submit(env, to, auth, claim.meta.changes);
   await db.prepare(`UPDATE consultation_sms
     SET state=CASE WHEN ?='pending' AND attempts>=3 THEN 'failed' ELSE ? END
@@ -60,7 +72,7 @@ async function notify(env, recipient, to) {
 
 export default {
   async scheduled(_event, env) {
-    if (env.SMS_ENABLED !== "true") return;
+    if (env.SMS_ENABLED !== "true" || quietHours()) return;
     const recipients = [env.SMS_TO_1, env.SMS_TO_2];
     if (!env.GEO_DB || !env.SOLAPI_API_KEY || !env.SOLAPI_API_SECRET ||
         recipients.some(number => !/^010\d{8}$/.test(number ?? "")) ||

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import worker from "./worker.mjs";
 
 function setup(t) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T12:00:00+09:00") });
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const run = name => db.exec(readFileSync(new URL(name, import.meta.url), "utf8"));
@@ -27,6 +28,47 @@ function setup(t) {
   return { db, save, env, states, tick: () => worker.scheduled({}, env) };
 }
 const accepted = () => Response.json({ groupInfo: { count: { registeredSuccess: 1 } }, failedMessageList: [] });
+
+test("Korea 22:00–08:00 defers new inquiries until one morning summary per recipient", async t => {
+  const { save, tick, states } = setup(t);
+  const setTime = value => t.mock.timers.setTime(Date.parse(value + "+09:00"));
+  const send = t.mock.method(globalThis, "fetch", async () => accepted());
+  setTime("2026-12-20T21:59:59");
+  save("evening");
+  await tick();
+  assert.equal(send.mock.callCount(), 2);
+  for (const time of ["2026-12-20T22:00:00", "2026-12-21T00:00:00", "2026-12-21T07:59:59"]) {
+    setTime(time);
+    save(time);
+    await tick();
+  }
+  assert.equal(send.mock.callCount(), 2);
+  assert.deepEqual(states().slice(2), Array(6).fill("pending"));
+  setTime("2026-12-21T08:00:00");
+  await tick();
+  await tick();
+  assert.equal(send.mock.callCount(), 4);
+  for (const call of send.mock.calls.slice(2)) {
+    assert.match(JSON.parse(call.arguments[1].body).messages[0].text, /새 구매상담 3건/);
+  }
+  assert.deepEqual(states(), Array(8).fill("accepted"));
+});
+
+test("a claim crossing 22:00 stays pending without counting a send attempt", async t => {
+  const { save, tick, env, db, states } = setup(t);
+  const send = t.mock.method(globalThis, "fetch", async () => accepted());
+  save("late");
+  t.mock.timers.setTime(Date.parse("2026-12-20T21:59:59+09:00"));
+  const prepare = env.GEO_DB.prepare;
+  env.GEO_DB.prepare = sql => {
+    t.mock.timers.setTime(Date.parse("2026-12-20T22:00:00+09:00"));
+    return prepare(sql);
+  };
+  await tick();
+  assert.equal(send.mock.callCount(), 0);
+  assert.deepEqual(states(), ["pending", "pending"]);
+  assert.equal(db.prepare("SELECT SUM(attempts) AS total FROM consultation_sms").get().total, 0);
+});
 
 test("only new unique consultations, two staff numbers, one private summary per number", async t => {
   const { save, env, states, tick } = setup(t);

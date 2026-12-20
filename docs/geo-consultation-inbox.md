@@ -66,6 +66,8 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 
 [문자 발송 작업](../deploy/cloudflare/geo-consultation-sms/worker.mjs)은 구매상담 접수와 별도로 실행된다. 고객에게 문자를 보내지 않는다. 1분 사이에 들어온 신규 문의를 묶어 두 담당자에게 각각 한 통씩 발송한다. 문자에는 새 문의 건수와 [관리자 문의함](https://bcarmotors.com/admin/#/inbox) 링크만 들어간다. 문의 내용과 고객 연락처를 발송 업체에 전달하지 않는다. 관리자 인증은 그대로 유지된다.
 
+한국 시간으로 매일 밤 10시부터 다음 날 오전 8시 전까지는 발송과 재시도를 멈춘다. 이 시간에도 상담을 접수하고 알림을 대기열에 저장한다. 오전 8시 이후 첫 실행 때 대기 중인 문의가 있으면 담당자별로 한 통씩 요약해 보낸다. 야간에 실행을 건너뛰어도 재시도 횟수는 차감되지 않는다.
+
 ### 운영 활성화
 
 1. [솔라피에서 발신번호를 등록](https://solapi.com/guides/senderid)하고 문자 발송 잔액과 [API 권한](https://solapi.com/developers/api/authentication-api-key)을 확인한다. 발송이 발생한 수신번호마다 비용이 든다.
