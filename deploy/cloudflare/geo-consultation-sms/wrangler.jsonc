@@ -1,0 +1,15 @@
+{
+  "name": "bcar-geo-consultation-sms",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-06",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": { "SMS_ENABLED": "false" },
+  "triggers": { "crons": ["* * * * *"] },
+  // Local placeholder only. Bind the inbox database separately for production.
+  "d1_databases": [{
+    "binding": "GEO_DB",
+    "database_name": "bcar-geo-local",
+    "database_id": "00000000-0000-4000-8000-000000000000"
+  }]
+}

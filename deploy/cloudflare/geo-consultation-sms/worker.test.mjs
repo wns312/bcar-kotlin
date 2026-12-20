@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import worker from "./worker.mjs";
+
+function setup(t) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const run = name => db.exec(readFileSync(new URL(name, import.meta.url), "utf8"));
+  for (const migration of ["0001_inbox", "0002_visits", "0003_visitors", "0004_acquisition"]) {
+    run("../../../geo-publisher/pages/migrations/" + migration + ".sql");
+  }
+  function save(id) {
+    db.prepare(`INSERT INTO consultations (idempotency_key, receipt, listing_id, contact, message, created_at, updated_at)
+      VALUES (?, ?, 'car101', 'private@example.test', 'not for SMS', 1, 1)
+      ON CONFLICT(idempotency_key) DO NOTHING`).run(id, "BCAR-" + id);
+  }
+  save("historic");
+  run("outbox.sql");
+  const env = {
+    SMS_ENABLED: "true", SMS_FROM: "0200000000", SMS_TO_1: "01000000001", SMS_TO_2: "01000000002",
+    SOLAPI_API_KEY: "fixture", SOLAPI_API_SECRET: "local-test-only",
+    GEO_DB: { prepare: sql => ({ bind: (...args) => ({ run: () => ({ meta: db.prepare(sql).run(...args) }) }) }) },
+  };
+  const states = () => db.prepare("SELECT state FROM consultation_sms ORDER BY consultation_id, recipient").all().map(r => r.state);
+  return { db, save, env, states, tick: () => worker.scheduled({}, env) };
+}
+const accepted = () => Response.json({ groupInfo: { count: { registeredSuccess: 1 } }, failedMessageList: [] });
+
+test("only new unique consultations, two staff numbers, one private summary per number", async t => {
+  const { save, env, states, tick } = setup(t);
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://api.solapi.com/messages/v4/send-many/detail");
+    assert.match(options.headers.Authorization, /^HMAC-SHA256 apiKey=fixture, .*signature=[a-f0-9]{64}$/);
+    const { messages } = JSON.parse(options.body);
+    assert.equal(messages.length, 1);
+    sent.push(messages[0]);
+    return accepted();
+  });
+  await tick();
+  assert.deepEqual(states(), []);
+  save("first");
+  save("first");
+  save("second");
+  await Promise.all([tick(), tick()]);
+  await tick();
+  assert.deepEqual(sent.map(m => m.to).sort(), [env.SMS_TO_1, env.SMS_TO_2]);
+  for (const m of sent) {
+    assert.equal(m.type, "SMS");
+    assert.equal(m.text, "[BCAR] 새 구매상담 2건\nhttps://bcarmotors.com/admin/#/inbox");
+    assert.ok(Buffer.byteLength(m.text) <= 90);
+  }
+  assert.deepEqual(states(), Array(4).fill("accepted"));
+});
+
+test("retry only the rate-limited recipient and stop after three attempts", async t => {
+  const { save, env, db, states, tick } = setup(t);
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    const [{ to }] = JSON.parse(options.body).messages;
+    sent.push(to);
+    return to === env.SMS_TO_1 ? accepted() : new Response(null, { status: 429 });
+  });
+  save("one");
+  for (let i = 1; i <= 3; i++) {
+    await assert.rejects(tick, /not confirmed/);
+    assert.deepEqual(states(), ["accepted", i === 3 ? "failed" : "pending"]);
+    await tick();
+    db.exec("UPDATE consultation_sms SET attempted_at = 0");
+  }
+  await tick();
+  assert.equal(sent.filter(n => n === env.SMS_TO_1).length, 1);
+  assert.equal(sent.filter(n => n === env.SMS_TO_2).length, 3);
+});
+
+test("no send with missing settings, no blind repeat after ambiguous acceptance or rejection", async t => {
+  const { env, save, tick, states } = setup(t);
+  const send = t.mock.method(globalThis, "fetch", async (_, options) => {
+    if (JSON.parse(options.body).messages[0].to === env.SMS_TO_1) throw new Error("timeout");
+    return Response.json({ failedMessageList: [{}] });
+  });
+  save("three");
+  await worker.scheduled({}, { ...env, SMS_ENABLED: "false" });
+  await assert.rejects(worker.scheduled({}, { ...env, SMS_FROM: "" }), /not configured/);
+  await assert.rejects(worker.scheduled({}, { ...env, SMS_TO_2: env.SMS_TO_1 }), /not configured/);
+  assert.equal(send.mock.callCount(), 0);
+  await assert.rejects(tick, /not confirmed/);
+  await tick();
+  assert.equal(send.mock.callCount(), 2);
+  assert.deepEqual(states(), ["unknown", "failed"]);
+});

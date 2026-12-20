@@ -61,3 +61,21 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 - 공개 전에 같은 사이트의 `/api/consultations`와 `/api/events`를 대상으로 Cloudflare WAF 요청 제한을 적용하고 예상 정상 동작량으로 조정한다. Cloudflare Free 영역에서는 IP별 10초 단위의 제한 규칙 한 개를 두 경로에 적용할 수 있다. 애플리케이션은 요청 크기, Origin과 고정 스키마를 별도로 검증한다. [Cloudflare Rate Limiting Rules](https://developers.cloudflare.com/waf/rate-limiting-rules/)
 - D1 대시보드의 **Analytics**에서 `rowsRead`, `rowsWritten`, 저장 크기를 확인한다. Functions는 프로젝트 **Functions**와 계정 Workers 사용량을 확인한다. 무료 한도는 확인일 기준 Functions와 Workers 합산 일 10만 요청, D1 일 500만 읽기·10만 쓰기 행, 무료 DB당 500MB다. 인덱스 유지에도 쓰기 행이 발생한다. 대시보드는 기간으로 인덱싱된 이벤트 원장에 직접 집계하므로 실제 트래픽에서 읽기량을 확인한다. [Pages Functions 요금](https://developers.cloudflare.com/pages/functions/pricing/) · [D1 요금](https://developers.cloudflare.com/d1/platform/pricing/) · [D1 한도](https://developers.cloudflare.com/d1/platform/limits/) · [D1 Analytics](https://developers.cloudflare.com/d1/observability/metrics-analytics/)
 - 운영 개인정보 안내, 고객 문의의 보관·삭제 절차와 방문 이벤트 보관 기간을 확정한다. 첫 버전은 방문 원장에서 조회하며 집계 보관과 자동 정리는 다음 운영 연결에 포함한다. 향후 메일 알림은 발송 도메인과 담당자가 확정된 뒤 별도 큐 또는 아웃박스로 연결한다. 실제 접수 트랜잭션의 성공 여부와 알림 재시도는 독립적으로 다루며, 알림에는 관리자 화면으로 이동할 수 있는 최소 정보만 제공한다.
+
+## 담당자 문자 알림
+
+[문자 발송 작업](../deploy/cloudflare/geo-consultation-sms/worker.mjs)은 구매상담 접수와 별도로 실행된다. 고객에게 문자를 보내지 않는다. 1분 사이에 들어온 신규 문의를 묶어 두 담당자에게 각각 한 통씩 발송한다. 문자에는 새 문의 건수와 [관리자 문의함](https://bcarmotors.com/admin/#/inbox) 링크만 들어간다. 문의 내용과 고객 연락처를 발송 업체에 전달하지 않는다. 관리자 인증은 그대로 유지된다.
+
+### 운영 활성화
+
+1. [솔라피에서 발신번호를 등록](https://solapi.com/guides/senderid)하고 문자 발송 잔액과 [API 권한](https://solapi.com/developers/api/authentication-api-key)을 확인한다. 발송이 발생한 수신번호마다 비용이 든다.
+2. Cloudflare Worker `bcar-geo-consultation-sms`의 `GEO_DB`를 실제 상담 D1과 대조한다. 저장소의 Wrangler 설정은 로컬 검사용이므로 운영 배포에 그대로 사용하지 않는다. 공개 주소와 미리보기 주소는 열지 않는다.
+3. `SMS_TO_1`과 `SMS_TO_2`는 서로 다른 담당자 휴대폰 번호다. 두 번호와 `SMS_FROM`(등록된 발신번호, 숫자만), `SOLAPI_API_KEY`, `SOLAPI_API_SECRET`은 모두 Worker의 암호화된 비밀값으로 설정한다. 소스, 대화, 배포 로그에 값을 남기지 않는다.
+4. 발송 준비가 끝나면 D1 백업 후 [outbox.sql](../deploy/cloudflare/geo-consultation-sms/outbox.sql)을 한 번 적용한다. 이때부터 신규 접수만 집계한다. 활성화 전까지 `SMS_ENABLED=false`와 빈 실행 일정을 유지한다. 활성화 시 `SMS_ENABLED=true`와 매분 실행하는 Cron Trigger를 설정한다. 첫 발송은 양쪽 휴대폰 수신까지 확인한다.
+
+### 확인과 중지
+
+- `node --test deploy/cloudflare/geo-consultation-sms/worker.test.mjs`는 실제 발송 없이 신규 접수, 중복, 두 수신처의 개별 처리와 재시도를 검증한다.
+- `SELECT recipient, state, COUNT(*) FROM consultation_sms GROUP BY recipient, state`로 상태를 확인한다. `accepted`는 [발송 API](https://solapi.com/developers/api/messages)가 요청을 접수한 상태다. 단말 수신 여부는 솔라피 내역에서 구분한다.
+- 요청 제한 응답(429)은 해당 수신처만 최대 세 번까지 시도한다. `failed`는 거절 또는 시도 횟수 초과, `unknown`은 결과 불명이다. `sending`이 장시간 지속되거나 결과가 불명확하면 유료 중복 발송을 막기 위해 솔라피 접수 내역부터 대조한다.
+- 중지할 때 실행 일정을 해제하고 `SMS_ENABLED=false`로 전환한다. 이후 새 요청도 쌓지 않으려면 `DROP TRIGGER IF EXISTS consultation_sms_received`로 문자용 트리거만 해제한다. 재개할 때 기존 대기 건을 확인하고 제거했던 트리거만 복원한다.
