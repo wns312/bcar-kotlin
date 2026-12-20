@@ -748,6 +748,8 @@
       association: '매매사업조합', associationPhone: '조합 전화', associationAddress: '조합 주소',
       agent: '매매종사원 성명', card: '사원증번호',
     };
+    const withdrawal = $('#withdraw-listing');
+    const withdrawalNote = $('#withdraw-result');
     const optionLabels = {options: '차량 옵션 (쉼표로 구분)'};
     let editing;
 
@@ -880,6 +882,7 @@
     const selected = () => [...body.querySelectorAll('input:checked')].map(input => input.value);
     const controls = () => {
       editBusiness.disabled = busy || !data;
+      withdrawal.querySelector('button').disabled = busy || !data?.automatic;
       for (const button of editor.querySelectorAll('button')) button.disabled = busy;
       source.disabled = busy || !data?.groups.length;
       previous.disabled = busy || !data?.page;
@@ -888,7 +891,9 @@
       for (const button of buttons) {
         const scope = button.dataset.scope;
         const action = button.dataset.action;
-        button.disabled = busy || !data?.source || (scope === 'listings' && !ids.length)
+        button.hidden = !!data?.automatic && scope === 'source';
+        if (data?.automatic && scope === 'listings') button.textContent = action === 'approve' ? '선택 매물 다시 포함' : '선택 매물 내리기';
+        button.disabled = button.hidden || busy || !data?.source || (scope === 'listings' && !ids.length)
           || (action === 'approve' && !confirmed.checked);
       }
     };
@@ -903,7 +908,8 @@
       }));
       if (data.source) source.value = data.source;
       const group = data.groups.find(item => item.source === data.source);
-      const approval = group?.approval === 'current' ? '전체 승인됨' : group?.approval === 'previous' ? '이전 목록 승인됨' : '전체 승인 대기';
+      $('#automatic-publication').hidden = !data.automatic;
+      const approval = data.automatic ? '조건 충족 시 자동 공개' : group?.approval === 'current' ? '전체 승인됨' : group?.approval === 'previous' ? '이전 목록 승인됨' : '전체 승인 대기';
       status.textContent = group ? `${number.format(group.count)}대 · ${approval}` : '다음 GEO 갱신에서 검토할 매물이 준비됩니다.';
       table.hidden = pagination.hidden = form.hidden = !group;
       $('#approval-page').textContent = `${data.page + 1} / ${data.pages}`;
@@ -921,7 +927,7 @@
         link.target = '_blank';
         link.rel = 'noopener';
         name.append(link);
-        const approved = item.approved === null ? '이전 승인 대조' : item.approved ? '승인됨' : '검토 대기';
+        const approved = data.automatic ? (item.approved ? '자동 반영 대상' : '직접 제외') : item.approved === null ? '이전 승인 대조' : item.approved ? '승인됨' : '검토 대기';
         row.append(selection, name, element('td', number.format(item.priceManwon) + '만원'),
           element('td', number.format(item.photoCount) + '장'), element('td', approved, item.approved ? 'approved' : 'pending'));
         const info = document.createElement('td');
@@ -955,6 +961,39 @@
       }
     }
 
+    withdrawal.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (busy || !data?.automatic) return;
+      const raw = $('#withdraw-id').value.trim();
+      let id = raw;
+      if (!/^v[a-f0-9]{21}$/.test(id)) {
+        try {
+          const url = new URL(raw, location.origin);
+          id = url.origin === location.origin && /^\/cars\/v[a-f0-9]{21}\/?$/.test(url.pathname)
+            ? url.pathname.split('/')[2] : '';
+        } catch { id = ''; }
+      }
+      if (!id) {
+        withdrawalNote.textContent = '이 사이트의 매물 상세 주소 또는 매물 ID를 입력해 주세요.';
+        return;
+      }
+      if (!window.confirm(id + ' 매물을 공개 목록에서 내릴까요?')) return;
+      busy = true;
+      controls();
+      try {
+        await api('approvals', {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({action: 'revoke', scope: 'listingId', ids: [id], editVersion: data.editVersion})});
+        withdrawal.reset();
+        withdrawalNote.textContent = id + ' 제외를 저장했습니다. 반영 상태가 완료되면 목록에서 사라집니다.';
+        await load(data.source, data.page);
+      } catch (code) {
+        if (code === 409) await load(data.source, data.page);
+        withdrawalNote.textContent = code === 404 ? '현재 공개 중인 매물 주소를 확인해 주세요.' : feedback(code);
+      } finally {
+        busy = false;
+        controls();
+      }
+    });
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (busy || !data?.source || !event.submitter) return;

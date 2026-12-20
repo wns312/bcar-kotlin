@@ -18,7 +18,7 @@ from geo_disclosures import checked_liens, vehicle_options
 from geo_thumbnails import CARD_DIR, approved_covers, card_routes, prepare_home
 from geo_approval_candidates import SOURCE, approved_group_members, listing_source
 from geo_preview_release import (
-    current_release, get_optional, id_key, json_bytes, publish, read_body, released_json, switch_release,
+    POINTER, current_release, get_optional, id_key, json_bytes, publish, read_body, released_json, retry_connection, switch_release,
 )
 from geo_refresh_preview import (
     HASH, RELEASE_INPUT, REPORT_CACHE, listing_for, matching_photos, public_listing_id, release_input,
@@ -55,7 +55,24 @@ def read_approvals(client, bucket):
     groups = data.get("groups", {})
     if not isinstance(groups, dict) or any(not SOURCE.fullmatch(source) or not is_hash(value) for source, value in groups.items()):
         raise ValueError("Invalid source approval snapshots")
-    return data["listings"], groups, response["ETag"].strip('"'), data.get("business", {}), data.get("sellers", {})
+    mode = data.get("publicationMode", "snapshot")
+    if mode not in ("snapshot", "eligible"):
+        raise ValueError("Unrecognized publication mode")
+    listings = data["listings"]
+    if mode == "eligible":
+        # Follow the current photo-filtered review, never raw archive objects. Explicit
+        # per-listing withdrawals win even after the image set or source has changed.
+        preview = json.loads(read_body(client.get_object(Bucket=bucket, Key=POINTER)))
+        review = preview.get("approvalReview")
+        if preview.get("version") != 1 or not isinstance(review, dict):
+            raise ValueError("Missing publication candidates")
+        groups = {}
+        for source, group in review.items():
+            if not SOURCE.fullmatch(source) or not isinstance(group, dict) or not is_hash(group.get("revision")):
+                raise ValueError("Invalid publication candidates")
+            groups[source] = group["revision"]
+        listings = {pid: decision for pid, decision in listings.items() if not decision["photos"]}
+    return listings, groups, response["ETag"].strip('"'), data.get("business", {}), data.get("sellers", {})
 
 
 def trade_details(detail, business_name):
@@ -199,13 +216,17 @@ def publish_inventory(options, client, bucket):
             print("Could not record publication progress.", flush=True)
 
     progress("checking")
-    read_object = object_reader(client, bucket)
+    reader = object_reader(client, bucket)
+
+    def read_object(key):
+        return retry_connection(lambda: reader(key))
+
     group_members = approved_group_members(groups, read_object)
     previous = current_release(client, bucket, prefix=PREFIX)
 
     def check_approvals():
-        _, _, current, _, _ = read_approvals(client, bucket)
-        if current != revision:
+        _, current_groups, current, _, _ = read_approvals(client, bucket)
+        if current != revision or current_groups != groups:
             raise ValueError("Public approvals changed during this build. Run it again with the current manifest.")
 
     with tempfile.TemporaryDirectory(prefix="bcar-geo-public-") as directory:

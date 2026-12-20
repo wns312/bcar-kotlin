@@ -262,6 +262,11 @@ tbody a:hover, .listing-link:hover { color: var(--action); text-decoration: unde
 #publication[data-stage="failed"] { background: #fff0e9; color: var(--action-hover); }
 #approval-result { padding: 12px; border-radius: 8px; }
 #approval-filter { margin-top: 14px; }
+#withdraw-listing { flex-wrap: wrap; gap: 10px; }
+#withdraw-id { min-width: min(100%, 230px); flex: 1; }
+#withdraw-listing button { color: var(--action); }
+#withdraw-result:empty { display: none; }
+#approval-actions button[hidden], #automatic-publication[hidden] { display: none; }
 #approval-pagination { justify-content: center; margin: 18px 0; }
 #approval-actions { display: grid; padding-top: 16px; border-top: var(--border); gap: 16px; }
 #approval-actions label { display: flex; align-items: center; gap: 9px; }
