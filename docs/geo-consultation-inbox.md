@@ -62,6 +62,10 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 - D1 대시보드의 **Analytics**에서 `rowsRead`, `rowsWritten`, 저장 크기를 확인한다. Functions는 프로젝트 **Functions**와 계정 Workers 사용량을 확인한다. 무료 한도는 확인일 기준 Functions와 Workers 합산 일 10만 요청, D1 일 500만 읽기·10만 쓰기 행, 무료 DB당 500MB다. 인덱스 유지에도 쓰기 행이 발생한다. 대시보드는 기간으로 인덱싱된 이벤트 원장에 직접 집계하므로 실제 트래픽에서 읽기량을 확인한다. [Pages Functions 요금](https://developers.cloudflare.com/pages/functions/pricing/) · [D1 요금](https://developers.cloudflare.com/d1/platform/pricing/) · [D1 한도](https://developers.cloudflare.com/d1/platform/limits/) · [D1 Analytics](https://developers.cloudflare.com/d1/observability/metrics-analytics/)
 - 운영 개인정보 안내, 고객 문의의 보관·삭제 절차와 방문 이벤트 보관 기간을 확정한다. 첫 버전은 방문 원장에서 조회하며 집계 보관과 자동 정리는 다음 운영 연결에 포함한다. 향후 메일 알림은 발송 도메인과 담당자가 확정된 뒤 별도 큐 또는 아웃박스로 연결한다. 실제 접수 트랜잭션의 성공 여부와 알림 재시도는 독립적으로 다루며, 알림에는 관리자 화면으로 이동할 수 있는 최소 정보만 제공한다.
 
+## 알림 전송 환경
+
+문자와 웹 푸시 모두 외부 전송 중 리디렉션이 발생하면 요청을 중단한다. 두 Worker의 호환성 날짜 `2026-12-06`에서는 `fetch_redirect_error` 플래그를 켜야 정상 전송할 수 있다. [문자 설정](../deploy/cloudflare/geo-consultation-sms/wrangler.jsonc)과 [푸시 설정](../geo-publisher/pages/wrangler.push.jsonc)에는 로컬 검증용 D1 식별자가 들어 있다. 운영 설정을 변경할 때는 기존 데이터베이스 연결과 비밀값을 유지한다.
+
 ## 담당자 문자 알림
 
 [문자 발송 작업](../deploy/cloudflare/geo-consultation-sms/worker.mjs)은 구매상담 접수와 별도로 실행된다. 고객에게 문자를 보내지 않는다. 1분 사이에 들어온 신규 문의를 묶어 두 담당자에게 각각 한 통씩 발송한다. 문자에는 새 문의 건수와 [관리자 문의함](https://bcarmotors.com/admin/#/inbox) 링크만 들어간다. 문의 내용과 고객 연락처를 발송 업체에 전달하지 않는다. 관리자 인증은 그대로 유지된다.
