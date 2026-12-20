@@ -172,11 +172,6 @@ def main():
     _, _, client, bucket = connect_storage(
         options.region, options.cars_table, options.reference_table, options.r2_secret, for_writes=not options.dry_run,
     )
-    def readonly(model, **kwargs):
-        if model.name not in ("GetObject","HeadObject"):
-            raise RuntimeError("Read-only preflight")
-    client.meta.events.register("before-call.s3", readonly)
-    assert options.dry_run
     publish_inventory(options, client, bucket)
 
 
@@ -204,20 +199,8 @@ def publish_inventory(options, client, bucket):
             print("Could not record publication progress.", flush=True)
 
     progress("checking")
-    from geo_preview_release import retry_connection
-    reader = object_reader(client, bucket)
-    read_object = lambda key: retry_connection(lambda: reader(key))
-    import hashlib
-    chosen=current_release(client,bucket).pointer["approvalReview"]
-    groups={key:row["revision"] for key,row in chosen.items()}
-    assert all(SOURCE.fullmatch(key) and is_hash(val) for key,val in groups.items())
+    read_object = object_reader(client, bucket)
     group_members = approved_group_members(groups, read_object)
-    assert all(len(group_members[k])==chosen[k]["count"] for k in chosen)
-    print("AUDIT review sources",len(groups),"candidates",sum(len(m) for m in group_members.values()),"individual overrides",len(approvals),"revocations",sum(not x["photos"] for x in approvals.values()))
-    print("AUDIT pinned",hashlib.sha256(json.dumps(groups,sort_keys=True).encode()).hexdigest())
-    print("AUDIT prior",hashlib.sha256(revision.encode()).hexdigest())
-    for source,rows in group_members.items():
-        assert all(PUBLIC_ID.fullmatch(pid) and value["photos"] and all(is_hash(d) for d in value["photos"]) for pid,value in rows.items())
     previous = current_release(client, bucket, prefix=PREFIX)
 
     def check_approvals():
@@ -270,21 +253,6 @@ def publish_inventory(options, client, bucket):
         if dry_run:
             check_approvals()
             before = (previous.pointer or {}).get("listingCount", 0)
-            prior=set(released_json(client,bucket,previous,"_geo-listings.json",prefix=PREFIX))
-            print("AUDIT retained",len(prior & published),"held",len(prior-published),"new",len(published-prior))
-            n=0
-            for row in catalog["listings"]:
-                if row["publicId"] not in published: continue
-                detail=(output/"cars"/row["publicId"]/"index.html").read_text()
-                if not ("연식</dt><dd>"+str(row["modelYear"])+"년식" in detail and 'class="vehicle-options"' in detail
-                    and all("<dt>"+k+"</dt><dd>" in detail for k in ["제시신고번호","자동차등록번호","매매유형","압류","저당","상사 전화","상사 주소","매매사업조합","조합 전화","조합 주소","매매종사원","사원증번호"])
-                    and (row["seller"]["trade"]=="직접매도" or "<dt>판매상사</dt><dd>" in detail)):
-                    raise RuntimeError("Missing required label in rendered HTML")
-                n+=1
-            assert n==len(published)
-            print("AUDIT pages with required fields",n)
-            assert not published.intersection(k for k,v in approvals.items() if not v["photos"])
-            print("AUDIT stable",chosen==current_release(client,bucket).pointer["approvalReview"])
             print(f"Dry run: {before} current, {listing_count} eligible, {reports} ZIP viewers. No changes published.")
             return listing_count
         covers = approved_covers(catalog["listings"], published)
