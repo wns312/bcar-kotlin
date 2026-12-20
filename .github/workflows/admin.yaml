@@ -1,22 +1,17 @@
 name: Admin
-run-name: Enable automatic publication for eligible inventory, retaining all withdrawals
-
-on:
-  workflow_dispatch:
-
+run-name: Read-only checks on release disclosures
+on: workflow_dispatch
 permissions:
   contents: read
-
 concurrency:
-  group: bcar-geo-full-preflight
+  group: bcar-read-only-inventory-check
   cancel-in-progress: false
-
 jobs:
-  publish:
+  compare:
     if: github.ref == 'refs/heads/ops/geo-preflight-20261220'
-    runs-on: ubuntu-latest
-    timeout-minutes: 105
     environment: prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,16 +19,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install -q boto3==1.44.18 Pillow==13.0.0
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
-      - name: Switch policy only if the manifest and checked review have not changed
-        env:
-          REVIEW: "5bf0301d606892d39bfe9c30fe3507428d1357d58b60398e2ae79a0d5615f399"
-          PREVIOUS: "eacca181097be5638778e3d4d083c0d164ed9c046c2d9dbf46cec56b5c1b8cd8"
+      - name: Inspect release pages and summarize field coverage
         run: |
           test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
-          python -m pip install -q boto3==1.44.18 Pillow==13.0.0
-          python -u tools/activate_eligible.py
+          python -u tools/release_readiness.py
