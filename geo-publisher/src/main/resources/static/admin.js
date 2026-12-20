@@ -1133,7 +1133,7 @@
         controls();
       }
     });
-    if (!staff && mode === 'public') setupMargins(() => load(data?.source, data?.page));
+    if (mode === 'public') setupMargins(() => load(data?.source, data?.page));
     source.addEventListener('change', () => load(source.value));
     previous.addEventListener('click', () => load(data.source, data.page - 1));
     next.addEventListener('click', () => load(data.source, data.page + 1));

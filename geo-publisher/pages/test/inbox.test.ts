@@ -783,7 +783,7 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
     return { Cookie: header.split(";")[0] };
   };
   assert.equal(await (await get("/staff/")).text(), "staff/login.html");
-  for (const path of ["/staff/admin.js", "/staff/alerts.js", "/staff/api/consultations", "/staff/api/approvals", url]) {
+  for (const path of ["/staff/admin.js", "/staff/alerts.js", "/staff/api/consultations", "/staff/api/approvals", "/staff/api/margins", url]) {
     assert.equal((await get(path)).status, 401, path);
   }
   assert.equal((await get("/staff/dashboard.html")).status, 404);
@@ -809,7 +809,18 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   assert.equal((await get("/admin/", first)).status, 401);
   assert.equal((await get(url, first)).status, 401);
   assert.equal((await get("/staff/api/accounts", first)).status, 404);
-  assert.equal((await get("/staff/api/margins", first)).status, 404);
+  const marginPath = "/staff/api/margins";
+  const readBands = async () => (await (await get(marginPath, first)).json()).bands;
+  const bands = await readBands();
+  bands[0].domestic += 5;
+  const edit = { bands, editVersion: null };
+  assert.equal((await send(marginPath, edit)).status, 401);
+  assert.equal((await send(marginPath, edit, first, "https://other.test")).status, 403);
+  assert.equal((await send(marginPath, edit, first)).status, 200);
+  assert.deepEqual(await readBands(), bands);
+  assert.deepEqual((await (await get("/api/admin/margins", owner)).json()).bands, bands);
+  assert.equal((await (await bucket.get("geo-public/margins.json"))!.json()).updatedBy, account.id);
+  assert.equal((await send(marginPath, edit, first)).status, 409);
   assert.equal((await get("/api/admin/margins", first)).status, 401);
   const device = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
   const sub = { action: "subscribe", endpoint: "https://web.push.apple.com/test",
@@ -824,6 +835,7 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   const changed = { ...user, password: crypto.randomUUID() };
   assert.equal((await send(url, { ...account, ...changed, action: "reset" }, owner)).status, 200);
   assert.equal((await get("/staff/api/consultations", second)).status, 401);
+  assert.equal((await send(marginPath, edit, second)).status, 401);
   assert.equal(await db.prepare("SELECT count(*) AS n FROM consultation_push_devices").first("n"), 0);
   assert.equal((await login()).status, 401);
   const third = await signIn(changed);
