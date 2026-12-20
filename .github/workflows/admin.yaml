@@ -1,5 +1,5 @@
 name: Admin
-run-name: Check inspection record coverage among photo recovery vehicles, read only
+run-name: Read-only checks on release disclosures
 on: workflow_dispatch
 permissions:
   contents: read
@@ -8,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   compare:
-    if: github.ref == 'refs/heads/ops/photo-capacity-20261220'
+    if: github.ref == 'refs/heads/ops/geo-readiness-20261220'
     environment: prod
     runs-on: ubuntu-latest
     timeout-minutes: 55
@@ -25,7 +25,7 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
-      - name: Read recovered photo timestamps, record types and queue counts
+      - name: Inspect release pages and summarize field coverage
         run: |
           test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
-          python -u tools/recovered_reports.py
+          python -u tools/release_readiness.py
