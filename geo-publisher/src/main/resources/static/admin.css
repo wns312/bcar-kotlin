@@ -220,7 +220,10 @@ tbody a:hover, .listing-link:hover { color: var(--action); text-decoration: unde
 .listing-link::after { content: "↗"; color: var(--muted); font-weight: 400; }
 #listing-totals { margin-top: 0; }
 #listing-totals tbody td:nth-last-child(2), #acquisition:not(.paths) tbody td:nth-last-child(2) { font-weight: 690; }
-#log-filter { margin-top: 18px; }
+#log-filter { margin-top: 12px; }
+.internal-toggle { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; margin-top: 14px; cursor: pointer; }
+.internal-toggle input { width: 16px; height: 16px; margin: 0; accent-color: var(--action); }
+#traffic-warning { margin: 0 0 14px; color: var(--action); }
 #log-filter label:not(:first-child) { margin-left: 10px; }
 #log-listing { width: 200px; flex: 1; }
 #activity { font-size: 14px; }

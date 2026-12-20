@@ -25,7 +25,7 @@ const measures = `COUNT(*) AS visits, COUNT(DISTINCT visitor) AS visitors,
 
 export function topSources(db: D1Database, since: number, until: number) {
   return db.prepare(`SELECT ${source} AS sourceKey, v.channel, COUNT(DISTINCT e.visit_id) AS visits
-    FROM events e JOIN visits v ON v.id = e.visit_id WHERE e.received_at >= ? AND e.received_at < ?
+    FROM report_events e JOIN visits v ON v.id = e.visit_id WHERE e.received_at >= ? AND e.received_at < ?
     GROUP BY sourceKey, v.channel ORDER BY visits DESC, sourceKey, v.channel LIMIT 5`).bind(since, until);
 }
 
@@ -57,7 +57,7 @@ export async function acquisitionReport(db: D1Database, query: URLSearchParams, 
     SELECT visit_id, MAX(received_at) AS lastAt,
       SUM(name IN ('page_view','listing_view')) AS views,
       SUM(name = 'consultation_open') AS opens, SUM(name = 'consultation_received') AS receipts
-    FROM events WHERE received_at >= ? AND received_at < ? AND visit_id IS NOT NULL GROUP BY visit_id
+    FROM report_events WHERE received_at >= ? AND received_at < ? AND visit_id IS NOT NULL GROUP BY visit_id
   ), attributed AS (
     SELECT v.id AS visitId, COALESCE(v.visitor_id, v.id) AS visitor, v.created_at AS startedAt,
       v.entry_page AS entryPage, v.entry_listing AS entryListing, v.channel, v.medium, v.campaign,
@@ -75,7 +75,7 @@ export async function acquisitionReport(db: D1Database, query: URLSearchParams, 
     db.prepare(`${base} SELECT ${measures}, MAX(lastAt) AS lastReceivedAt FROM selected`).bind(...params),
     db.prepare(`${base} ${rows} LIMIT ? OFFSET ?`).bind(...params, size + 1, size * page),
     db.prepare(`SELECT detail AS agent, COUNT(*) AS count, SUM(page = 'detail') AS listings
-      FROM events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
+      FROM report_events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
       GROUP BY detail ORDER BY count DESC, detail`).bind(since, until)
   ]);
   const items = result.results.slice(0, size);
@@ -85,7 +85,7 @@ export async function acquisitionReport(db: D1Database, query: URLSearchParams, 
     const ids = items.map(row => row.visitId);
     const views = await db.prepare(`SELECT visit_id AS visitId, page, listing_id AS listingId FROM (
       SELECT visit_id, page, listing_id, ROW_NUMBER() OVER (PARTITION BY visit_id ORDER BY step, id) AS n
-      FROM events WHERE visit_id IN (${ids.map(() => "?").join(",")})
+      FROM report_events WHERE visit_id IN (${ids.map(() => "?").join(",")})
         AND name IN ('page_view','listing_view') AND step > 1 AND received_at < ?
       ) WHERE n <= 5 ORDER BY visit_id, n`).bind(...ids, until).all();
     for (const item of items) {

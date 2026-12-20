@@ -63,7 +63,7 @@ before(async () => {
   await migrate(db);
 });
 
-async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql", "0004_acquisition.sql", "0005_push.sql", "0006_staff.sql"]) {
+async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql", "0004_acquisition.sql", "0005_push.sql", "0006_staff.sql", "0007_admin_traffic.sql"]) {
   for (const file of files) {
     const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8");
     const statements = sql.replace(/^--.*$/gm, "").trim().split(/;\s*\n(?=CREATE |DROP |ALTER |INSERT )/);
@@ -134,6 +134,10 @@ test("production routes use only the approved release and restrict admin access"
     const switchRelease = async (showPhoto: boolean) => {
       const entries = Object.entries({
         "index.html": await upload("BCAR Motors"),
+        "robots.txt": await upload("User-agent: *"),
+        "sitemap.xml": await upload("<urlset/>"),
+        "cars/index.html": await upload("inventory"),
+        "cars/catalog.json": await upload("[]"),
         "cars/test001/index.html": await upload(detailPage()),
         ["cars/v" + "a".repeat(21) + "/index.html"]: await upload("vehicle"),
         "admin/index.html": await upload("consultation inbox"),
@@ -156,11 +160,18 @@ test("production routes use only the approved release and restrict admin access"
     assert.equal((await production.dispatchFetch(host + "/app.js")).headers.get("Cache-Control"), "private, no-store");
     const font = await production.dispatchFetch(host + "/assets/pretendard.woff2");
     assert.equal(font.headers.get("Cache-Control"), "private, max-age=2592000");
-    assert.equal(index.headers.get("X-Robots-Tag"), "noindex, nofollow");
+    assert.equal(index.headers.get("X-Robots-Tag"), null);
+    for (const route of ["/cars/", "/cars/test001/", "/robots.txt", "/sitemap.xml"]) {
+      const response = await production.dispatchFetch(host + route);
+      assert.equal(response.status, 200, route);
+      assert.equal(response.headers.get("X-Robots-Tag"), null, route);
+    }
+    assert.equal((await production.dispatchFetch(host + "/cars/catalog.json")).headers.get("X-Robots-Tag"), "noindex, nofollow");
     assert.equal((await production.dispatchFetch("https://legacy.example.test/")).status, 404);
     assert.equal(await (await production.dispatchFetch(host + path)).text(), "approved photo");
     const view = await production.dispatchFetch(host + "/" + report);
     assert.equal(await view.text(), "verified ZIP viewer");
+    assert.equal(view.headers.get("X-Robots-Tag"), "noindex, nofollow");
     assert.match(view.headers.get("Content-Type")!, /text\/html/);
     assert.equal(view.headers.get("Cache-Control"), "private, no-store");
     for (const file of ["original.html", "view.html", "inspection.zip"]) {
@@ -749,7 +760,7 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
     bindings: {
       ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: application, ACCESS_ADMIN_EMAILS: adminEmail,
       STAFF_PASSWORD_PEPPER: crypto.randomUUID(), GEO_PUSH_PUBLIC_KEY: "test-public-key",
-      GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true",
+      GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true", GEO_EVENTS_ENABLED: "true",
     },
     outboundService: () => Response.json({ keys: [publicJwk] }),
     serviceBindings: { ASSETS: () => new Response("not found", { status: 404 }) },
@@ -787,7 +798,10 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
     assert.equal((await get(path)).status, 401, path);
   }
   assert.equal((await get("/staff/dashboard.html")).status, 404);
-  assert.equal((await get("/admin/", owner)).status, 200);
+  const admin = await get("/admin/", owner);
+  assert.equal(admin.status, 200);
+  assert.equal(admin.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  assert.equal((await get("/staff/")).headers.get("X-Robots-Tag"), "noindex, nofollow");
   assert.equal((await send(url, { ...user, action: "create" })).status, 401);
   assert.equal((await send(url, { ...user, action: "create" }, owner, "https://other.test")).status, 403);
   assert.equal((await send(url, { ...user, password: "short", action: "create" }, owner)).status, 400);
@@ -800,7 +814,34 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   assert.equal(JSON.stringify(record).includes(user.password), false);
   assert.equal((await send("/staff/login", user, {}, "https://other.test")).status, 403);
   assert.equal((await login({ ...user, password: "wrong" })).status, 401);
+  // A real visitor, an unlinked visit, an operator and the owner all browse before sign-in.
+  const browser = crypto.randomUUID();
+  const ownerBrowser = crypto.randomUUID();
+  const viewListing = async (visitorId?: string, channel = "naver") => {
+    const visit = { id: crypto.randomUUID(), visitorId, entryPage: "home", medium: "search", channel, step: 1 };
+    const response = await send("/api/events", { ...validEvent, id: crypto.randomUUID(), version: 2, visit });
+    assert.equal(response.status, 202);
+    return visit.id;
+  };
+  const before = await viewListing(browser);
+  await viewListing(ownerBrowser);
+  await viewListing(crypto.randomUUID(), "google");
+  await viewListing(undefined, "google");
+  const internal = "/staff/api/internal-browser";
+  const mark = { visitorId: browser };
+  const report = async (q = "") => (await (await get("/api/admin/events?days=30" + q, owner)).json());
+  assert.equal((await report()).status.visits, 4);
+  assert.equal((await send(internal, mark)).status, 401);
+  assert.equal((await send("/api/admin/internal-browser", mark)).status, 401);
+  assert.equal((await send("/api/admin/internal-browser", { visitorId: ownerBrowser }, owner)).status, 200);
+
   const first = await signIn();
+  assert.equal((await send(internal, mark, first, "https://other.test")).status, 403);
+  assert.equal((await send(internal, { visitorId: "bad" }, first)).status, 400);
+  assert.equal((await report()).status.visits, 3);
+  assert.equal((await send(internal, mark, first)).status, 200);
+  assert.equal((await send(internal, mark, first)).status, 200);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM analytics_admin_browsers").first("n"), 2);
   assert.equal(await (await get("/staff/", first)).text(), "staff/dashboard.html");
   assert.equal(await (await get("/staff/alerts.js", first)).text(), "admin/alerts.js");
   assert.equal((await get("/staff/api/consultations", first)).status, 200);
@@ -830,6 +871,30 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   assert.equal(await db.prepare("SELECT actor FROM consultation_push_devices").first("actor"), account.id);
   const second = await signIn();
   assert.equal((await send("/staff/logout", {}, first)).status, 200);
+  assert.equal((await send(internal, mark, first)).status, 401);
+  await viewListing(browser);
+  // A receipt attributed to an operator remains in the inbox, but not in conversions.
+  const now = Date.now();
+  await db.prepare(`INSERT INTO consultations(idempotency_key,receipt,listing_id,contact,message,created_at,updated_at,pending_visit,pending_step)
+    VALUES('test-internal','receipt-internal','test001','fixture','fixture',?,?,?,2)`).bind(now, now, before).run();
+  const summary = await report("&includeInternal=1");
+  assert.equal(summary.status.visits, 2);
+  assert.equal(summary.status.count, 2);
+  assert.deepEqual(summary.totals, [{ name: "listing_view", count: 2 }]);
+  assert.deepEqual(summary.listings, [{ listingId: listing, name: "listing_view", count: 2 }]);
+  assert.deepEqual(summary.acquisition.map(a => a.channel), ["google"]);
+  assert.deepEqual(summary.topSources.map(a => a.channel), ["google"]);
+  const sources = await report("&view=acquisition&group=paths&includeInternal=1");
+  assert.deepEqual([sources.totals.visitors, sources.totals.visits, sources.totals.receipts, sources.rows.length], [2, 2, 0, 2]);
+  assert.equal((await report("&view=log&visit=" + before)).events.length, 0);
+  assert.equal((await report("&view=visitors")).visitors.length, 2);
+  const raw = await report("&view=log&includeInternal=1");
+  assert.equal(raw.events.length, 6);
+  assert.equal(raw.events.filter(e => e.internal).length, 4);
+  assert.equal((await report("&view=visitors&includeInternal=1")).visitors.filter(v => v.internal).length, 2);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM events").first("n"), 6);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM visits").first("n"), 5);
+  assert.equal((await (await get("/api/admin/consultations", owner)).json()).consultations.length, 1);
   assert.equal((await get("/staff/api/consultations", first)).status, 401);
   assert.equal((await get("/staff/api/consultations", second)).status, 200);
   const changed = { ...user, password: crypto.randomUUID() };

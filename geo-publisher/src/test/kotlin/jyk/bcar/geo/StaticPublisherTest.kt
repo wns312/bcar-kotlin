@@ -445,11 +445,23 @@ class StaticPublisherTest {
             val page = Jsoup.parse(output.resolve("admin/index.html").readText())
             assertEquals(mode, page.body().attr("data-inventory"))
             assertEquals(listOf("/styles.css", "/admin.css"), page.select("link[rel=stylesheet]").eachAttr("href"))
-            assertEquals("/admin.js", page.selectFirst("script[src]")?.attr("src"))
+            assertEquals(listOf("/admin/traffic.js", "/admin.js"), page.select("script[src]").eachAttr("src"))
+            val home = Jsoup.parse(output.resolve("index.html").readText())
+            val robots = output.resolve("robots.txt").readText()
+            assertEquals("noindex,nofollow", page.selectFirst("meta[name=robots]")?.attr("content"))
+            if (mode == "public") {
+                assertEquals("index,follow", home.selectFirst("meta[name=robots]")?.attr("content"))
+                assertTrue("Sitemap: https://example.test/sitemap.xml" in robots)
+                assertTrue("Allow: /" in robots && "Disallow: /admin" in robots && "Disallow: /reports/" in robots)
+                assertFalse(robots.lines().contains("Disallow: /"))
+            } else {
+                assertEquals("noindex,nofollow", home.selectFirst("meta[name=robots]")?.attr("content"))
+                assertTrue(robots.lines().contains("Disallow: /"))
+            }
             assertEquals(mode == "public", output.resolve("staff/login.html").exists())
             if (mode == "public") {
                 val staff = Jsoup.parse(output.resolve("staff/dashboard.html").readText())
-                assertEquals("/staff/admin.js", staff.selectFirst("script[src]")?.attr("src"))
+                assertEquals(listOf("/staff/traffic.js", "/staff/admin.js"), staff.select("script[src]").eachAttr("src"))
                 assertEquals("/assets/staff.webmanifest", staff.selectFirst("link[rel=manifest]")?.attr("href"))
                 assertTrue(output.resolve("admin/accounts.html").exists())
             }

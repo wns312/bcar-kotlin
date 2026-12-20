@@ -162,6 +162,16 @@ internal class SiteRenderer(
         )
     }
 
+    fun robots(): String = buildString {
+        appendLine("User-agent: *")
+        appendLine("Allow: /")
+        for (path in listOf("/admin", "/staff", "/api/", "/reports/", "/_geo-")) {
+            appendLine("Disallow: $path")
+        }
+        appendLine()
+        appendLine("Sitemap: ${canonical("sitemap.xml")}")
+    }
+
     fun sitemap(): String = buildString {
         appendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
         appendLine("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">")
@@ -184,6 +194,7 @@ internal class SiteRenderer(
         base,
         mapOf(
             "assetVersion" to assetVersion,
+            "robots" to if (publicSite) "index,follow" else "noindex,nofollow",
             "stylesheet" to if (path.isEmpty() && publicSite) {
                 // Home can paint from its first response without blocking on a second authenticated request.
                 "<style>" + resource("static/styles.css").bufferedReader().use { it.readText() } + "</style>"

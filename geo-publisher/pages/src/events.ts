@@ -87,25 +87,25 @@ export async function reportEvents(request: Request, db: D1Database): Promise<Re
   if (query.get("view") === "acquisition") return acquisitionReport(db, query, since, until);
   const byListing = listing === null ? "listing_id IS NOT NULL" : "listing_id = ?";
   const [summary, listings, status, acquisition, agents, sources] = await db.batch([
-    db.prepare(`SELECT name, COUNT(*) AS count FROM events WHERE received_at >= ? AND received_at < ? GROUP BY name`).bind(...bounds),
+    db.prepare(`SELECT name, COUNT(*) AS count FROM report_events WHERE received_at >= ? AND received_at < ? GROUP BY name`).bind(...bounds),
     db.prepare(`WITH top_listings AS (
-      SELECT listing_id FROM events WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND ${byListing}
+      SELECT listing_id FROM report_events WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND ${byListing}
       GROUP BY listing_id ORDER BY COUNT(*) DESC, listing_id LIMIT 25
     )
-    SELECT listing_id AS listingId, name, COUNT(*) AS count FROM events
+    SELECT listing_id AS listingId, name, COUNT(*) AS count FROM report_events
     WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND listing_id IN (SELECT listing_id FROM top_listings)
     GROUP BY listing_id, name ORDER BY listing_id, name`)
       .bind(...bounds, ...(listing === null ? [] : [listing]), ...bounds),
     db.prepare(`SELECT MAX(received_at) AS lastReceivedAt, COUNT(*) AS count, COUNT(DISTINCT visit_id) AS visits
-      FROM events WHERE received_at >= ? AND received_at < ?`).bind(...bounds),
+      FROM report_events WHERE received_at >= ? AND received_at < ?`).bind(...bounds),
     db.prepare(`SELECT v.channel, v.medium, v.campaign, COUNT(DISTINCT e.visit_id) AS visits,
       SUM(e.name IN ('page_view', 'listing_view')) AS views,
       SUM(e.name = 'consultation_open') AS opens, SUM(e.name = 'consultation_received') AS receipts
-      FROM events e JOIN visits v ON v.id = e.visit_id
+      FROM report_events e JOIN visits v ON v.id = e.visit_id
       WHERE e.received_at >= ? AND e.received_at < ?
       GROUP BY v.channel, v.medium, v.campaign ORDER BY visits DESC, v.channel, v.medium, v.campaign LIMIT 50`).bind(...bounds),
     db.prepare(`SELECT detail AS agent, COUNT(*) AS count, SUM(page = 'detail') AS listings
-      FROM events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
+      FROM report_events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
       GROUP BY detail ORDER BY count DESC, detail`).bind(...bounds),
     topSources(db, since, until),
   ]);
@@ -128,6 +128,8 @@ async function activityLog(db: D1Database, query: URLSearchParams, bounds: numbe
   }
 
   const conditions = ["e.received_at >= ?", "e.received_at < ?"];
+  // Raw history is an explicit activity-log option, never an aggregate-report option.
+  if (query.get("includeInternal") !== "1") conditions.push("e.is_internal = 0");
   const bindings: (string | number)[] = [...bounds];
   for (const [column, value] of [["e.listing_id", listing], ["e.visit_id", visit], ["e.name", name], ["v.channel", channel]]) {
     if (value !== null) {
@@ -148,11 +150,11 @@ async function activityLog(db: D1Database, query: URLSearchParams, bounds: numbe
     bindings.push(...cursor.split("-").map(Number));
   }
   const size = 30;
-  const { results } = await db.prepare(`SELECT e.id, ${position} AS position, e.received_at AS receivedAt, e.name, e.page,
+  const { results } = await db.prepare(`SELECT e.id, ${position} AS position, e.received_at AS receivedAt, e.name, e.page, e.is_internal AS internal,
     e.listing_id AS listingId, e.detail, e.visit_id AS visitId, v.channel, v.medium, v.campaign,
     v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal,
     v.entry_page AS entryPage, v.entry_listing AS entryListing
-    FROM events e LEFT JOIN visits v ON v.id = e.visit_id
+    FROM classified_events e LEFT JOIN visits v ON v.id = e.visit_id
     WHERE ${conditions.join(" AND ")} ORDER BY position ${direction}, e.id ${direction} LIMIT ?`)
     .bind(...bindings, size + 1).all<{ id: number; position: number }>();
   const events = results.slice(0, size);
@@ -171,7 +173,7 @@ async function visitorGroups(db: D1Database, conditions: string[], bindings: (st
   const { results } = await db.prepare(`WITH actions AS (
     SELECT e.id, e.received_at AS receivedAt, e.visit_id AS visitId,
            COALESCE(v.visitor_id, v.id) AS visitorId, v.visitor_id IS NULL AS visitOnly
-    FROM events e JOIN visits v ON e.visit_id = v.id
+    FROM classified_events e JOIN visits v ON e.visit_id = v.id
     WHERE ${conditions.join(" AND ")}
   ), counts AS (
     SELECT visitorId, COUNT(*) AS actionCount, COUNT(DISTINCT visitId) AS visitCount,
@@ -182,9 +184,9 @@ async function visitorGroups(db: D1Database, conditions: string[], bindings: (st
     FROM counts c JOIN actions a ON a.visitorId = c.visitorId AND a.receivedAt = c.lastAt
     GROUP BY a.visitorId
   )
-  SELECT l.*, e.name, e.page, e.listing_id AS listingId, v.channel, v.medium, v.campaign,
+  SELECT l.*, e.name, e.page, e.is_internal AS internal, e.listing_id AS listingId, v.channel, v.medium, v.campaign,
     v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal, v.entry_page AS entryPage
-  FROM latest l JOIN events e ON l.lastId = e.id JOIN visits v ON v.id = e.visit_id
+  FROM latest l JOIN classified_events e ON l.lastId = e.id JOIN visits v ON v.id = e.visit_id
   ${cursor ? "WHERE (l.receivedAt, l.lastId) < (?, ?)" : ""}
   ORDER BY l.receivedAt DESC, l.lastId DESC LIMIT ?`)
     .bind(...bindings, size + 1).all<{lastId: number; receivedAt: number}>();

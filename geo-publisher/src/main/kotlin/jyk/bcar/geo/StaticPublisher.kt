@@ -147,7 +147,11 @@ internal class StaticPublisher(
                 writeText(stage, "_geo-listings.json", json.writeValueAsString(catalog.listings.map(PublicListing::id)))
             }
             writeText(stage, "sitemap.xml", renderer.sitemap())
-            if (privateR2 || publicR2) writeText(stage, "robots.txt", "User-agent: *\nDisallow: /\n")
+            if (publicR2) {
+                writeText(stage, "robots.txt", renderer.robots())
+            } else if (privateR2) {
+                writeText(stage, "robots.txt", "User-agent: *\nDisallow: /\n")
+            }
             Files.move(stage, destination)
             return catalog.listings.size
         } finally {
@@ -208,6 +212,7 @@ internal class StaticPublisher(
             "admin.js",
             "admin.css",
             "admin/alerts.js",
+            "admin/traffic.js",
             "assets/admin.webmanifest",
             "assets/bcar-192.png",
             "assets/bcar-512.png",

@@ -63,6 +63,7 @@
   if (staff) window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
   async function api(path, options = {}) {
+    if (path.startsWith('events?')) await window.bcarTrafficReady;
     const response = await fetch((staff ? '/staff/api/' : '/api/admin/') + path, {cache: 'no-store', ...options});
     if (staff && response.status === 401) location.reload();
     if (!response.ok) throw response.status;
@@ -202,6 +203,7 @@
       window.scrollTo(0, 0);
     });
     user.append(link);
+    if (item.internal) user.append(element('small', '관리자'));
     if (item.visitOnly) user.append(element('small', '단일 방문'));
     const origin = originCell(item);
     const action = element('td', events[item.name]);
@@ -230,6 +232,7 @@
         visit.replaceChildren(button);
       }
     }
+    if (item.internal) visit.append(element('small', '관리자'));
     const agent = item.name === 'agent_view';
     const origin = agent ? element('td', agentLabel(item.detail)) : originCell(item);
     const action = element('td', events[item.name] ?? item.name);
@@ -271,6 +274,7 @@
         ? '같은 브라우저의 30일간 활동을 익명 ID로 묶습니다. ID가 없는 방문은 따로 표시합니다.'
         : '방문 ID를 선택하면 해당 기간의 방문 전체 행동을 볼 수 있습니다.');
     }
+    if ($('#include-internal').checked) query.set('includeInternal', '1');
     $('#log-scope').textContent = scope.join(' · ');
     if (append) query.set('before', nextLog);
     else {
@@ -299,6 +303,10 @@
   for (const [selector, labels] of [['#channel', channels], ['#event-name', events]]) {
     for (const [value, label] of Object.entries(labels)) $(selector).add(new Option(label, value));
   }
+  $('#include-internal').addEventListener('change', () => {
+    selectedVisitor = selectedVisit = null;
+    loadLog();
+  });
   $('#log-view').addEventListener('change', () => {
     if ($('#log-view').value === 'visitors' && $('#event-name').value === 'agent_view') $('#event-name').value = '';
     logForm.requestSubmit();

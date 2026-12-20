@@ -22,6 +22,7 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     else if (path === "/staff/") asset = await staffActor(request, env) ? "/staff/dashboard.html" : "/staff/login.html";
     else {
       const files = new Map([
+        ["/staff/traffic.js", "/admin/traffic.js"],
         ["/staff/admin.js", "/admin.js"], ["/staff/admin.css", "/admin.css"], ["/staff/alerts.js", "/admin/alerts.js"],
       ]);
       const file = files.get(path);
@@ -40,6 +41,11 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
   const asset = await fromPublic(env.GEO_PUBLIC_BUCKET, path, request.method === "HEAD");
   if (!asset) return error(503, "inventory_unavailable");
   if (!adminPage && asset.status === 200) {
+    // The public renderer marks only live listing documents for indexing.
+    if (env.GEO_PUBLIC_LIVE === "true" && (path === "/robots.txt" || path === "/sitemap.xml" ||
+        /^\/(?:cars\/(?:[a-z][a-z0-9]{5,23}\/)?)?$/.test(path))) {
+      asset.headers.delete("X-Robots-Tag");
+    }
     // Only public, non-inventory resources can be reused without rechecking a release.
     if (path === "/assets/pretendard.woff2") asset.headers.set("Cache-Control", "private, max-age=2592000");
     if ((path === "/styles.css" || path === "/app.js") && new URL(request.url).searchParams.has("v")) {

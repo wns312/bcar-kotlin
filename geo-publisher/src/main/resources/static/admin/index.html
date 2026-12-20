@@ -9,6 +9,7 @@
   <link rel="apple-touch-icon" href="/assets/bcar-192.png">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="{{files}}admin.css">
+  <script src="/{{portal}}/traffic.js" defer></script>
   <script src="{{files}}admin.js" defer></script>
 </head>
 <body class="dashboard" data-inventory="{{inventoryMode}}">
@@ -49,6 +50,7 @@
   </div>
 </header>
 <main id="main" class="wrap" tabindex="-1">
+  <p class="hint" id="traffic-warning" role="status" hidden>이 브라우저를 통계에서 제외하지 못했습니다. 브라우저 저장소와 연결을 확인하고 새로고침해 주세요.</p>
   <div class="page-heading">
     <div>
       <h1 id="page-title">방문 분석</h1>
@@ -187,6 +189,7 @@
   <section id="panel-log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden>
     <div class="surface">
       <p class="hint" id="log-scope"></p>
+      <label class="internal-toggle"><input type="checkbox" id="include-internal"> 관리자 활동도 보기</label>
       <form id="log-filter">
         <label for="log-view">보기</label>
         <select id="log-view" name="view">
