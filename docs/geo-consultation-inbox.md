@@ -68,7 +68,7 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 
 ## 담당자 문자 알림
 
-[문자 발송 작업](../deploy/cloudflare/geo-consultation-sms/worker.mjs)은 구매상담 접수와 별도로 실행된다. 고객에게 문자를 보내지 않는다. 1분 사이에 들어온 신규 문의를 묶어 두 담당자에게 각각 한 통씩 발송한다. 문자에는 새 문의 건수와 [관리자 문의함](https://bcarmotors.com/admin/#/inbox) 링크만 들어간다. 문의 내용과 고객 연락처를 발송 업체에 전달하지 않는다. 관리자 인증은 그대로 유지된다.
+[문자 발송 작업](../deploy/cloudflare/geo-consultation-sms/worker.mjs)은 구매상담 접수와 별도로 실행된다. 고객에게 문자를 보내지 않는다. 5분마다 그동안 들어온 신규 문의를 묶어 두 담당자에게 각각 한 통씩 발송한다. 문자에는 새 문의 건수와 [관리자 문의함](https://bcarmotors.com/admin/#/inbox) 링크만 들어간다. 문의 내용과 고객 연락처를 발송 업체에 전달하지 않는다. 관리자 인증은 그대로 유지된다.
 
 한국 시간으로 매일 밤 10시부터 다음 날 오전 8시 전까지는 발송과 재시도를 멈춘다. 이 시간에도 상담을 접수하고 알림을 대기열에 저장한다. 오전 8시 이후 첫 실행 때 대기 중인 문의가 있으면 담당자별로 한 통씩 요약해 보낸다. 야간에 실행을 건너뛰어도 재시도 횟수는 차감되지 않는다.
 
@@ -77,7 +77,7 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 1. [솔라피에서 발신번호를 등록](https://solapi.com/guides/senderid)하고 문자 발송 잔액과 [API 권한](https://solapi.com/developers/api/authentication-api-key)을 확인한다. 발송이 발생한 수신번호마다 비용이 든다.
 2. Cloudflare Worker `bcar-geo-consultation-sms`의 `GEO_DB`를 실제 상담 D1과 대조한다. 저장소의 Wrangler 설정은 로컬 검사용이므로 운영 배포에 그대로 사용하지 않는다. 공개 주소와 미리보기 주소는 열지 않는다.
 3. `SMS_TO_1`과 `SMS_TO_2`는 서로 다른 담당자 휴대폰 번호다. 두 번호와 `SMS_FROM`(등록된 발신번호, 숫자만), `SOLAPI_API_KEY`, `SOLAPI_API_SECRET`은 모두 Worker의 암호화된 비밀값으로 설정한다. 소스, 대화, 배포 로그에 값을 남기지 않는다.
-4. 발송 준비가 끝나면 D1 백업 후 [outbox.sql](../deploy/cloudflare/geo-consultation-sms/outbox.sql)을 한 번 적용한다. 이때부터 신규 접수만 집계한다. 활성화 전까지 `SMS_ENABLED=false`와 빈 실행 일정을 유지한다. 활성화 시 `SMS_ENABLED=true`와 매분 실행하는 Cron Trigger를 설정한다. 첫 발송은 양쪽 휴대폰 수신까지 확인한다.
+4. 발송 준비가 끝나면 D1 백업 후 [outbox.sql](../deploy/cloudflare/geo-consultation-sms/outbox.sql)을 한 번 적용한다. 이때부터 신규 접수만 집계한다. 활성화 전까지 `SMS_ENABLED=false`와 빈 실행 일정을 유지한다. 활성화 시 `SMS_ENABLED=true`와 UTC 기준 5분 주기의 Cron Trigger `*/5 0-12,23 * * *`를 설정한다. 첫 발송은 양쪽 휴대폰 수신까지 확인한다.
 
 ### 확인과 중지
 
@@ -99,5 +99,5 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 1. 운영 상담 D1에 [기기 등록 테이블](../geo-publisher/pages/migrations/0005_push.sql)을 한 번 생성한다. 구독 주소와 키를 로그로 출력하지 않는다.
 2. [전송 Worker](../geo-publisher/pages/push-worker.ts)의 이름은 `bcar-geo-consultation-push`다. 운영 D1을 `GEO_DB`에 연결하고 공개 주소는 열지 않는다. Pages의 관리자 목록이 변경되면 Worker 비밀값 `ACCESS_ADMIN_EMAILS`도 함께 갱신하고 권한을 회수한 계정의 기기 등록을 삭제한다.
 3. 최초 배포 시 VAPID P-256 키 쌍을 생성한다. 공개키는 압축하지 않은 원시 키를 base64url로 인코딩해 Pages와 Worker의 `GEO_PUSH_PUBLIC_KEY`에 동일하게 넣는다. 개인키는 JWK의 `d` 값만 Worker 비밀값 `GEO_PUSH_PRIVATE_KEY`에 보관한다. 재배포할 때 키를 유지한다. 키 교체 시 기존 기기는 구독을 해제하고 다시 등록한다.
-4. Pages Functions를 배포하고 정적 사이트를 갱신한다. `/admin/alerts.js`와 `/api/admin/push`는 Access 인증을 유지한다. Worker 일정은 UTC 기준 `* 0-12,23 * * *`로 설정한다. 한국 시간 22시부터 다음 날 8시 전까지 접수된 문의는 아침에 기기별로 한 번에 알린다.
+4. Pages Functions를 배포하고 정적 사이트를 갱신한다. `/admin/alerts.js`와 `/api/admin/push`는 Access 인증을 유지한다. Worker 일정은 UTC 기준 `*/5 0-12,23 * * *`로 설정한다. 한국 시간 오전 8시부터 오후 9시 55분까지 5분마다 신규 문의가 있으면 기기별로 한 번에 알린다. 마지막 실행 이후 쌓인 문의는 다음 날 오전 8시에 모아서 알린다.
 5. `geo-publisher/pages`에서 `npm run check`와 `npm test`로 모의 전송을 확인한다. 운영에서는 `SELECT COUNT(*) AS devices, SUM(failures > 0) AS retrying FROM consultation_push_devices`로 등록 및 재시도 현황을 확인한다. 전송을 중지하려면 Worker 일정을 해제한다. 재개하면 마지막으로 푸시 서비스가 수락한 문의 이후의 새 문의를 집계한다.

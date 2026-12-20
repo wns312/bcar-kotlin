@@ -21,6 +21,7 @@ test("one inbox can alert two opted-in browsers and both SMS recipients independ
   const sent: string[] = [];
   const runtime = (file: string, source: string, bindings: Record<string, string>) => {
     const config = JSON.parse(readFileSync(file, "utf8").replace(/^\s*\/\/.*$/gm, ""));
+    assert.deepEqual(config.triggers.crons, ["*/5 0-12,23 * * *"]);
     return {
       name: config.name, modules: true, script: clock + source, bindings,
       compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
@@ -72,7 +73,7 @@ test("one inbox can alert two opted-in browsers and both SMS recipients independ
   }
   await db.prepare("INSERT INTO consultations VALUES(1),(2)").run();
   const workers = await Promise.all([mf.getWorker(pushWorker.name), mf.getWorker(smsWorker.name)]);
-  for (const time of [morning, morning + 60000]) {
+  for (const time of [morning, morning + 5 * 60000]) {
     const results = await Promise.all(workers.map(w => w.scheduled({ scheduledTime: new Date(time) })));
     assert.deepEqual(results.map(r => r.outcome), ["ok", "ok"]);
   }
