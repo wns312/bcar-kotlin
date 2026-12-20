@@ -1,5 +1,5 @@
 name: Admin
-run-name: Verify the full fixed review set with individual overrides, without publishing
+run-name: Enable automatic publication for eligible inventory, retaining all withdrawals
 
 on:
   workflow_dispatch:
@@ -21,11 +21,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: gradle
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -34,8 +29,11 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
-      - name: Render only approved inventory in temporary storage
+      - name: Switch policy only if the manifest and checked review have not changed
+        env:
+          REVIEW: "5bf0301d606892d39bfe9c30fe3507428d1357d58b60398e2ae79a0d5615f399"
+          PREVIOUS: "eacca181097be5638778e3d4d083c0d164ed9c046c2d9dbf46cec56b5c1b8cd8"
         run: |
           test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
-          python -m pip install boto3==1.44.18 Pillow==13.0.0
-          python -u tools/geo_publish_public.py --dry-run
+          python -m pip install -q boto3==1.44.18 Pillow==13.0.0
+          python -u tools/activate_eligible.py
