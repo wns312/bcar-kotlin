@@ -186,7 +186,15 @@ internal class StaticPublisher(
     private companion object {
         val archivedFile = Regex("[a-f0-9]{64}\\.(jpg|png|webp)")
         val staticAssets = listOf("styles.css", "app.js", "assets/pretendard.woff2", "assets/pretendard-license.txt")
-        val pagesAssets = listOf("_routes.json", "admin.js", "admin.css")
+        val pagesAssets = listOf(
+            "_routes.json",
+            "admin.js",
+            "admin.css",
+            "admin/alerts.js",
+            "assets/admin.webmanifest",
+            "assets/bcar-192.png",
+            "assets/bcar-512.png",
+        )
     }
 }
 

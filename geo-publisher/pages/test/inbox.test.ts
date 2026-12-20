@@ -63,7 +63,7 @@ before(async () => {
   await migrate(db);
 });
 
-async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql", "0004_acquisition.sql"]) {
+async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql", "0004_acquisition.sql", "0005_push.sql"]) {
   for (const file of files) {
     const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8");
     const statements = sql.replace(/^--.*$/gm, "").trim().split(/;\s*\n(?=CREATE |DROP |ALTER |INSERT )/);
@@ -100,7 +100,7 @@ test("production routes use only the approved release and restrict admin access"
     d1Databases: { GEO_DB: "00000000-0000-4000-8000-000000000003" },
     bindings: {
       ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: application, ACCESS_ADMIN_EMAILS: adminEmail,
-      GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true", GEO_EVENTS_ENABLED: "true",
+      GEO_PUSH_PUBLIC_KEY: "test-public-key", GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true", GEO_EVENTS_ENABLED: "true",
     },
     outboundService: () => Response.json({ keys: [publicJwk] }),
     serviceBindings: { ASSETS: () => new Response("old static deployment") },
@@ -168,6 +168,26 @@ test("production routes use only the approved release and restrict admin access"
     assert.equal((await production.dispatchFetch(host + "/api/admin/consultations")).status, 401);
     const adminHeaders = { "Cf-Access-Jwt-Assertion": await jwt() };
     assert.equal(await (await production.dispatchFetch(host + "/admin/", { headers: adminHeaders })).text(), "consultation inbox");
+    const pushPath = host + "/api/admin/push";
+    assert.equal((await production.dispatchFetch(pushPath)).status, 401);
+    assert.deepEqual(await (await production.dispatchFetch(pushPath, { headers: adminHeaders })).json(), { publicKey: "test-public-key" });
+    const endpoint = "https://web.push.apple.com/test-path";
+    const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    const keys = {
+      p256dh: Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("base64url"),
+      auth: Buffer.alloc(16, 3).toString("base64url"),
+    };
+    const push = (action: string, fields = {}, origin = host) => production.dispatchFetch(pushPath, {
+      method: "POST", headers: { ...adminHeaders, Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ action, endpoint, ...fields }),
+    });
+    assert.equal((await push("subscribe", keys, "https://other.example.test")).status, 403);
+    assert.equal((await push("subscribe", { ...keys, endpoint: "https://other.example.test/message" })).status, 400);
+    assert.equal((await push("subscribe", { ...keys, p256dh: "bad" })).status, 400);
+    assert.deepEqual(await (await push("subscribe", keys)).json(), { enabled: true });
+    assert.deepEqual(await (await push("status")).json(), { enabled: true });
+    assert.deepEqual(await (await push("remove")).json(), { enabled: false });
+    assert.deepEqual(await (await push("status")).json(), { enabled: false });
     const agents = ["ChatGPT-User", "GPTBot", "PerplexityBot", "Gemini", "Googlebot", "PickleBot", "OAI-SearchBot", "CustomBot"];
     for (const agent of agents) {
       const headers = { "User-Agent": "Mozilla/5.0 (compatible; " + agent + "/1.0; private-value)" };

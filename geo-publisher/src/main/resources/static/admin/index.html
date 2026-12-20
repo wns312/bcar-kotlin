@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <title>BCAR 관리자 대시보드</title>
+  <link rel="manifest" href="/assets/admin.webmanifest">
+  <link rel="apple-touch-icon" href="/assets/bcar-192.png">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/admin.css">
   <script src="/admin.js" defer></script>
@@ -208,6 +210,14 @@
   </section>
   <section id="panel-inbox" role="tabpanel" aria-labelledby="tab-inbox" tabindex="0" hidden>
     <div class="surface">
+      <div class="inbox-alerts" id="inbox-alerts" hidden>
+        <div>
+          <h2>이 기기의 상담 알림</h2>
+          <p class="hint">밤 10시부터 오전 8시까지 접수된 상담은 아침에 모아서 알려드려요. (한국 시간)</p>
+          <p id="push-status" role="status"></p>
+        </div>
+        <button id="push-toggle" class="btn secondary" type="button" disabled>푸시 알림 켜기</button>
+      </div>
       <form id="inbox-filter">
         <label for="status">처리 상태</label>
         <select id="status" name="status">

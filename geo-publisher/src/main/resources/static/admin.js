@@ -1038,6 +1038,96 @@
     };
   }
 
+  function setupPush() {
+    const container = $('#inbox-alerts');
+    const button = $('#push-toggle');
+    const status = $('#push-status');
+    let registration;
+    let subscription;
+    let publicKey;
+    let enabled = false;
+    let busy = false;
+
+    function update(action, device) {
+      const {endpoint, keys} = device.toJSON();
+      return api('push', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({action, endpoint, ...(action === 'subscribe' ? keys : {})}),
+      });
+    }
+
+    function display(on, message) {
+      enabled = on;
+      button.textContent = on ? '푸시 알림 끄기' : '푸시 알림 켜기';
+      button.disabled = false;
+      status.textContent = message;
+    }
+
+    async function refresh() {
+      if (busy || document.body.dataset.inventory !== 'public') return;
+      container.hidden = false;
+      const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (ios && !navigator.standalone && !matchMedia('(display-mode: standalone)').matches) {
+        button.hidden = true;
+        status.textContent = 'Safari에서 공유 → 홈 화면에 추가를 누른 뒤 홈 화면의 BCAR 앱에서 알림을 켜세요.';
+        return;
+      }
+      if (!('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window)) {
+        button.hidden = true;
+        status.textContent = '이 브라우저에서는 웹 푸시를 지원하지 않습니다.';
+        return;
+      }
+      busy = button.disabled = true;
+      try {
+        const config = await api('push');
+        publicKey = Uint8Array.from(atob(config.publicKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+        await navigator.serviceWorker.register('/admin/alerts.js', {scope: '/admin/'});
+        registration = await navigator.serviceWorker.ready;
+        subscription = await registration.pushManager.getSubscription();
+        const on = subscription && (await update('status', subscription)).enabled;
+        display(!!on, on ? '푸시 알림이 켜져 있습니다.' : '');
+        if (Notification.permission === 'denied' && !on) {
+          button.disabled = true;
+          status.textContent = '기기 또는 브라우저 설정에서 BCAR 알림을 허용한 뒤 다시 열어 주세요.';
+        }
+      } catch (error) {
+        if (error === 404) container.hidden = true;
+        else status.textContent = '알림 설정을 불러오지 못했습니다. 다시 로그인한 뒤 확인해 주세요.';
+      } finally {
+        busy = false;
+      }
+    }
+
+    button.addEventListener('click', async () => {
+      if (busy) return;
+      busy = button.disabled = true;
+      try {
+        if (enabled) {
+          await update('remove', subscription);
+          await subscription.unsubscribe().catch(() => {});
+          subscription = null;
+          display(false, '이 기기의 푸시 알림을 껐습니다.');
+        } else {
+          if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') {
+            status.textContent = '알림을 받으려면 이 기기에서 알림 권한을 허용해 주세요.';
+            return;
+          }
+          subscription = await registration.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: publicKey});
+          await update('subscribe', subscription);
+          display(true, '이 기기에서 새 상담 알림을 받습니다.');
+        }
+      } catch {
+        status.textContent = '알림 설정을 저장하지 못했습니다. 로그인과 알림 권한을 확인해 주세요.';
+      } finally {
+        busy = button.disabled = false;
+      }
+    });
+    return refresh;
+  }
+
+  const refreshPush = setupPush();
+
   inboxForm.addEventListener('submit', event => { event.preventDefault(); loadInbox(); });
   more.addEventListener('click', () => loadInbox(true));
   reportForm.addEventListener('submit', event => {
@@ -1070,6 +1160,7 @@
         break;
       case 'inbox':
         loadInbox();
+        refreshPush();
         break;
       case 'log':
         loadLog();

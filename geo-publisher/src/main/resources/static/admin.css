@@ -506,3 +506,21 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex: none; accen
 #disclosure-fields :is(input, select) { min-width: 0; width: 100%; }
 #disclosure-confirm { min-height: auto; }
 #disclosure-feedback, #disclosure-clear { color: #a02a19; }
+
+.inbox-alerts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  border-bottom: var(--border);
+  padding-bottom: 20px;
+  margin-bottom: 20px;
+}
+.inbox-alerts h2 { font-size: 17px; }
+.inbox-alerts .hint, #push-status { line-height: 1.55; }
+#push-status:not(:empty) { margin-top: 4px; }
+#push-toggle { min-height: 44px; }
+@media(max-width:670px) {
+  #push-toggle { width: 100%; }
+}

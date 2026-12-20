@@ -81,3 +81,19 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 - `SELECT recipient, state, COUNT(*) FROM consultation_sms GROUP BY recipient, state`로 상태를 확인한다. `accepted`는 [발송 API](https://solapi.com/developers/api/messages)가 요청을 접수한 상태다. 단말 수신 여부는 솔라피 내역에서 구분한다.
 - 요청 제한 응답(429)은 해당 수신처만 최대 세 번까지 시도한다. `failed`는 거절 또는 시도 횟수 초과, `unknown`은 결과 불명이다. `sending`이 장시간 지속되거나 결과가 불명확하면 유료 중복 발송을 막기 위해 솔라피 접수 내역부터 대조한다.
 - 중지할 때 실행 일정을 해제하고 `SMS_ENABLED=false`로 전환한다. 이후 새 요청도 쌓지 않으려면 `DROP TRIGGER IF EXISTS consultation_sms_received`로 문자용 트리거만 해제한다. 재개할 때 기존 대기 건을 확인하고 제거했던 트리거만 복원한다.
+
+## 관리자 웹 푸시
+
+문자와 웹 푸시를 각각 켜거나 함께 사용할 수 있다. 푸시는 [관리자 문의함](https://bcarmotors.com/admin/#/inbox)에서 담당자가 직접 등록한 기기로만 보낸다. 기존 문의는 등록할 때 제외한다. 알림에는 새 상담 건수만 표시하며, 누르면 로그인으로 보호된 문의함이 열린다.
+
+- 아이폰은 iOS 16.4 이상에서 Safari로 문의함을 열고 **공유 → 홈 화면에 추가**를 선택한다. 홈 화면의 BCAR 아이콘을 눌러 로그인한 뒤 **푸시 알림 켜기 → 허용**을 누른다.
+- 안드로이드는 Chrome에서 문의함을 열고 **푸시 알림 켜기 → 허용**을 누른다. 휴대폰마다 한 번씩 설정한다.
+- 등록된 기기에서 **푸시 알림 끄기**를 누르면 해당 기기의 구독이 해제된다. 공용 기기에서는 알림을 켜지 않는다. 로그아웃해도 기기 구독은 유지된다.
+
+### 배포와 점검
+
+1. 운영 상담 D1에 [기기 등록 테이블](../geo-publisher/pages/migrations/0005_push.sql)을 한 번 생성한다. 구독 주소와 키를 로그로 출력하지 않는다.
+2. [전송 Worker](../geo-publisher/pages/push-worker.ts)의 이름은 `bcar-geo-consultation-push`다. 운영 D1을 `GEO_DB`에 연결하고 공개 주소는 열지 않는다. Pages의 관리자 목록이 변경되면 Worker 비밀값 `ACCESS_ADMIN_EMAILS`도 함께 갱신하고 권한을 회수한 계정의 기기 등록을 삭제한다.
+3. 최초 배포 시 VAPID P-256 키 쌍을 생성한다. 공개키는 압축하지 않은 원시 키를 base64url로 인코딩해 Pages와 Worker의 `GEO_PUSH_PUBLIC_KEY`에 동일하게 넣는다. 개인키는 JWK의 `d` 값만 Worker 비밀값 `GEO_PUSH_PRIVATE_KEY`에 보관한다. 재배포할 때 키를 유지한다. 키 교체 시 기존 기기는 구독을 해제하고 다시 등록한다.
+4. Pages Functions를 배포하고 정적 사이트를 갱신한다. `/admin/alerts.js`와 `/api/admin/push`는 Access 인증을 유지한다. Worker 일정은 UTC 기준 `* 0-12,23 * * *`로 설정한다. 한국 시간 22시부터 다음 날 8시 전까지 접수된 문의는 아침에 기기별로 한 번에 알린다.
+5. `geo-publisher/pages`에서 `npm run check`와 `npm test`로 모의 전송을 확인한다. 운영에서는 `SELECT COUNT(*) AS devices, SUM(failures > 0) AS retrying FROM consultation_push_devices`로 등록 및 재시도 현황을 확인한다. 전송을 중지하려면 Worker 일정을 해제한다. 재개하면 마지막으로 푸시 서비스가 수락한 문의 이후의 새 문의를 집계한다.

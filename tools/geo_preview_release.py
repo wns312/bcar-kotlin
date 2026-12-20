@@ -183,7 +183,8 @@ def publish(
 
     def index_file(path):
         name = path.relative_to(site).as_posix()
-        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        content_type = ("application/manifest+json" if name.endswith(".webmanifest")
+                        else mimetypes.guess_type(name)[0] or "application/octet-stream")
         if content_type.startswith("text/") or content_type in ("application/javascript", "application/json"):
             content_type += "; charset=utf-8"
         data = path.read_bytes()
