@@ -26,7 +26,8 @@ print('AUDIT release',len(ids),'missing common fields',missing,'group approvals'
 print('AUDIT routes',sum('cars/'+pid+'/index.html' in before.routes for pid in ids),sum('reports/'+pid+'/index.html' in before.routes for pid in ids))
 read=g.object_reader(client,bucket)
 def body(path):
-    address=g.PREFIX+'/objects/'+before.routes[path]
+    prefix="geo-preview/inventory" if path.startswith("reports/") else g.PREFIX
+    address=prefix+'/objects/'+before.routes[path]
     return retry_connection(lambda:read(address)).decode()
 def inspect(pid):
     detail=body('cars/'+pid+'/index.html')
