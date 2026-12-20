@@ -131,6 +131,7 @@ test("production routes use only the approved release and restrict admin access"
       const entries = Object.entries({
         "index.html": await upload("BCAR Motors"),
         "cars/test001/index.html": await upload("vehicle"),
+        ["cars/v" + "a".repeat(21) + "/index.html"]: await upload("vehicle"),
         "admin/index.html": await upload("consultation inbox"),
         "_geo-listings.json": await upload(JSON.stringify([listing])),
         ...(showPhoto ? { [path.slice(1)]: approved, [report]: viewer } : {}),
@@ -281,6 +282,20 @@ test("production routes use only the approved release and restrict admin access"
     assert.deepEqual(cleared.business, business);
     assert.equal((await approval({...edit, fields: null, editVersion: cleared.editVersion})).status, 200);
     assert.deepEqual((await reviewData()).business, current.business);
+    const auto = {version: 1, publicationMode: "eligible", listings: {}};
+    await bucket.put("geo-public/approvals.json", JSON.stringify(auto));
+    const automatic = await reviewData();
+    assert.equal(automatic.candidates[0].approved, true);
+    assert.equal((await approval({scope: "source"})).status, 409);
+    const remove = {action: "revoke", scope: "listingId", ids: [candidateId], editVersion: automatic.editVersion, confirmed: false};
+    assert.equal((await approval({...remove, ids: ["v" + "9".repeat(21)]})).status, 404);
+    assert.equal((await approval(remove)).status, 200);
+    assert.equal((await approval(remove)).status, 409);
+    assert.equal((await reviewData()).candidates[0].approved, false);
+    assert.equal((await approval({scope: "listings", page: 0, ids: [candidateId]})).status, 200);
+    assert.equal((await reviewData()).candidates[0].approved, true);
+    assert.equal((await approval({action: "revoke", scope: "listings", page: 0, ids: [candidateId]})).status, 200);
+    assert.equal((await reviewData()).candidates[0].approved, false);
     const sent = await production.dispatchFetch(host + "/api/consultations", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Origin": host, "Idempotency-Key": crypto.randomUUID() },

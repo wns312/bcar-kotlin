@@ -249,6 +249,15 @@
         <a href="/cars/#inventory" target="_blank" rel="noopener">운영 매물 보기</a>
       </div>
       <p id="approval-result" role="status" hidden></p>
+      <div id="automatic-publication" hidden>
+        <p>신규·수정 매물은 공개 조건을 충족하면 자동으로 반영됩니다. 직접 내린 매물은 다시 포함할 때까지 제외됩니다.</p>
+        <form id="withdraw-listing">
+          <label for="withdraw-id">매물 주소 또는 ID</label>
+          <input id="withdraw-id" type="text" placeholder="https://bcarmotors.com/cars/…" autocomplete="off" required>
+          <button type="submit" disabled>매물 내리기</button>
+        </form>
+        <p id="withdraw-result" role="status"></p>
+      </div>
       <form id="approval-filter">
         <label for="approval-source">매물 출처</label>
         <select id="approval-source" name="source" disabled></select>

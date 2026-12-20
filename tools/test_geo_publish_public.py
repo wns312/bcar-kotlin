@@ -16,7 +16,7 @@ from geo_disclosures import checked_liens, report_registration, vehicle_options
 from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
 from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, publish, switch_release
-from geo_publish_public import APPROVALS, PREFIX, prepare_catalog, publish_inventory, trade_details
+from geo_publish_public import APPROVALS, PREFIX, prepare_catalog, publish_inventory, read_approvals, trade_details
 from geo_refresh_preview import public_listing_id, report_renderer_digest, report_view
 from test_geo_refresh_preview import Bucket, car
 
@@ -175,6 +175,50 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual([], prepare_catalog(inventory("1" * 64), revoked, read, assets, salt, grants)["listings"])
             vehicle["detail"]["sourceKey"] = "carmodoo:no1-kcar"
             self.assertEqual([], prepare_catalog(inventory("1" * 64), {}, read, assets, salt, grants)["listings"])
+
+    @patch("geo_publish_public.report_view", side_effect=verified_view)
+    def test_auto_publication_tracks_photo_review_and_honors_withdrawals(self, _view):
+        bucket, salt = Bucket(), b"x" * 32
+        vehicle = checked_car("example", "333")
+        vehicle["detail"].update(tradeType="매매알선", sellingDealer="테스트상사")
+        key = ("thebestcar:333", vehicle["carNumber"])
+        pid = public_listing_id(vehicle, salt)
+        manifest = {"version": 1, "listings": {}, "publicationMode": "eligible"}
+
+        def review(digit):
+            listing = {"publicId": pid, "manufacturer": "기아", "model": "모닝", "priceManwon": 700,
+                       "photos": [{"file": digit * 64 + ".jpg"}], "approvalSource": "thebestcar"}
+            index = prepare_candidates(bucket, "private", [listing], {})
+            bucket.objects[POINTER] = json.dumps({"version": 1, "approvalReview": index}).encode()
+
+        def count(digit):
+            bucket.objects[APPROVALS] = json.dumps(manifest).encode()
+            individual, groups, *_ = read_approvals(bucket, "private")
+            members = approved_group_members(groups, bucket.objects.__getitem__)
+            photo = {"order": 0, "sourceUrl": "/photo.jpg", "contentType": "image/jpeg",
+                     "collectedAt": "2026-12-14T00:00:00Z", "sha256": digit * 64,
+                     "objectKey": "assets/sha256/" + digit * 2 + "/" + digit * 64}
+            inventory = ({key: vehicle}, {}, {key: [photo]}, {})
+            return len(prepare_catalog(inventory, individual, None, None, salt, members)["listings"])
+
+        review("1")
+        self.assertEqual(1, count("1"))
+        self.assertEqual(0, count("2"))
+        review("2")
+        self.assertEqual(1, count("2"))
+        manifest["listings"][pid] = {"source": "thebestcar", "photos": []}
+        review("3")
+        self.assertEqual(0, count("3"))
+        del manifest["listings"][pid]
+        self.assertEqual(1, count("3"))
+        vehicle["detail"]["options"] = []
+        self.assertEqual(0, count("3"))
+        manifest["publicationMode"] = "snapshot"
+        vehicle["detail"]["options"] = ["열선"]
+        self.assertEqual(0, count("3"))
+        manifest["publicationMode"] = "invalid"
+        with self.assertRaises(ValueError):
+            count("3")
 
     def test_only_active_listings_with_approved_current_photos_are_projected(self):
         salt = b"x" * 32

@@ -1,3 +1,4 @@
+import { fromPublic } from "./preview.ts";
 import defaultBusiness from "./business.json" with { type: "json" };
 import { error, json, readJson } from "./http.ts";
 
@@ -34,6 +35,7 @@ interface Approval {
 }
 
 interface ApprovalManifest {
+  publicationMode?: "snapshot" | "eligible";
   version: number;
   listings: Record<string, Approval>;
   business?: Record<string, string>;
@@ -91,14 +93,16 @@ export async function reviewCandidates(request: Request, bucket: R2Bucket): Prom
     return error(400, "invalid_review_filter");
   }
   const [index, { data, etag }] = await Promise.all([reviewIndex(bucket), readApprovals(bucket)]);
+  const automatic = data.publicationMode === "eligible";
   const metadata = {
+    automatic,
     business: { ...defaultBusiness, ...data.business },
     customBusiness: !!data.business,
     editVersion: etag ?? null,
   };
   const groups = Object.entries(index.groups).map(([key, group]) => ({
     source: key, count: group.count,
-    approval: data.groups?.[key] === group.revision ? "current" : data.groups?.[key] ? "previous" : null,
+    approval: automatic ? "automatic" : data.groups?.[key] === group.revision ? "current" : data.groups?.[key] ? "previous" : null,
   }));
   const selected = source ?? groups[0]?.source;
   const summary = selected ? index.groups[selected] : undefined;
@@ -109,7 +113,7 @@ export async function reviewCandidates(request: Request, bucket: R2Bucket): Prom
   const candidates = rows.map(({ id, name, priceManwon, photos }) => {
     const direct = data.listings[id];
     const groupApproval = data.groups?.[selected];
-    const status = direct
+    const status = automatic ? direct?.photos.length !== 0 : direct
       ? (!direct.source || direct.source === selected) && photos.some(photo => direct.photos.includes(photo))
       : groupApproval === summary.revision ? true : groupApproval ? null : false;
     const seller = data.sellers?.[id];
@@ -143,15 +147,28 @@ function validatedFields(value: unknown, business: boolean): Record<string, stri
 export async function saveApprovals(request: Request, bucket: R2Bucket, actor: string): Promise<Response> {
   const { source, revision, action, scope, page, ids, confirmed, fields, editVersion } = await readJson(request, 8192);
   const editing = action === "disclose";
+  const removeById = action === "revoke" && scope === "listingId";
   if (editing) {
     if (confirmed !== true || (scope !== "business" && scope !== "seller")) return error(400, "invalid_disclosure");
-  } else if (
+  } else if (!removeById && (
     (action !== "approve" && action !== "revoke") || (scope !== "source" && scope !== "listings")
     || (action === "approve" && confirmed !== true)
-  ) return error(400, "approval_confirmation_required");
+  )) return error(400, "approval_confirmation_required");
 
   const { data, etag } = await readApprovals(bucket);
-  if (editing && (etag ?? null) !== editVersion) return error(409, "approvals_changed");
+  const automatic = data.publicationMode === "eligible";
+  if ((editing || removeById) && (etag ?? null) !== editVersion) return error(409, "approvals_changed");
+  if (removeById) {
+    if (!automatic || !Array.isArray(ids) || ids.length !== 1 || typeof ids[0] !== "string" || !idPattern.test(ids[0])) {
+      return error(400, "invalid_approval_selection");
+    }
+    const id = ids[0];
+    const current = await fromPublic(bucket, "/cars/" + id + "/", true);
+    if (!current?.ok) return error(404, "not_public");
+    data.listings[id] = { photos: [] };
+    return persist(bucket, data, etag, actor, 1, action);
+  }
+  if (automatic && scope === "source") return error(409, "automatic_publication");
   const details = editing && fields !== null ? validatedFields(fields, scope === "business") : null;
   if (editing && fields !== null && !details) return error(400, "invalid_disclosure");
   if (scope === "business") {
@@ -191,6 +208,7 @@ export async function saveApprovals(request: Request, bucket: R2Bucket, actor: s
     }
     for (const row of selected) {
       if (action === "revoke") data.listings[row.id] = { source, photos: [] };
+      else if (automatic) delete data.listings[row.id];
       else {
         const existing = data.listings[row.id];
         const inspection = existing && (!existing.source || existing.source === source) ? existing.inspection : undefined;
