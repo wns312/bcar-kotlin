@@ -182,6 +182,8 @@ class ArchivedInspectionPublisherTest {
         assertContains(output.resolve("_geo-listings.json").readText(), "car101")
         val valid = catalog.listings.first()
         val missing = listOf(
+            valid.copy(id = "noregno", registrationNumber = null),
+            valid.copy(id = "nopres", presentationNumber = " "),
             valid.copy(id = "noflags", hasMortgage = null),
             valid.copy(id = "noyear", modelYear = null),
             valid.copy(id = "noopts", options = emptyList()),

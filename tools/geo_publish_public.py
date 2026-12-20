@@ -84,7 +84,11 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
     renderer_digest = report_renderer_digest()
     profile = json.loads(BUSINESS_DEFAULTS.read_text(encoding="utf-8")) | (business or {})
 
-    missing_trade = object()
+    required = ("name", "address", "phone", "association", "associationAddress", "associationPhone", "agent", "card")
+    if any(not isinstance(profile.get(k), str) or not profile[k].strip() for k in required):
+        raise ValueError("Missing advertiser, association or salesperson disclosure")
+
+    missing_trade, missing_registration = object(), object()
     missing_options, missing_liens, missing_year = object(), object(), object()
     now = datetime.now(timezone.utc)
 
@@ -106,6 +110,9 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
         listing["seller"] = trade_details(detail, profile["name"])
         if not listing["seller"]:
             return missing_trade
+        presentation = detail.get("presentationNumber")
+        if not isinstance(presentation, str) or not re.search(r"[0-9]", presentation):
+            return missing_registration
         seller = (sellers or {}).get(public_id)
         if seller and seller.get("source") == source:
             listing["options"] = vehicle_options(detail, seller["fields"].get("options"))
@@ -125,15 +132,17 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
         listing.pop("sourceVehicleNumber")
         listing["inspectionArchive"] = archive
         listing["registrationNumber"] = vehicle["carNumber"]
-        listing["presentationNumber"] = detail.get("presentationNumber")
+        listing["presentationNumber"] = presentation.strip()
         return listing, reused
 
     projected = []
-    excluded = no_options = no_liens = no_year = 0
+    excluded = no_registration = no_options = no_liens = no_year = 0
     with ThreadPoolExecutor(max_workers=16) as pool:
         for item in pool.map(project, vehicles):
             if item is missing_trade:
                 excluded += 1
+            elif item is missing_registration:
+                no_registration += 1
             elif item is missing_options:
                 no_options += 1
             elif item is missing_liens:
@@ -144,7 +153,7 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
                 projected.append(item)
     projected.sort(key=lambda item: item[0]["publicId"])
     print(f"Excluded for missing or conflicting trade information: {excluded} (before ZIP checks).")
-    print(f"Additional exclusions: options={no_options}, liens={no_liens}, report year={no_year}.")
+    print(f"Additional exclusions: presentation={no_registration}, options={no_options}, liens={no_liens}, report year={no_year}.")
     return {
         "site": {"baseUrl": ORIGIN, "consultationInbox": True, "analyticsEnabled": True, "business": profile},
         "listings": [listing for listing, _ in projected],

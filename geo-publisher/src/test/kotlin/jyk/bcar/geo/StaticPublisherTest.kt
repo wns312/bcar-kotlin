@@ -169,6 +169,8 @@ class StaticPublisherTest {
             approved.copy(
                 publicId = "car" + index.toString().padStart(3, '0'),
                 modelYear = 2023,
+                presentationNumber = "제시-$index",
+                registrationNumber = "12가3456",
                 disclosureCheckedAt = "2026-12-18T16:00:00Z",
                 options = listOf("열선"),
                 hasSeizure = false,

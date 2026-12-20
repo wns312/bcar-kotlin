@@ -24,7 +24,7 @@ from test_geo_refresh_preview import Bucket, car
 def checked_car(number, listing):
     vehicle = car(number, listing)
     vehicle["detail"].update(
-        options=["열선"], hasSeizure=False, hasMortgage=False,
+        options=["열선"], hasSeizure=False, hasMortgage=False, presentationNumber="제시-001",
         disclosureCheckedAt=datetime.now(timezone.utc).isoformat(),
     )
     return vehicle
@@ -78,6 +78,11 @@ class PublicLaunchTest(unittest.TestCase):
         self.assertEqual({"trade": "매매알선", "ownerDealer": "테스트상사"}, trade_details(brokered, "다른상사"))
         self.assertEqual({}, trade_details(brokered, "테스트 상사"))
         self.assertEqual({}, trade_details(brokered, ""))
+
+    def test_missing_business_details_stop_publication(self):
+        for key in ("name", "address", "phone", "association", "associationAddress", "associationPhone", "agent", "card"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Missing advertiser"):
+                prepare_catalog(({}, {}, {}, {}), {}, None, None, b"x" * 32, business={key: " "})
 
     def test_scheduled_and_manual_publications_include_visit_tracking(self):
         catalog = prepare_catalog(({}, {}, {}, {}), {}, None, None, b"x" * 32)
@@ -253,7 +258,11 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual(["열선"], other["options"])
             self.assertEqual(2022, other["modelYear"])
             self.assertEqual("2021-12", other["firstRegistration"])
-            for key_to_remove in ("hasMortgage", "hasSeizure", "options", "disclosureCheckedAt"):
+            for invalid in ("", " ", "-", "미확인", None):
+                vehicle["detail"]["presentationNumber"] = invalid
+                self.assertEqual([], catalog(rows)["listings"])
+            vehicle["detail"]["presentationNumber"] = "제시-001"
+            for key_to_remove in ("presentationNumber", "hasMortgage", "hasSeizure", "options", "disclosureCheckedAt"):
                 value = vehicle["detail"].pop(key_to_remove)
                 self.assertEqual([], catalog(rows)["listings"])
                 vehicle["detail"][key_to_remove] = value

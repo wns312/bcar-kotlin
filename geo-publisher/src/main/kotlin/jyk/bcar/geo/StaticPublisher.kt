@@ -67,7 +67,9 @@ internal class StaticPublisher(
                             "매매알선" -> !entry.seller["ownerDealer"].isNullOrBlank()
                             else -> false
                         }
-                        val disclosuresReady = entry.modelYear != null &&
+                        val disclosuresReady = !entry.registrationNumber.isNullOrBlank() &&
+                            !entry.presentationNumber.isNullOrBlank() &&
+                            entry.modelYear != null &&
                             entry.options.isNotEmpty() &&
                             entry.disclosureCheckedAt != null &&
                             entry.hasSeizure != null &&
