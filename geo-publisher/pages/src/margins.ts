@@ -30,20 +30,38 @@ export function sellingPrice(price: number, name: string, bands: Bands): number 
   return band ? price + (importedCompanies.has(company) ? band.imported : band.domestic) : price;
 }
 
-export async function loadMargins(bucket: R2Bucket) {
+type PriorBands = { until: number; bands: Bands };
+
+async function readSettings(bucket: R2Bucket) {
   const object = await bucket.get(key);
-  if (!object) return { bands: defaults, editVersion: null };
-  const data = await object.json<{ version: number; bands: unknown }>();
-  if (data.version !== 1 || !valid(data.bands)) throw new RequestError(503, "invalid_margins");
-  return { bands: data.bands, editVersion: object.httpEtag };
+  if (!object) return { bands: defaults, editVersion: null, prior: [] as PriorBands[] };
+  const data = await object.json<{ version: number; bands: unknown; prior?: PriorBands[] }>();
+  const prior = data.prior ?? [];
+  if (data.version !== 1 || !valid(data.bands) || !Array.isArray(prior) ||
+      !prior.every(entry => Number.isSafeInteger(entry.until) && valid(entry.bands))) {
+    throw new RequestError(503, "invalid_margins");
+  }
+  return { bands: data.bands, editVersion: object.httpEtag, prior };
+}
+
+export async function loadMargins(bucket: R2Bucket, at?: number) {
+  const { bands, editVersion, prior } = await readSettings(bucket);
+  const past = at === undefined ? undefined : prior.find(entry => at < entry.until);
+  return { bands: past?.bands ?? bands, editVersion };
 }
 
 export async function saveMargins(request: Request, bucket: R2Bucket, actor: string) {
   const { bands, editVersion } = await readJson(request, 2048);
   if (!valid(bands)) return error(400, "invalid_margins");
-  const current = await loadMargins(bucket);
+  const current = await readSettings(bucket);
   if (editVersion !== current.editVersion) return error(409, "margins_changed");
-  const saved = await bucket.put(key, JSON.stringify({ version: 1, bands, updatedAt: Date.now(), updatedBy: actor }), {
+  const updatedAt = Date.now();
+  const prior = current.prior;
+  if (bands.some((b, i) => b.maxPrice !== current.bands[i].maxPrice ||
+      b.domestic !== current.bands[i].domestic || b.imported !== current.bands[i].imported)) {
+    prior.push({ until: updatedAt, bands: current.bands });
+  }
+  const saved = await bucket.put(key, JSON.stringify({ version: 1, bands, prior, updatedAt, updatedBy: actor }), {
     onlyIf: new Headers(current.editVersion ? { "If-Match": current.editVersion } : { "If-None-Match": "*" }),
     httpMetadata: { contentType: "application/json", cacheControl: "no-store" },
   });

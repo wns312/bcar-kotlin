@@ -43,6 +43,40 @@ FORM = """<table>
 
 
 class PublicLaunchTest(unittest.TestCase):
+    def test_only_previous_public_detail_hashes_are_retained_off_route(self):
+        bucket = Bucket()
+        listing = "v" + "a" * 21
+        path = f"cars/{listing}/index.html"
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            detail = site / path
+            detail.parent.mkdir(parents=True)
+            def release(at, text):
+                if text is None:
+                    detail.unlink(missing_ok=True)
+                else:
+                    detail.write_text(text)
+                with patch("geo_preview_release.time", return_value=at):
+                    publish(bucket, "private", site, prefix=PREFIX)
+                return current_release(bucket, "private", prefix=PREFIX)
+
+            first = release(1, "original")
+            self.assertEqual(first.pointer, release(2, "original").pointer)
+            changed = release(3, "changed")
+            gone = release(4, None)
+            self.assertNotIn(path, gone.routes)
+            self.assertEqual(gone.pointer, release(5, None).pointer)
+            history = gone.pointer["history"]
+            self.assertEqual(1000, history["since"])
+            key = history["partitions"][digest(path.encode())[:2]]
+            index = json.loads(bucket.objects[f"{PREFIX}/objects/{key}"])
+            self.assertEqual([[3000, first.routes[path]], [4000, changed.routes[path]]], index[listing])
+            self.assertEqual(1, list(bucket.objects.values()).count(b"original"))
+            self.assertEqual(1, list(bucket.objects.values()).count(b"changed"))
+            self.assertEqual(history, release(6, "original").pointer["history"])
+            publish(bucket, "private", site)
+            self.assertNotIn("history", current_release(bucket, "private").pointer)
+
     def test_disclosures_require_explicit_recent_values_and_unique_report_fields(self):
         now = datetime.now(timezone.utc)
         detail = checked_car("example-one", "111")["detail"]

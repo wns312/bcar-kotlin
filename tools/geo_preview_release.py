@@ -6,7 +6,8 @@ import hashlib
 import json
 import mimetypes
 import os
-from time import sleep
+import re
+from time import sleep, time
 
 from botocore.exceptions import ClientError, ConnectionClosedError, EndpointConnectionError, ReadTimeoutError, SSLError
 
@@ -162,6 +163,34 @@ def immutable(client, bucket, data, content_type, *, prefix=PREFIX):
     return value
 
 
+def listing_history(client, bucket, prefix, previous, buckets, pool):
+    """Keep only pointers to superseded detail files, outside all customer routes."""
+    prior = (previous.pointer or {}).get("history")
+    now = int(time() * 1000)
+    partitions = dict(prior["partitions"]) if prior else {}
+    changes = {}
+    for path, old in previous.routes.items():
+        detail = re.fullmatch(r"cars/(v[a-f0-9]{21})/index\.html", path)
+        if not detail:
+            continue
+        partition = digest(path.encode())[:2]
+        if buckets.get(partition, {}).get(path) != old:
+            changes.setdefault(partition, {})[detail[1]] = old
+
+    def update(item):
+        partition, replaced = item
+        index = {}
+        if partition in partitions:
+            key = f"{prefix}/objects/{partitions[partition]}"
+            index = json.loads(read_body(client.get_object(Bucket=bucket, Key=key)))
+        for listing_id, old in replaced.items():
+            index.setdefault(listing_id, []).append([now, old])
+        return partition, immutable(client, bucket, json_bytes(index), "application/json", prefix=prefix)
+
+    partitions.update(dict(pool.map(update, changes.items())))
+    return {"since": prior["since"] if prior else now, "partitions": partitions}
+
+
 def publish(
     client, bucket, site, *, photo_exclusions=None, previous=None, reused_paths=(),
     prefix=PREFIX, photo_routes=None, report_routes=None, before_switch=None, approval_review=None,
@@ -220,6 +249,8 @@ def publish(
             key = store_file(name, json_bytes(photo_exclusions), "application/json")
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
         routes = dict(pool.map(store_routes, buckets.items()))
+        if prefix == "geo-public/inventory":
+            history = listing_history(client, bucket, prefix, previous, buckets, pool)
 
     # Resolve shared assets straight from the current release, without loading
     # a large photo partition for each request. Keep routes for older readers.
@@ -231,6 +262,8 @@ def publish(
         if name in partition:
             entrypoints[name] = partition[name]
     pointer = {"version": 1, "routes": routes, "entrypoints": entrypoints}
+    if prefix == "geo-public/inventory":
+        pointer["history"] = history
     if approval_review is not None:
         pointer["approvalReview"] = approval_review
     if approval_revision is not None:

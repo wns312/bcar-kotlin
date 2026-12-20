@@ -83,14 +83,14 @@ export async function acquisitionReport(db: D1Database, query: URLSearchParams, 
     // Only load the first pages of the displayed visits. Use the browser's
     // sequence, not network arrival order, and keep the true entry across midnight.
     const ids = items.map(row => row.visitId);
-    const views = await db.prepare(`SELECT visit_id AS visitId, page, listing_id AS listingId FROM (
-      SELECT visit_id, page, listing_id, ROW_NUMBER() OVER (PARTITION BY visit_id ORDER BY step, id) AS n
+    const views = await db.prepare(`SELECT visit_id AS visitId, page, listing_id AS listingId, received_at AS receivedAt FROM (
+      SELECT visit_id, page, listing_id, received_at, ROW_NUMBER() OVER (PARTITION BY visit_id ORDER BY step, id) AS n
       FROM report_events WHERE visit_id IN (${ids.map(() => "?").join(",")})
         AND name IN ('page_view','listing_view') AND step > 1 AND received_at < ?
       ) WHERE n <= 5 ORDER BY visit_id, n`).bind(...ids, until).all();
     for (const item of items) {
       item.nextPages = views.results.filter(view => view.visitId === item.visitId)
-        .map(({page, listingId}) => ({page, listingId}));
+        .map(({page, listingId, receivedAt}) => ({page, listingId, receivedAt}));
     }
   }
   return json({since, until, group, page, hasMore: result.results.length > size, totals: totals.results[0],

@@ -101,7 +101,7 @@ function productionRuntime() {
     d1Databases: { GEO_DB: "00000000-0000-4000-8000-000000000003" },
     bindings: {
       ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: application, ACCESS_ADMIN_EMAILS: adminEmail,
-      GEO_PUSH_PUBLIC_KEY: "test-public-key", GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true", GEO_EVENTS_ENABLED: "true",
+      STAFF_PASSWORD_PEPPER: crypto.randomUUID(), GEO_PUSH_PUBLIC_KEY: "test-public-key", GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true", GEO_EVENTS_ENABLED: "true",
     },
     outboundService: () => Response.json({ keys: [publicJwk] }),
     serviceBindings: { ASSETS: () => new Response("old static deployment") },
@@ -783,6 +783,13 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
     await bucket.put(prefix + "objects/" + key, file);
   }
   await bucket.put(prefix + "current.json", JSON.stringify({ version: 1, routes: {}, entrypoints }));
+  const historical = createHash("sha256").update("retained listing").digest("hex");
+  const oldPath = "cars/" + listing + "/index.html";
+  const part = createHash("sha256").update(oldPath).digest("hex").slice(0,2);
+  await bucket.put(prefix + "objects/" + historical, detailPage());
+  const index = createHash("sha256").update("archive").digest("hex");
+  await bucket.put(prefix + "objects/" + index, JSON.stringify({[listing]:[[1000,historical]]}));
+  await bucket.put(prefix + "current.json", JSON.stringify({ version:1, routes:{}, entrypoints, history:{since:1,partitions:{[part]:index}} }));
   const owner = { "Cf-Access-Jwt-Assertion": await jwt() };
   const url = "/api/admin/accounts";
   const get = (path, headers = {}) => production.dispatchFetch(host + path, { headers });
@@ -842,6 +849,7 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   assert.equal((await send("/api/admin/internal-browser", { visitorId: ownerBrowser }, owner)).status, 200);
 
   const first = await signIn();
+  assert.equal((await get("/staff/api/listing?id=" + listing, first)).status, 200);
   assert.equal((await send(internal, mark, first, "https://other.test")).status, 403);
   assert.equal((await send(internal, { visitorId: "bad" }, first)).status, 400);
   assert.equal((await report()).status.visits, 3);
@@ -902,6 +910,7 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM visits").first("n"), 5);
   assert.equal((await (await get("/api/admin/consultations", owner)).json()).consultations.length, 1);
   assert.equal((await get("/staff/api/consultations", first)).status, 401);
+  assert.equal((await get("/staff/api/listing?id=" + listing, first)).status, 401);
   assert.equal((await get("/staff/api/consultations", second)).status, 200);
   const changed = { ...user, password: crypto.randomUUID() };
   assert.equal((await send(url, { ...account, ...changed, action: "reset" }, owner)).status, 200);
@@ -1011,4 +1020,71 @@ test("saving margins changes existing HTML, offers, search and pagination withou
   } finally {
     await app.dispose();
   }
+});
+test("admin detail uses time-specific private history and only that listing's photos after withdrawal", async t => {
+  const app = productionRuntime();
+  t.after(() => app.dispose());
+  const bucket = await app.getR2Bucket("GEO_PUBLIC_BUCKET");
+  const prefix = "geo-public/inventory/";
+  const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+  const store = async (body: string) => {
+    await bucket.put(prefix + "objects/" + digest(body), body);
+    return digest(body);
+  };
+  const id = "v" + "b".repeat(21);
+  const path = "cars/" + id + "/index.html";
+  const part = digest(path).slice(0,2);
+  const photo = digest("approved");
+  const photo2 = digest("other");
+  await bucket.put("assets/sha256/" + photo.slice(0,2) + "/" + photo, "approved");
+  await bucket.put("assets/sha256/" + photo2.slice(0,2) + "/" + photo2, "other");
+  const page = (title: string, file: string) => '<html><head><meta name="robots" content="index,follow"><script src="../../app.js"></script></head>' +
+    '<body><header class="site-header"></header><main><h1>' + title + '</h1>' + detailPage() +
+    '<div class="detail-visual"><img class="vehicle-image" src="../../photos/' + file + '.jpg"></div>' +
+    '<button data-consult>구매 상담</button><dialog>신청</dialog></main></body></html>';
+  const first = await store(page("초기 정보",photo));
+  const second = await store(page("수정 정보",photo2));
+  const archive = await store(JSON.stringify({[id]: [[2000,first],[4000,second]]}));
+  const history = {since:1000, partitions:{[part]:archive}};
+  await bucket.put(prefix + "current.json", JSON.stringify({version:1, routes:{}, history}));
+  const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const read = (path:string) => app.dispatchFetch(host + path, {headers});
+  const endpoint = "/api/admin/listing?id=" + id;
+  for (const suffix of ["","&photo=0"]) {
+    assert.equal((await app.dispatchFetch(host + endpoint + suffix)).status,401);
+    assert.equal((await app.dispatchFetch(host + "/staff/api/listing?id=" + id + suffix)).status,401);
+  }
+  for (const path of ["/cars/" + id + "/","/photos/" + photo + ".jpg","/objects/" + first,"/history/" + id]) {
+    assert.equal((await read(path)).status,404);
+  }
+  const margins = await (await read("/api/admin/margins")).json();
+  margins.bands[0].imported = 400;
+  const save = await app.dispatchFetch(host + "/api/admin/margins", {method:"POST", headers:{...headers, Origin:host,
+    "Content-Type":"application/json"},body:JSON.stringify({bands:margins.bands,editVersion:null})});
+  assert.equal(save.status,200);
+  const response = await read(endpoint + "&at=1500");
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get("X-Robots-Tag"),"noindex, nofollow");
+  assert.match(response.headers.get("Cache-Control")!, /no-store/);
+  const html = await response.text();
+  assert.match(html,/초기 정보/);
+  assert.match(html,/공개 종료/);
+  assert.match(html,/2,060/);
+  assert.match(html,/photo=0/);
+  assert.doesNotMatch(html,/수정 정보|2,400|<script|구매 상담|<dialog|src="..\/..\/photos/);
+  assert.match(await (await read(endpoint + "&at=2000")).text(),/수정 정보/);
+  assert.match(await (await read(endpoint)).text(),/수정 정보/);
+  assert.match(await (await read(endpoint + "&at=999")).text(),/보관 전/);
+  assert.equal(await (await read(endpoint + "&at=1500&photo=0")).text(),"approved");
+  assert.equal(await (await read(endpoint + "&photo=0")).text(),"other");
+  for (const suffix of ["&photo=1", "&photo=" + photo2, "&photo=../test"]) {
+    assert.equal((await read(endpoint + suffix)).status,404);
+  }
+  assert.equal((await read(endpoint + "&at=invalid")).status,400);
+  assert.equal((await read("/api/admin/listing?id=v0000000")).status,404);
+  const active = await store(JSON.stringify({[path]:first}));
+  await bucket.put(prefix + "current.json",JSON.stringify({version:1,routes:{[part]:active},history}));
+  assert.match(await (await read(endpoint)).text(),/2,400/);
+  assert.match(await (await read(endpoint + "&at=3500")).text(),/수정 정보/);
+  assert.match(await (await read(endpoint)).text(),/현재 공개 중/);
 });

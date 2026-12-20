@@ -80,12 +80,23 @@
     return code === 401 || code === 403 ? '관리자 로그인을 확인해 주세요.' : '조회할 수 없습니다. 잠시 뒤 다시 시도해 주세요.';
   }
 
-  function listingLink(id) {
+  function listingLink(id, at) {
     const link = element('a', id, 'listing-link');
-    link.href = '/cars/' + encodeURIComponent(id) + '/';
+    if (document.body.dataset.inventory === 'public') {
+      const query = new URLSearchParams({id});
+      if (at) query.set('at', String(at));
+      link.href = (staff ? '/staff/api/' : '/api/admin/') + 'listing?' + query;
+      link.title = '관리자용 매물 정보 보기';
+    } else link.href = '/cars/' + encodeURIComponent(id) + '/';
     link.target = '_blank';
     link.rel = 'noopener';
     return link;
+  }
+
+  function listingCell(item) {
+    const cell = document.createElement('td');
+    cell.append(item.listingId ? listingLink(item.listingId, item.receivedAt) : '—');
+    return cell;
   }
 
   function labelCells(table) {
@@ -101,7 +112,7 @@
     const badge = element('span', statuses[item.status], 'badge ' + item.status);
     meta.append(badge, element('span', item.receipt), element('time', kst.format(item.createdAt)));
     const contact = element('p', '', 'contact');
-    contact.append(element('strong', item.contact), listingLink(item.listingId));
+    contact.append(element('strong', item.contact), listingLink(item.listingId, item.createdAt));
     entry.append(meta, contact, element('p', item.message, 'message'));
     const form = document.createElement('form');
     const label = element('label', '처리 상태');
@@ -209,7 +220,7 @@
     const action = element('td', events[item.name]);
     action.append(element('small', pages[item.page]));
     line.append(element('td', logTime.format(item.receivedAt)), user, origin,
-      element('td', item.visitCount + '회 · ' + item.actionCount + '건'), action, element('td', item.listingId ?? '—'));
+      element('td', item.visitCount + '회 · ' + item.actionCount + '건'), action, listingCell(item));
     return line;
   }
 
@@ -238,7 +249,7 @@
     const action = element('td', events[item.name] ?? item.name);
     if (!agent && item.detail) action.append(element('small', details[item.detail]));
     line.append(element('td', logTime.format(item.receivedAt)), visit, origin,
-      element('td', pages[item.page]), action, element('td', item.listingId ?? '—'));
+      element('td', pages[item.page]), action, listingCell(item));
     return line;
   }
 
@@ -491,12 +502,12 @@
     const medium = element('td', item.mediumTag ?? media[item.medium]);
     medium.append(element('small', item.campaign ?? '캠페인 없음'));
     const path = element('td', '', 'journey');
-    const steps = [{page: item.entryPage, listingId: item.entryListing}, ...item.nextPages];
+    const steps = [{page: item.entryPage, listingId: item.entryListing, receivedAt: item.startedAt}, ...item.nextPages];
     steps.forEach((step, index) => {
       if (index) path.append(' → ');
       const label = pages[step.page];
       if (step.listingId) {
-        const link = listingLink(step.listingId);
+        const link = listingLink(step.listingId, step.receivedAt);
         link.title = '매물번호 ' + step.listingId;
         link.textContent = label + ' ' + step.listingId.slice(0, 7) + (step.listingId.length > 7 ? '…' : '');
         path.append(link);

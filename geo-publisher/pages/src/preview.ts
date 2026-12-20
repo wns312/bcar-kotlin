@@ -96,7 +96,7 @@ async function fromRelease(
   return margins ? priceResponse(response, key, margins.bands) : response;
 }
 
-async function photoResponse(bucket: R2Bucket, photo: RegExpExecArray, head: boolean): Promise<Response> {
+export async function photoResponse(bucket: R2Bucket, photo: RegExpExecArray, head: boolean): Promise<Response> {
   const [, hash, suffix] = photo;
   const original = await bucket.get(`assets/sha256/${hash.slice(0, 2)}/${hash}`);
   if (!original) return error(404, "not_found");

@@ -337,3 +337,5 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 운영 홈, 매물 목록과 공개 상세 페이지는 색인과 링크 탐색을 허용한다. [robots.txt](https://bcarmotors.com/robots.txt)에서 [사이트맵](https://bcarmotors.com/sitemap.xml)을 안내한다. 공개본을 갱신하면 사이트맵도 함께 갱신한다. 관리자·담당자·API·성능기록부·내부 데이터는 수집 대상에서 제외한다. 인증과 권한 검사는 그대로 유지한다. 미리보기는 전체 수집을 차단한다.
 
 Google은 [사이트맵 경로 자동 발견 또는 Search Console API](https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap?hl=ko)를 지원한다. 네이버와 빙은 [IndexNow](https://searchadvisor.naver.com/guide/indexnow-about)로 추가·수정·삭제된 공개 주소를 통지할 수 있다. 별도의 API 제출과 소유권 인증은 사이트맵 자동 갱신과 구분한다. 관리자 경로나 성능기록부 주소를 제출하지 않는다.
+
+IndexNow 키 파일은 운영 Pages에서만 제공한다. 키를 교체한다면 Cloudflare Access의 기존 공개 예외 중 해당 키 파일 경로 하나만 변경한다. 임의의 텍스트 파일 경로를 일괄 허용하지 않는다. 사이트맵에서 공개 홈·목록·상세 주소만 검증해 한 요청에 1만 개 이하로 제출한다. 200은 접수 성공을 뜻하며 색인이나 검색 노출은 별도다.

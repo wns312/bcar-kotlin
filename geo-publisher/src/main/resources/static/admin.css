@@ -216,7 +216,7 @@ tbody tr:last-child > * { border-bottom: 0; }
 tbody tr:hover { background: #fafbfb; }
 tbody small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; font-weight: 450; }
 tbody a:hover, .listing-link:hover { color: var(--action); text-decoration: underline; text-underline-offset: 3px; }
-.listing-link { display: inline-flex; align-items: center; gap: 9px; }
+.listing-link { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; overflow-wrap: anywhere; color: var(--action); }
 .listing-link::after { content: "↗"; color: var(--muted); font-weight: 400; }
 #listing-totals { margin-top: 0; }
 #listing-totals tbody td:nth-last-child(2), #acquisition:not(.paths) tbody td:nth-last-child(2) { font-weight: 690; }
