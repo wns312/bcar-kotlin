@@ -732,6 +732,96 @@
     }
   }
 
+  function setupMargins(onSaved) {
+    const open = $('#edit-margins');
+    const dialog = $('#margins');
+    const form = $('#margin-form');
+    const grid = $('#margin-bands');
+    const note = $('#margin-feedback');
+    const reset = $('#margin-reset');
+    const save = $('#margin-save');
+    const cancel = $('#margin-cancel');
+    const example = $('#margin-example');
+    const preview = $('#margin-prices');
+    const labels = {maxPrice: '수집가 상한', domestic: '국산차 마진', imported: '수입차 마진'};
+    let current;
+
+    function inputs(bands) {
+      grid.querySelectorAll('input').forEach(input => input.remove());
+      bands.forEach((band, index) => {
+        for (const [key, label] of Object.entries(labels)) {
+          const input = document.createElement('input');
+          input.setAttribute('aria-label', (index + 1) + '구간 ' + label + ' (만 원)');
+          Object.assign(input, {type: 'number', min: key === 'maxPrice' ? 1 : 0, max: 2147483647,
+            required: true, name: key + index, value: band[key]});
+          grid.append(input);
+        }
+      });
+      update();
+    }
+
+    function readBands() {
+      return current.bands.map((_, i) => Object.fromEntries(Object.keys(labels).map(key =>
+        [key, form.elements.namedItem(key + i).valueAsNumber])));
+    }
+
+    function update() {
+      const bands = readBands();
+      const ordered = bands.every((band, i) => i === 0 || band.maxPrice > bands[i - 1].maxPrice);
+      note.textContent = ordered ? '' : '수집가 상한을 낮은 금액부터 순서대로 입력해 주세요.';
+      const valid = ordered && form.checkValidity();
+      save.disabled = !valid || JSON.stringify(bands) === JSON.stringify(current.bands);
+      const price = example.valueAsNumber;
+      const amount = (rows, key) => (price + (rows.find(row => price <= row.maxPrice)?.[key] ?? 0)).toLocaleString('ko-KR');
+      preview.replaceChildren();
+      if (valid && price > 0) {
+        for (const [key, label] of [['domestic', '국산차'], ['imported', '수입차']]) {
+          preview.append(element('span', label + ' ' + amount(current.bands, key) + ' → ' + amount(bands, key) + '만 원'));
+        }
+      }
+    }
+
+    open.hidden = false;
+    open.onclick = async () => {
+      open.disabled = true;
+      $('#margin-result').textContent = '';
+      $('#margin-editor').disabled = reset.disabled = save.disabled = true;
+      note.textContent = '마진 설정을 불러오고 있습니다.';
+      dialog.showModal();
+      try {
+        current = await api('margins');
+        $('#margin-editor').disabled = reset.disabled = false;
+        inputs(current.bands);
+      } catch (code) {
+        note.textContent = feedback(code);
+      } finally {
+        open.disabled = false;
+      }
+    };
+    form.addEventListener('input', update);
+    reset.onclick = () => inputs(current.defaults);
+    cancel.onclick = () => dialog.close();
+    dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const body = JSON.stringify({bands: readBands(), editVersion: current.editVersion});
+      $('#margin-editor').disabled = reset.disabled = save.disabled = cancel.disabled = true;
+      note.textContent = '저장 중입니다.';
+      try {
+        await api('margins', {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
+        dialog.close();
+        $('#margin-result').textContent = '마진을 저장했습니다. 다음 조회부터 새 판매가가 표시됩니다.';
+        onSaved();
+      } catch (code) {
+        note.textContent = code === 409 ? '다른 관리자가 설정을 변경했습니다. 닫고 다시 열어 확인해 주세요.'
+          : '저장을 확인하지 못했습니다. 닫고 다시 열어 설정을 확인해 주세요.';
+      } finally {
+        cancel.disabled = false;
+      }
+    };
+  }
+
   function setupApprovals() {
     const source = $('#approval-source');
     const status = $('#approval-feedback');
@@ -948,7 +1038,8 @@
         link.rel = 'noopener';
         name.append(link);
         const approved = data.automatic ? (item.approved ? '자동 반영 대상' : '직접 제외') : item.approved === null ? '이전 승인 대조' : item.approved ? '승인됨' : '검토 대기';
-        row.append(selection, name, element('td', number.format(item.priceManwon) + '만원'),
+        const prices = number.format(item.priceManwon) + ' → ' + number.format(item.saleManwon) + '만 원';
+        row.append(selection, name, element('td', prices),
           element('td', number.format(item.photoCount) + '장'), element('td', approved, item.approved ? 'approved' : 'pending'));
         const info = document.createElement('td');
         const edit = element('button', item.seller ? '수정' : '입력');
@@ -1042,6 +1133,7 @@
         controls();
       }
     });
+    if (!staff && mode === 'public') setupMargins(() => load(data?.source, data?.page));
     source.addEventListener('change', () => load(source.value));
     previous.addEventListener('click', () => load(data.source, data.page - 1));
     next.addEventListener('click', () => load(data.source, data.page + 1));

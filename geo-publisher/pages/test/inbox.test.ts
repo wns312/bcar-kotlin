@@ -92,8 +92,8 @@ function post(path: string, body: unknown, key?: string, origin = host) {
 const inquiry = { listingId: listing, contact: "reply@example.test", message: "가상의 구매 문의입니다." };
 const validEvent = { name: "listing_view", page: "detail", version: 1, listingId: listing };
 
-test("production routes use only the approved release and restrict admin access", async () => {
-  const production = new Miniflare(convertV4MiniflareOptions({
+function productionRuntime() {
+  return new Miniflare(convertV4MiniflareOptions({
     modules: true, modulesRoot: temporary, scriptPath: join(temporary, "index.js"),
     cf: false, compatibilityDate: "2026-12-06",
     r2Buckets: { GEO_PUBLIC_BUCKET: "test-public-geo" },
@@ -105,6 +105,10 @@ test("production routes use only the approved release and restrict admin access"
     outboundService: () => Response.json({ keys: [publicJwk] }),
     serviceBindings: { ASSETS: () => new Response("old static deployment") },
   }));
+}
+
+test("production routes use only the approved release and restrict admin access", async () => {
+  const production = productionRuntime();
   const prefix = "geo-public/inventory";
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
   const approved = digest("approved photo");
@@ -130,7 +134,7 @@ test("production routes use only the approved release and restrict admin access"
     const switchRelease = async (showPhoto: boolean) => {
       const entries = Object.entries({
         "index.html": await upload("BCAR Motors"),
-        "cars/test001/index.html": await upload("vehicle"),
+        "cars/test001/index.html": await upload(detailPage()),
         ["cars/v" + "a".repeat(21) + "/index.html"]: await upload("vehicle"),
         "admin/index.html": await upload("consultation inbox"),
         "_geo-listings.json": await upload(JSON.stringify([listing])),
@@ -240,7 +244,9 @@ test("production routes use only the approved release and restrict admin access"
     });
     assert.equal(await bucket.get("geo-public/approvals.json"), null);
     const candidates = await production.dispatchFetch(approvalPath, { headers: adminHeaders });
-    assert.equal((await candidates.json() as { candidates: { id: string; approved: boolean }[] }).candidates[0].approved, false);
+    const [candidate] = (await candidates.json() as { candidates: { approved: boolean; saleManwon: number }[] }).candidates;
+    assert.equal(candidate.approved, false);
+    assert.equal(candidate.saleManwon, 740);
     assert.equal((await approval({confirmed: false})).status, 400);
     assert.equal((await approval({revision: hidden})).status, 409);
     assert.equal((await approval({scope: "listings", page: 0, ids: ["v" + "b".repeat(21)]})).status, 409);
@@ -803,6 +809,8 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   assert.equal((await get("/admin/", first)).status, 401);
   assert.equal((await get(url, first)).status, 401);
   assert.equal((await get("/staff/api/accounts", first)).status, 404);
+  assert.equal((await get("/staff/api/margins", first)).status, 404);
+  assert.equal((await get("/api/admin/margins", first)).status, 401);
   const device = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
   const sub = { action: "subscribe", endpoint: "https://web.push.apple.com/test",
     auth: Buffer.alloc(16, 2).toString("base64url"),
@@ -829,4 +837,95 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   for (let i = 0; i < 8; i++) assert.equal((await login(changed)).status, 401);
   assert.equal((await login(changed)).status, 429);
   assert.equal((await get("/admin/", owner)).status, 200);
+});
+
+function detailPage() {
+  const schema = { brand: { name: "BMW" }, offers: { price: 20000000, priceCurrency: "KRW" }, model: "차량<예시>" };
+  return '<script type="application/ld+json">' + JSON.stringify(schema).replaceAll("<", "\\u003c") +
+    '</script><p class="detail-price">2,000<small>만 원</small></p>';
+}
+
+test("saving margins changes existing HTML, offers, search and pagination without republishing", async () => {
+  const app = productionRuntime();
+  try {
+    const bucket = await app.getR2Bucket("GEO_PUBLIC_BUCKET");
+    const prefix = "geo-public/inventory/";
+    const card = readFileSync(new URL("../../src/main/resources/templates/card.html", import.meta.url), "utf8");
+    const rows = [
+      { name: "현대 아반떼", price: 2000 }, { name: "BMW 3시리즈", price: 2000 },
+      { name: "벤츠 E", price: 2001 }, { name: "기아 K5", price: 5000 }, { name: "기아 K9", price: 5001 },
+      { name: "포르쉐 911", price: 10000 }, { name: "렉서스 LS", price: 10001 }, { name: "미분류 모델", price: 1200 },
+    ];
+    const cards = rows.slice(0, 2).map(row => card.replace("{{keywords}}", row.name)
+      .replace("{{priceRaw}}", String(row.price)).replace("{{price}}", "2,000")).join("");
+    const files = {
+      "index.html": cards, "cars/index.html": cards, "cars/test001/index.html": detailPage(),
+      "cars/pages/2.json": JSON.stringify(rows), "cars/catalog.json": JSON.stringify(rows),
+    };
+    const entrypoints: Record<string, string> = {};
+    for (const [name, text] of Object.entries(files)) {
+      const hash = createHash("sha256").update(text).digest("hex");
+      entrypoints[name] = hash;
+      await bucket.put(prefix + "objects/" + hash, text, { httpMetadata: {
+        contentType: name.endsWith(".json") ? "application/json" : "text/html; charset=utf-8",
+      }});
+    }
+    const pointer = JSON.stringify({ version: 1, routes: {}, entrypoints });
+    await bucket.put(prefix + "current.json", pointer);
+    const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+    const path = host + "/api/admin/margins";
+    const read = async () => (await app.dispatchFetch(path, { headers })).json() as Promise<{
+      bands: { maxPrice: number; domestic: number; imported: number }[]; editVersion: string | null;
+    }>;
+    const save = (bands: unknown, editVersion: string | null, origin = host) => app.dispatchFetch(path, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json", Origin: origin },
+      body: JSON.stringify({ bands, editVersion }),
+    });
+    const check = async (prices: number[]) => {
+      for (const page of ["/", "/cars/", "/cars/index.html"]) {
+        const response = await app.dispatchFetch(host + page);
+        assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+        const html = await response.text();
+        assert.deepEqual([...html.matchAll(/data-price="(\d+)"/g)].map(m => Number(m[1])), prices.slice(0, 2));
+        assert.deepEqual([...html.matchAll(/class="price">([\d,]+)</g)].map(m => Number(m[1].replaceAll(",", ""))), prices.slice(0, 2));
+      }
+      for (const page of ["/cars/test001/", "/cars/test001/index.html"]) {
+        const html = await (await app.dispatchFetch(host + page)).text();
+        assert.ok(html.includes('class="detail-price">' + prices[1].toLocaleString("ko-KR") + "<small>만 원</small>"), html);
+        assert.ok(html.includes('"price":' + prices[1] * 10000 + ','));
+        assert.ok(!html.includes("20000000") && !html.includes("<예시>"));
+      }
+      for (const page of ["/cars/catalog.json", "/cars/pages/2.json"]) {
+        const result = await app.dispatchFetch(host + page);
+        assert.equal(result.headers.get("Cache-Control"), "private, no-store");
+        assert.deepEqual(await result.json(), rows.map((row, i) => ({...row, price: prices[i]})));
+      }
+    };
+    assert.equal((await app.dispatchFetch(path)).status, 401);
+    assert.equal((await app.dispatchFetch(path, {method: "POST"})).status, 401);
+    const { bands, editVersion } = await read();
+    assert.equal(editVersion, null);
+    await check([2040, 2060, 2061, 5060, 5061, 10060, 10001, 1240]);
+    assert.equal((await save(bands, null, "https://foreign.test")).status, 403);
+    for (const bad of [{domestic: -1}, {imported: 0.1}, {domestic: "3"}, {maxPrice: 5000}, {maxPrice: 0}]) {
+      assert.equal((await save([{ ...bands[0], ...bad }, ...bands.slice(1)], null)).status, 400);
+    }
+    assert.equal((await save([], null)).status, 400);
+    const edited = [{ maxPrice: 2000, domestic: 0, imported: 75 },
+      { maxPrice: 5001, domestic: 30, imported: 65 }, { maxPrice: 10000, domestic: 55, imported: 80 }];
+    assert.equal((await save(edited, null)).status, 200);
+    assert.equal((await save(bands, null)).status, 409);
+    await check([2000, 2075, 2066, 5030, 5031, 10080, 10001, 1200]);
+    const editedVersion = (await read()).editVersion;
+    assert.equal((await save(bands, editedVersion)).status, 200);
+    assert.equal((await save(edited, editedVersion)).status, 409);
+    assert.equal(await (await bucket.get(prefix + "current.json"))!.text(), pointer);
+    assert.equal(await bucket.get("geo-public/approvals.json"), null);
+    assert.equal((await app.dispatchFetch(host + "/geo-public/margins.json")).status, 404);
+    await bucket.put("geo-public/margins.json", '{"version":1,"bands":[]}');
+    assert.equal((await app.dispatchFetch(host + "/cars/")).status, 503);
+    assert.equal((await app.dispatchFetch(host + "/cars/catalog.json")).status, 503);
+  } finally {
+    await app.dispose();
+  }
 });

@@ -490,7 +490,7 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex: none; accen
   #source-view button:last-child { flex: 1.4; }
 }
 
-#disclosure {
+#disclosure, #margins {
   width: min(620px, calc(100% - 24px));
   max-height: 90dvh;
   border: 0;
@@ -498,8 +498,23 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex: none; accen
   padding: clamp(16px, 4vw, 28px);
   color: inherit;
 }
-#disclosure::backdrop { background: #11233880; }
-#disclosure-form { display: block; }
+#disclosure::backdrop, #margins::backdrop { background: #11233880; }
+#disclosure-form, #margin-form { display: block; }
+#margin-editor { min-width: 0; border: 0; padding: 0; margin: 20px 0; }
+#margin-bands { display: grid; gap: 8px; grid-template-columns: 1.25fr 1fr 1fr; }
+#margin-bands > span { color: var(--navy); font-weight: 650; }
+#margin-bands input { width: 100%; text-align: right; padding-inline: 8px; }
+#margin-preview { background: var(--subtle); padding: 14px; margin-top: 18px; border-radius: 10px; }
+#margin-preview > div { display: flex; align-items: center; gap: 6px; margin-block: 10px; }
+#margin-example { width: 105px; }
+#margin-prices { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--action); font-weight: 700; }
+#margin-feedback:not(:empty) { color: #a02a19; margin-bottom: 12px; }
+#margin-result { color: var(--success); }
+#margin-reset { margin-right: auto; }
+@media(max-width:500px) {
+  #margin-reset { width: 100%; }
+  #margin-save { flex: 1; }
+}
 #disclosure-note { color: #4b6072; overflow-wrap: anywhere; }
 #disclosure-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; margin-bottom: 16px; }
 #disclosure-fields label { display: grid; gap: 4px; font-size: 14px; }

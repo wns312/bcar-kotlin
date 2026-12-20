@@ -240,7 +240,35 @@
   <section id="panel-approval" role="tabpanel" aria-labelledby="tab-approval" tabindex="0" hidden>
     <div class="surface" id="approval-review">
       <p>승인 후에도 매매유형·상호, 차량 옵션, 기록부의 연식과 열람 화면, 최근 7일 이내에 확인한 압류·저당 정보가 모두 있어야 공개됩니다.</p>
-      <button type="button" id="edit-business" disabled>공통 사업자·판매자 정보</button>
+      <div class="approval-controls">
+        <button type="button" id="edit-margins" hidden>마진 설정</button>
+        <button type="button" id="edit-business" disabled>공통 사업자·판매자 정보</button>
+        <span id="margin-result" role="status"></span>
+      </div>
+      <dialog id="margins" aria-labelledby="margin-title">
+        <form id="margin-form">
+          <h2 id="margin-title">마진 설정</h2>
+          <p class="hint">수집가에 더할 금액을 만 원 단위로 입력하세요. 저장하면 다음 조회부터 모든 공개 매물에 적용됩니다.</p>
+          <fieldset id="margin-editor" disabled>
+            <legend class="sr-only">수집가별 마진 (만 원)</legend>
+            <div id="margin-bands">
+              <span>수집가 상한</span><span>국산차</span><span>수입차</span>
+            </div>
+            <p class="hint">각 상한을 포함하며 마지막 상한을 넘으면 마진은 0원입니다. 미분류 제조사는 국산차 기준을 따릅니다.</p>
+            <div id="margin-preview">
+              <label for="margin-example">판매가 미리보기</label>
+              <div>수집가 <input id="margin-example" type="number" value="1500" min="1" max="2147483647" aria-label="예시 수집가">만 원</div>
+              <output id="margin-prices" for="margin-example"></output>
+            </div>
+          </fieldset>
+          <p id="margin-feedback" role="alert"></p>
+          <div class="approval-controls">
+            <button type="button" id="margin-reset">기본값 불러오기</button>
+            <button type="button" id="margin-cancel">취소</button>
+            <button type="submit" class="btn primary" id="margin-save">저장 후 즉시 적용</button>
+          </div>
+        </form>
+      </dialog>
       <dialog id="disclosure" aria-labelledby="disclosure-title">
         <form id="disclosure-form">
           <h2 id="disclosure-title"></h2>
@@ -279,7 +307,7 @@
       <p id="approval-feedback" role="status"></p>
       <div class="report-table">
         <table id="approval-candidates" hidden>
-          <thead><tr><th scope="col">선택</th><th scope="col">매물</th><th scope="col">가격</th><th scope="col">사진</th><th scope="col">상태</th><th scope="col">차량 옵션</th></tr></thead>
+          <thead><tr><th scope="col">선택</th><th scope="col">매물</th><th scope="col">수집가 → 판매가</th><th scope="col">사진</th><th scope="col">상태</th><th scope="col">차량 옵션</th></tr></thead>
           <tbody></tbody>
         </table>
       </div>

@@ -1,6 +1,7 @@
 import { fromPublic } from "./preview.ts";
 import defaultBusiness from "./business.json" with { type: "json" };
 import { error, json, readJson } from "./http.ts";
+import { loadMargins, sellingPrice } from "./margins.ts";
 
 const reviewPrefix = "geo-public/review";
 const reviewPointer = "geo-preview/inventory/current.json";
@@ -109,7 +110,7 @@ export async function reviewCandidates(request: Request, bucket: R2Bucket): Prom
   if (!selected || !summary) return json({ ...metadata, groups, source: null, page: 0, pages: 0, candidates: [] });
   const group = await reviewObject<ReviewGroup>(bucket, summary.revision);
   if (group.source !== selected || page >= group.pages.length) return error(400, "invalid_review_filter");
-  const rows = await reviewObject<Candidate[]>(bucket, group.pages[page]);
+  const [rows, { bands }] = await Promise.all([reviewObject<Candidate[]>(bucket, group.pages[page]), loadMargins(bucket)]);
   const candidates = rows.map(({ id, name, priceManwon, photos }) => {
     const direct = data.listings[id];
     const groupApproval = data.groups?.[selected];
@@ -118,7 +119,8 @@ export async function reviewCandidates(request: Request, bucket: R2Bucket): Prom
       : groupApproval === summary.revision ? true : groupApproval ? null : false;
     const seller = data.sellers?.[id];
     const options = seller?.source === selected ? seller.fields.options : null;
-    return { id, name, priceManwon, photoCount: photos.length, approved: status, seller: options ? {options} : null };
+    return { id, name, priceManwon, saleManwon: sellingPrice(priceManwon, name, bands),
+      photoCount: photos.length, approved: status, seller: options ? {options} : null };
   });
   return json({ ...metadata, groups, source: selected, revision: summary.revision, page, pages: group.pages.length, candidates });
 }

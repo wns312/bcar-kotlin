@@ -1,5 +1,6 @@
 import { error, RequestError } from "./http.ts";
 import type { Env } from "./http.ts";
+import { loadMargins, priceResponse } from "./margins.ts";
 
 const previewPrefix = "geo-preview/inventory";
 const publicPrefix = "geo-public/inventory";
@@ -82,9 +83,17 @@ async function fromRelease(
   }
   // Only the viewer pinned in this release is shared. Never follow the preview's current index.
   const viewer = /^reports\/v[a-f0-9]{21}\/index\.html$/.test(key);
-  const object = await bucket.get((viewer ? previewPrefix : prefix) + "/objects/" + objectKey);
+  const priced = !head && prefix === publicPrefix && (
+    /^(?:cars\/(?:[a-z][a-z0-9]{5,23}\/)?)?index\.html$/.test(key) ||
+    /^cars\/(?:catalog|pages\/\d+)\.json$/.test(key)
+  );
+  const [object, margins] = await Promise.all([
+    bucket.get((viewer ? previewPrefix : prefix) + "/objects/" + objectKey),
+    priced ? loadMargins(bucket) : undefined,
+  ]);
   if (!object) throw new RequestError(503, "preview_unavailable");
-  return objectResponse(object, head);
+  const response = await objectResponse(object, head);
+  return margins ? priceResponse(response, key, margins.bands) : response;
 }
 
 async function photoResponse(bucket: R2Bucket, photo: RegExpExecArray, head: boolean): Promise<Response> {
