@@ -207,7 +207,17 @@ def publish_inventory(options, client, bucket):
     from geo_preview_release import retry_connection
     reader = object_reader(client, bucket)
     read_object = lambda key: retry_connection(lambda: reader(key))
+    import hashlib
+    chosen=current_release(client,bucket).pointer["approvalReview"]
+    groups={key:row["revision"] for key,row in chosen.items()}
+    assert all(SOURCE.fullmatch(key) and is_hash(val) for key,val in groups.items())
     group_members = approved_group_members(groups, read_object)
+    assert all(len(group_members[k])==chosen[k]["count"] for k in chosen)
+    print("AUDIT review sources",len(groups),"candidates",sum(len(m) for m in group_members.values()),"individual overrides",len(approvals),"revocations",sum(not x["photos"] for x in approvals.values()))
+    print("AUDIT pinned",hashlib.sha256(json.dumps(groups,sort_keys=True).encode()).hexdigest())
+    print("AUDIT prior",hashlib.sha256(revision.encode()).hexdigest())
+    for source,rows in group_members.items():
+        assert all(PUBLIC_ID.fullmatch(pid) and value["photos"] and all(is_hash(d) for d in value["photos"]) for pid,value in rows.items())
     previous = current_release(client, bucket, prefix=PREFIX)
 
     def check_approvals():
@@ -273,6 +283,8 @@ def publish_inventory(options, client, bucket):
                 n+=1
             assert n==len(published)
             print("AUDIT pages with required fields",n)
+            assert not published.intersection(k for k,v in approvals.items() if not v["photos"])
+            print("AUDIT stable",chosen==current_release(client,bucket).pointer["approvalReview"])
             print(f"Dry run: {before} current, {listing_count} eligible, {reports} ZIP viewers. No changes published.")
             return listing_count
         covers = approved_covers(catalog["listings"], published)

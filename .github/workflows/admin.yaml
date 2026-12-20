@@ -1,5 +1,5 @@
 name: Admin
-run-name: Verify approved inventory and rendered disclosures without publishing
+run-name: Verify the full fixed review set with individual overrides, without publishing
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: bcar-geo-preflight
+  group: bcar-geo-full-preflight
   cancel-in-progress: false
 
 jobs:
