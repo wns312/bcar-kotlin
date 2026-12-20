@@ -452,7 +452,11 @@ class StaticPublisherTest {
             if (mode == "public") {
                 assertEquals("index,follow", home.selectFirst("meta[name=robots]")?.attr("content"))
                 assertTrue("Sitemap: https://example.test/sitemap.xml" in robots)
-                assertTrue("Allow: /" in robots && "Disallow: /admin" in robots && "Disallow: /reports/" in robots)
+                val rules = robots.lines()
+                val allow = rules.indexOf("Allow: /")
+                for (section in listOf("/admin", "/staff", "/api/", "/reports/", "/_geo-")) {
+                    assertTrue(rules.indexOf("Disallow: $section") in 1 until allow)
+                }
                 assertFalse(robots.lines().contains("Disallow: /"))
             } else {
                 assertEquals("noindex,nofollow", home.selectFirst("meta[name=robots]")?.attr("content"))

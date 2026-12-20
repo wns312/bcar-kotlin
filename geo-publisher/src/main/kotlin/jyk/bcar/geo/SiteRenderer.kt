@@ -164,10 +164,11 @@ internal class SiteRenderer(
 
     fun robots(): String = buildString {
         appendLine("User-agent: *")
-        appendLine("Allow: /")
+        // Some crawlers stop at the first match. Put specific rules first.
         for (path in listOf("/admin", "/staff", "/api/", "/reports/", "/_geo-")) {
             appendLine("Disallow: $path")
         }
+        appendLine("Allow: /")
         appendLine()
         appendLine("Sitemap: ${canonical("sitemap.xml")}")
     }
