@@ -172,6 +172,11 @@ def main():
     _, _, client, bucket = connect_storage(
         options.region, options.cars_table, options.reference_table, options.r2_secret, for_writes=not options.dry_run,
     )
+    def readonly(model, **kwargs):
+        if model.name not in ("GetObject","HeadObject"):
+            raise RuntimeError("Read-only preflight")
+    client.meta.events.register("before-call.s3", readonly)
+    assert options.dry_run
     publish_inventory(options, client, bucket)
 
 
@@ -199,7 +204,9 @@ def publish_inventory(options, client, bucket):
             print("Could not record publication progress.", flush=True)
 
     progress("checking")
-    read_object = object_reader(client, bucket)
+    from geo_preview_release import retry_connection
+    reader = object_reader(client, bucket)
+    read_object = lambda key: retry_connection(lambda: reader(key))
     group_members = approved_group_members(groups, read_object)
     previous = current_release(client, bucket, prefix=PREFIX)
 
@@ -253,6 +260,19 @@ def publish_inventory(options, client, bucket):
         if dry_run:
             check_approvals()
             before = (previous.pointer or {}).get("listingCount", 0)
+            prior=set(released_json(client,bucket,previous,"_geo-listings.json",prefix=PREFIX))
+            print("AUDIT retained",len(prior & published),"held",len(prior-published),"new",len(published-prior))
+            n=0
+            for row in catalog["listings"]:
+                if row["publicId"] not in published: continue
+                detail=(output/"cars"/row["publicId"]/"index.html").read_text()
+                if not ("연식</dt><dd>"+str(row["modelYear"])+"년식" in detail and 'class="vehicle-options"' in detail
+                    and all("<dt>"+k+"</dt><dd>" in detail for k in ["제시신고번호","자동차등록번호","매매유형","압류","저당","상사 전화","상사 주소","매매사업조합","조합 전화","조합 주소","매매종사원","사원증번호"])
+                    and (row["seller"]["trade"]=="직접매도" or "<dt>판매상사</dt><dd>" in detail)):
+                    raise RuntimeError("Missing required label in rendered HTML")
+                n+=1
+            assert n==len(published)
+            print("AUDIT pages with required fields",n)
             print(f"Dry run: {before} current, {listing_count} eligible, {reports} ZIP viewers. No changes published.")
             return listing_count
         covers = approved_covers(catalog["listings"], published)
