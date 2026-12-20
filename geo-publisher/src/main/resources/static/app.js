@@ -661,6 +661,42 @@
     }
   }
 
+  const optionList = select('.vehicle-options');
+  const optionToggle = select('.options-toggle');
+  if (optionList && optionToggle) {
+    const items = [...optionList.children];
+    let overflow = [];
+    let expanded = false;
+
+    function showOptions() {
+      for (const item of overflow) item.hidden = !expanded;
+      optionToggle.hidden = !overflow.length;
+      optionToggle.setAttribute('aria-expanded', String(expanded));
+      optionToggle.querySelector('span').textContent = expanded ? '접기' : '더보기';
+    }
+
+    function measureOptions() {
+      // Measure complete flex rows, including chips hidden at the previous width.
+      for (const item of overflow) item.hidden = false;
+      const rows = new Set();
+      const fourthRow = items.findIndex(item => rows.add(item.offsetTop).size > 3);
+      overflow = fourthRow < 0 ? [] : items.slice(fourthRow);
+      showOptions();
+    }
+
+    optionToggle.addEventListener('click', () => {
+      expanded = !expanded;
+      showOptions();
+    });
+    measureOptions();
+    document.fonts?.ready.then(measureOptions);
+    if ('ResizeObserver' in window) {
+      new ResizeObserver(measureOptions).observe(select('.options-heading'));
+    } else {
+      window.addEventListener('resize', measureOptions);
+    }
+  }
+
   // Runs only in the opaque sandbox. Images and the issuer's markings can change the page height after load.
   function measureInspection() {
     document.documentElement.style.overflow = 'hidden';

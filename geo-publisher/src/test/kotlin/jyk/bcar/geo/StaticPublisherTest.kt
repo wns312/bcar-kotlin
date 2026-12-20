@@ -98,6 +98,17 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `vehicle options remain readable in full before the browser measures the rows`() {
+        val options = (1..45).map { "차량 옵션 $it" }
+        val catalog = CatalogProjector().project(CatalogInput(site, listOf(approved.copy(options = options))))
+        val detail = Jsoup.parse(SiteRenderer(catalog, jacksonObjectMapper()).detail(catalog.listings.single()))
+        val button = detail.select("button.options-toggle[hidden][aria-expanded=false]").single()
+        assertEquals("더보기", button.text())
+        val region = requireNotNull(detail.getElementById(button.attr("aria-controls")))
+        assertEquals(options, region.select(".vehicle-options li:not([hidden])").eachText())
+    }
+
+    @Test
     fun `publishes a separate home with public listings separate from the hero and a root canonical URL`() {
         val candidates = (1..4).map { index ->
             approved.copy(publicId = "car42$index", verifiedAt = "2026-12-03T0$index:00:00Z")

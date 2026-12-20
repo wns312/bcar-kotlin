@@ -1248,12 +1248,15 @@ footer p span {
   scroll-margin-top: 18px;
 }
 
-.inspection-report summary {
+.options-heading,.inspection-report summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   min-height: 44px;
+}
+
+.inspection-report summary {
   cursor: pointer;
   list-style: none;
 }
@@ -1267,7 +1270,7 @@ footer p span {
   outline-offset: 3px;
 }
 
-.inspection-toggle {
+.options-toggle,.inspection-toggle {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1282,6 +1285,7 @@ footer p span {
   display: none;
 }
 
+.options-toggle[aria-expanded="true"] svg,
 .inspection-report[open] .inspection-toggle svg {
   transform: rotate(180deg);
 }
@@ -1335,7 +1339,7 @@ footer p span {
   margin: 0 0 15px;
 }
 
-.inspection-report summary h2 {
+.options-heading h2,.inspection-report summary h2 {
   margin: 0;
 }
 
@@ -1364,6 +1368,19 @@ footer p span {
 .spec-table dd {
   margin: 0;
   font-weight: 630;
+}
+
+.options-heading {
+  margin-bottom: 10px;
+}
+
+.options-toggle {
+  min-height: 44px;
+  padding: 0 0 0 12px;
+}
+
+.options-toggle:hover {
+  color: var(--action);
 }
 
 .vehicle-options {
