@@ -1,0 +1,15 @@
+{
+  "id": "/staff/",
+  "name": "BCAR 담당자",
+  "short_name": "BCAR",
+  "lang": "ko",
+  "start_url": "/staff/#/inbox",
+  "scope": "/staff/",
+  "display": "standalone",
+  "background_color": "#f7f8f8",
+  "theme_color": "#152638",
+  "icons": [
+    { "src": "/assets/bcar-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/assets/bcar-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

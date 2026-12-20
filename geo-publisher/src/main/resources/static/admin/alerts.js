@@ -11,5 +11,5 @@ self.addEventListener('push', event => {
 
 self.addEventListener('notificationclick', event => {
   event.notification.close();
-  event.waitUntil(clients.openWindow('/admin/#/inbox'));
+  event.waitUntil(clients.openWindow(new URL('./#/inbox', self.registration.scope).href));
 });

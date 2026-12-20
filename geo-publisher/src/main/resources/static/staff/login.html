@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>관리자 로그인 | BCAR</title>
+  <link rel="manifest" href="/assets/staff.webmanifest">
+  <link rel="apple-touch-icon" href="/assets/bcar-192.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/assets/staff.css">
+  <script src="/staff/login.js" defer></script>
+</head>
+<body class="sign-in">
+  <main>
+    <a class="brand" href="/" aria-label="BCAR 홈"><span class="brand-mark" aria-hidden="true"><i></i><i></i></span><span class="wordmark">BCAR</span></a>
+    <section class="account-card">
+      <h1>관리자 로그인</h1>
+      <p>발급받은 담당자 계정으로 로그인하세요.</p>
+      <form id="login" method="post" action="/staff/login">
+        <label>아이디<input name="username" required maxlength="32" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="아이디 입력"></label>
+        <label>비밀번호<input name="password" type="password" required maxlength="128" autocomplete="current-password" placeholder="비밀번호 입력"></label>
+        <p id="notice" role="alert"></p>
+        <button class="btn primary" type="submit">로그인</button>
+      </form>
+      <div class="or">또는</div>
+      <a id="email-login" class="btn secondary" href="/admin/">이메일 인증으로 로그인</a>
+    </section>
+    <p class="help">계정 발급이나 비밀번호 재설정은 관리자에게 요청해 주세요.</p>
+  </main>
+</body>
+</html>

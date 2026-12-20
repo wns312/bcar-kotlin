@@ -1,3 +1,4 @@
+import { staffActor, staffSession } from "../src/staff.ts";
 import { recordAgent } from "../src/agents.ts";
 import { protectAdminPage, verifyAdmin } from "../src/access.ts";
 import { error, isSiteOrigin, RequestError, serve } from "../src/http.ts";
@@ -10,6 +11,27 @@ const readableSections = /^\/(cars|reports|photos|assets)(?:\/|$)/;
 async function serveProduction(request: Request, env: Env, next: () => Promise<Response>, waitUntil: ExecutionContext["waitUntil"]): Promise<Response> {
   if (!isSiteOrigin(request, env)) return error(404, "not_found");
   const path = new URL(request.url).pathname;
+  if (path === "/staff" || path.startsWith("/staff/")) {
+    if (env.GEO_PUBLIC_LIVE !== "true") return error(404, "not_found");
+    if (path.startsWith("/staff/api/")) return next();
+    if (path === "/staff/login" || path === "/staff/logout") return staffSession(request, env, path === "/staff/logout");
+    if (request.method !== "GET" && request.method !== "HEAD") return error(405, "method_not_allowed");
+    if (path === "/staff") return new Response(null, { status: 308, headers: { Location: "/staff/" } });
+    let asset: string;
+    if (path === "/staff/login.js") asset = path;
+    else if (path === "/staff/") asset = await staffActor(request, env) ? "/staff/dashboard.html" : "/staff/login.html";
+    else {
+      const files = new Map([
+        ["/staff/admin.js", "/admin.js"], ["/staff/admin.css", "/admin.css"], ["/staff/alerts.js", "/admin/alerts.js"],
+      ]);
+      const file = files.get(path);
+      if (!file) return error(404, "not_found");
+      if (!await staffActor(request, env)) return error(401, "login_required");
+      asset = file;
+    }
+    const result = await fromPublic(env.GEO_PUBLIC_BUCKET, asset, request.method === "HEAD");
+    return result ? protectAdminPage(result) : error(503, "staff_unavailable");
+  }
   const adminPage = path === "/admin" || path.startsWith("/admin/") || path === "/admin.js" || path === "/admin.css";
   if (env.GEO_PUBLIC_LIVE !== "true" || adminPage) await verifyAdmin(request, env);
   if (path.startsWith("/api/")) return next();

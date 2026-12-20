@@ -524,3 +524,15 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex: none; accen
 @media(max-width:670px) {
   #push-toggle { width: 100%; }
 }
+
+.portal-tools { margin-left:auto; display:flex; align-items:center; gap:8px; flex:none; }
+.portal-tools [hidden] { display:none; }
+#staff-logout { background:white; }
+@media (max-width: 1100px) {
+  .portal-tools { gap:4px; }
+  .portal-tools .header-contact { padding-inline:8px; font-size:13px; }
+}
+@media (max-width: 390px) {
+  .portal-tools .header-contact { padding-inline:6px; font-size:12px; }
+  .portal-tools .icon, .dashboard .brand-role { display:none; }
+}

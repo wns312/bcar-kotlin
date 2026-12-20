@@ -128,8 +128,17 @@ internal class StaticPublisher(
                     privateR2 -> "review"
                     else -> "local"
                 }
-                val admin = resource("static/admin/index.html").bufferedReader().use { it.readText() }
-                writeText(stage, "admin/index.html", admin.replace("{{inventoryMode}}", mode))
+                val admin = resource("static/admin/index.html")
+                    .bufferedReader()
+                    .use { it.readText() }
+                    .replace("{{inventoryMode}}", mode)
+                writeText(stage, "admin/index.html", admin.replace("{{portal}}", "admin").replace("{{files}}", "/"))
+                if (publicR2) {
+                    writeText(stage, "staff/dashboard.html", admin.replace("{{portal}}", "staff").replace("{{files}}", "/staff/"))
+                    for (file in staffAssets) {
+                        copy(stage, file, resource("static/$file"))
+                    }
+                }
                 for (file in pagesAssets) {
                     copy(stage, file, resource("static/$file"))
                 }
@@ -186,6 +195,14 @@ internal class StaticPublisher(
     private companion object {
         val archivedFile = Regex("[a-f0-9]{64}\\.(jpg|png|webp)")
         val staticAssets = listOf("styles.css", "app.js", "assets/pretendard.woff2", "assets/pretendard-license.txt")
+        val staffAssets = listOf(
+            "staff/login.html",
+            "staff/login.js",
+            "admin/accounts.html",
+            "admin/accounts.js",
+            "assets/staff.css",
+            "assets/staff.webmanifest",
+        )
         val pagesAssets = listOf(
             "_routes.json",
             "admin.js",

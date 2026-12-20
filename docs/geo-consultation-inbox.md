@@ -62,6 +62,21 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 - D1 대시보드의 **Analytics**에서 `rowsRead`, `rowsWritten`, 저장 크기를 확인한다. Functions는 프로젝트 **Functions**와 계정 Workers 사용량을 확인한다. 무료 한도는 확인일 기준 Functions와 Workers 합산 일 10만 요청, D1 일 500만 읽기·10만 쓰기 행, 무료 DB당 500MB다. 인덱스 유지에도 쓰기 행이 발생한다. 대시보드는 기간으로 인덱싱된 이벤트 원장에 직접 집계하므로 실제 트래픽에서 읽기량을 확인한다. [Pages Functions 요금](https://developers.cloudflare.com/pages/functions/pricing/) · [D1 요금](https://developers.cloudflare.com/d1/platform/pricing/) · [D1 한도](https://developers.cloudflare.com/d1/platform/limits/) · [D1 Analytics](https://developers.cloudflare.com/d1/observability/metrics-analytics/)
 - 운영 개인정보 안내, 고객 문의의 보관·삭제 절차와 방문 이벤트 보관 기간을 확정한다. 첫 버전은 방문 원장에서 조회하며 집계 보관과 자동 정리는 다음 운영 연결에 포함한다. 향후 메일 알림은 발송 도메인과 담당자가 확정된 뒤 별도 큐 또는 아웃박스로 연결한다. 실제 접수 트랜잭션의 성공 여부와 알림 재시도는 독립적으로 다루며, 알림에는 관리자 화면으로 이동할 수 있는 최소 정보만 제공한다.
 
+## 담당자 로그인과 계정 관리
+
+[관리자 로그인](https://bcarmotors.com/staff/)에서 발급된 아이디와 비밀번호를 입력하거나 기존 이메일 인증을 선택한다. [기존 관리자 홈](https://bcarmotors.com/admin/)은 계속 Cloudflare Access 이메일 인증을 사용한다. 두 방식 모두 문의 처리, 방문 분석, 매물 공개 상태 관리와 기기별 푸시 알림을 지원한다.
+
+- 이메일 인증 관리자가 [계정 관리](https://bcarmotors.com/admin/accounts.html)에서 담당자별로 **계정 추가**를 누른다. 신뢰하는 담당자에게만 발급한다. 계정 소유자는 고객 연락처를 조회하고 매물 공개 상태를 변경할 수 있다.
+- 아이디는 영문·숫자로 시작하는 3~32자이며 점, 밑줄, 하이픈을 허용한다. 대소문자는 구분하지 않는다. 비밀번호는 12~128자로 설정한다. 비밀번호를 소스나 대화에 남기지 않는다.
+- 아이디 로그인 세션은 12시간 동안 유지된다. 로그아웃은 현재 세션을 종료한다. 푸시 알림은 기기에 남으므로 공용 기기에서 켜지 않는다. 관리자가 비밀번호를 재설정하거나 계정을 삭제하면 해당 계정의 모든 세션과 푸시 등록이 해제된다. 재설정 후 알림을 받으려면 다시 로그인해 푸시를 켠다.
+- 아이디 로그인으로 푸시를 받을 때는 [담당자 문의함](https://bcarmotors.com/staff/#/inbox)에서 기기를 등록한다. 알림을 누르면 해당 로그인 방식의 문의함이 열린다.
+
+### 운영 구성
+
+1. 운영 D1에 [계정과 세션 마이그레이션](../geo-publisher/pages/migrations/0006_staff.sql)을 한 번 적용한다. 초기 계정은 없다. 서버에서 무작위 32바이트 이상으로 만든 `STAFF_PASSWORD_PEPPER`를 운영 Pages에 암호화된 비밀값으로 보관한다. 재배포 시 그대로 유지한다. 값을 잃으면 계정별 비밀번호 재설정이 필요하다.
+2. Pages Functions, 전송 Worker와 정적 화면을 배포한다. 이메일 관리자 경로 `/admin/`과 `/api/admin/`의 Access 보호 및 JWT 검증을 유지한다. 운영 호스트의 `/staff`와 `/staff/*`만 새 로그인 경로로 연결한다. 이 경로에서는 Pages가 로그인 세션을 검증하며 계정 관리 API는 제공하지 않는다. 변경을 철회할 때는 먼저 이 두 경로의 Access 예외를 제거한다.
+3. 로그인 시도는 10분 동안 아이디당 8회, IP당 25회로 제한된다. 본인 확인에 성공하면 아이디별 횟수는 초기화된다. 쿠키, 비밀값, 비밀번호, 구독 주소를 로그로 출력하지 않는다.
+
 ## 알림 전송 환경
 
 문자와 웹 푸시 모두 외부 전송 중 리디렉션이 발생하면 요청을 중단한다. 두 Worker의 호환성 날짜 `2026-12-06`에서는 `fetch_redirect_error` 플래그를 켜야 정상 전송할 수 있다. [문자 설정](../deploy/cloudflare/geo-consultation-sms/wrangler.jsonc)과 [푸시 설정](../geo-publisher/pages/wrangler.push.jsonc)에는 로컬 검증용 D1 식별자가 들어 있다. 운영 설정을 변경할 때는 기존 데이터베이스 연결과 비밀값을 유지한다.
@@ -88,7 +103,7 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 
 ## 관리자 웹 푸시
 
-문자와 웹 푸시를 각각 켜거나 함께 사용할 수 있다. 푸시는 [관리자 문의함](https://bcarmotors.com/admin/#/inbox)에서 담당자가 직접 등록한 기기로만 보낸다. 기존 문의는 등록할 때 제외한다. 알림에는 새 상담 건수만 표시하며, 누르면 로그인으로 보호된 문의함이 열린다.
+문자와 웹 푸시를 각각 켜거나 함께 사용할 수 있다. 푸시는 [이메일 관리자 문의함](https://bcarmotors.com/admin/#/inbox) 또는 [담당자 문의함](https://bcarmotors.com/staff/#/inbox)에서 직접 등록한 기기로만 보낸다. 기존 문의는 등록할 때 제외한다. 알림에는 새 상담 건수만 표시하며, 누르면 로그인으로 보호된 문의함이 열린다.
 
 - 아이폰은 iOS 16.4 이상에서 Safari로 문의함을 열고 **공유 → 홈 화면에 추가**를 선택한다. 홈 화면의 BCAR 아이콘을 눌러 로그인한 뒤 **푸시 알림 켜기 → 허용**을 누른다.
 - 안드로이드는 Chrome에서 문의함을 열고 **푸시 알림 켜기 → 허용**을 누른다. 휴대폰마다 한 번씩 설정한다.

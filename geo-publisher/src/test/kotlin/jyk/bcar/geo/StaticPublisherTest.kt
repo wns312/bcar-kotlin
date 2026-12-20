@@ -445,6 +445,14 @@ class StaticPublisherTest {
             val page = Jsoup.parse(output.resolve("admin/index.html").readText())
             assertEquals(mode, page.body().attr("data-inventory"))
             assertEquals(listOf("/styles.css", "/admin.css"), page.select("link[rel=stylesheet]").eachAttr("href"))
+            assertEquals("/admin.js", page.selectFirst("script[src]")?.attr("src"))
+            assertEquals(mode == "public", output.resolve("staff/login.html").exists())
+            if (mode == "public") {
+                val staff = Jsoup.parse(output.resolve("staff/dashboard.html").readText())
+                assertEquals("/staff/admin.js", staff.selectFirst("script[src]")?.attr("src"))
+                assertEquals("/assets/staff.webmanifest", staff.selectFirst("link[rel=manifest]")?.attr("href"))
+                assertTrue(output.resolve("admin/accounts.html").exists())
+            }
             val tabs = page.select("[role=tablist] [role=tab]")
             assertEquals("tab-reports", tabs.filter { it.attr("aria-selected") == "true" }.single().id())
             assertEquals("panel-reports", page.select("[role=tabpanel]:not([hidden])").single().id())

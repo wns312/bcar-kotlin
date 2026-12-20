@@ -29,9 +29,10 @@ async function deliver(env: Bindings, device: Device, claim: string, latest: num
   const { endpoint, actor, auth, p256dh } = device;
   const remove = () => db.prepare("DELETE FROM consultation_push_devices WHERE endpoint=? AND claim=?")
     .bind(endpoint, claim).run();
-  if (!pushEndpoint(endpoint) || !env.ACCESS_ADMIN_EMAILS.split(",").some(a => a.trim().toLowerCase() === actor)) {
-    return remove();
-  }
+  const allowed = actor.startsWith("staff:")
+    ? await db.prepare("SELECT 1 FROM staff_accounts WHERE id=?").bind(actor).first()
+    : env.ACCESS_ADMIN_EMAILS.split(",").some(a => a.trim().toLowerCase() === actor);
+  if (!pushEndpoint(endpoint) || !allowed) return remove();
   const count = await db.prepare("SELECT COUNT(*) AS total FROM consultations WHERE id>? AND id<=?")
     .bind(device.last_id, latest).first<number>("total");
   let status = 0;

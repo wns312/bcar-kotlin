@@ -64,12 +64,15 @@ test("one inbox can alert two opted-in browsers and both SMS recipients independ
   const db = (await mf.getBindings(pushWorker.name)).GEO_DB as D1Database;
   await db.prepare("CREATE TABLE consultations (id INTEGER PRIMARY KEY)").run();
   await db.prepare(readFileSync("migrations/0005_push.sql", "utf8")).run();
+  const staff = "staff:" + crypto.randomUUID();
+  await db.prepare("CREATE TABLE staff_accounts (id TEXT PRIMARY KEY)").run();
+  await db.prepare("INSERT INTO staff_accounts VALUES (?)").bind(staff).run();
   const outbox = readFileSync(sms + "outbox.sql", "utf8").split(/;\s*\n(?=CREATE )/);
   await db.batch(outbox.map(q => db.prepare(q)));
   for (const endpoint of ["https://web.push.apple.com/local", "https://fcm.googleapis.com/fcm/send/local"]) {
     const device = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
     await db.prepare("INSERT INTO consultation_push_devices(endpoint,actor,p256dh,auth,last_id) VALUES(?,?,?,?,0)")
-      .bind(endpoint, actor, await raw(device.publicKey), Buffer.alloc(16, 1).toString("base64url")).run();
+      .bind(endpoint, endpoint.includes("apple.com") ? staff : actor, await raw(device.publicKey), Buffer.alloc(16, 1).toString("base64url")).run();
   }
   await db.prepare("INSERT INTO consultations VALUES(1),(2)").run();
   const workers = await Promise.all([mf.getWorker(pushWorker.name), mf.getWorker(smsWorker.name)]);

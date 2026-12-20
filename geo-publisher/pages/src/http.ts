@@ -3,6 +3,7 @@ export interface Env {
   GEO_DB?: D1Database;
   GEO_INBOX_ENABLED?: string;
   GEO_PUSH_PUBLIC_KEY?: string;
+  STAFF_PASSWORD_PEPPER?: string;
   GEO_EVENTS_ENABLED?: string;
   GEO_PUBLIC_ORIGIN?: string;
   GEO_PREVIEW_BUCKET?: R2Bucket;

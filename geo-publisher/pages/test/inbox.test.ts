@@ -63,7 +63,7 @@ before(async () => {
   await migrate(db);
 });
 
-async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql", "0004_acquisition.sql", "0005_push.sql"]) {
+async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql", "0004_acquisition.sql", "0005_push.sql", "0006_staff.sql"]) {
   for (const file of files) {
     const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8");
     const statements = sql.replace(/^--.*$/gm, "").trim().split(/;\s*\n(?=CREATE |DROP |ALTER |INSERT )/);
@@ -732,4 +732,101 @@ test("acquisition separates referrals, tagged campaigns and AI links from crawle
     assert.equal((await runtime.dispatchFetch(path + "&" + invalid, { headers })).status, 400);
   }
   for (const secret of [inquiry.contact, inquiry.message]) assert.ok(!JSON.stringify(route).includes(secret));
+});
+
+test("email owners manage accounts while staff sessions provide scoped dashboard, inbox and push access", async t => {
+  const production = new Miniflare(convertV4MiniflareOptions({
+    modules: true, modulesRoot: temporary, scriptPath: join(temporary, "index.js"),
+    cf: false, compatibilityDate: "2026-12-06",
+    r2Buckets: { GEO_PUBLIC_BUCKET: "staff-test-bucket" },
+    d1Databases: { GEO_DB: "00000000-0000-4000-8000-000000000045" },
+    bindings: {
+      ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: application, ACCESS_ADMIN_EMAILS: adminEmail,
+      STAFF_PASSWORD_PEPPER: crypto.randomUUID(), GEO_PUSH_PUBLIC_KEY: "test-public-key",
+      GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true",
+    },
+    outboundService: () => Response.json({ keys: [publicJwk] }),
+    serviceBindings: { ASSETS: () => new Response("not found", { status: 404 }) },
+  }));
+  t.after(() => production.dispose());
+  const db = (await production.getBindings()).GEO_DB as D1Database;
+  await migrate(db);
+  const bucket = await production.getR2Bucket("GEO_PUBLIC_BUCKET");
+  const prefix = "geo-public/inventory/";
+  const entrypoints = {};
+  for (const file of ["staff/login.html", "staff/dashboard.html", "admin.js", "admin/index.html", "admin/alerts.js"]) {
+    const key = createHash("sha256").update(file).digest("hex");
+    entrypoints[file] = key;
+    await bucket.put(prefix + "objects/" + key, file);
+  }
+  await bucket.put(prefix + "current.json", JSON.stringify({ version: 1, routes: {}, entrypoints }));
+  const owner = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const url = "/api/admin/accounts";
+  const get = (path, headers = {}) => production.dispatchFetch(host + path, { headers });
+  const send = (path, body, headers = {}, origin = host) => production.dispatchFetch(host + path, {
+    method: "POST", headers: { ...headers, Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const user = { username: "First.Staff", password: crypto.randomUUID() };
+  const login = (credentials = user) => send("/staff/login", credentials);
+  const list = async () => (await (await get(url, owner)).json()).accounts;
+  const signIn = async (credentials = user) => {
+    const response = await login(credentials);
+    assert.equal(response.status, 200);
+    const header = response.headers.get("Set-Cookie")!;
+    assert.match(header, /^__Host-bcar-staff=.+; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=43200$/);
+    return { Cookie: header.split(";")[0] };
+  };
+  assert.equal(await (await get("/staff/")).text(), "staff/login.html");
+  for (const path of ["/staff/admin.js", "/staff/alerts.js", "/staff/api/consultations", "/staff/api/approvals", url]) {
+    assert.equal((await get(path)).status, 401, path);
+  }
+  assert.equal((await get("/staff/dashboard.html")).status, 404);
+  assert.equal((await get("/admin/", owner)).status, 200);
+  assert.equal((await send(url, { ...user, action: "create" })).status, 401);
+  assert.equal((await send(url, { ...user, action: "create" }, owner, "https://other.test")).status, 403);
+  assert.equal((await send(url, { ...user, password: "short", action: "create" }, owner)).status, 400);
+  assert.equal((await send(url, { ...user, action: "create" }, owner)).status, 201);
+  assert.equal((await send(url, { ...user, action: "create" }, owner)).status, 409);
+  const [account] = await list();
+  assert.deepEqual(Object.keys(account).sort(), ["id", "updatedAt", "username"]);
+  assert.equal(account.username, "first.staff");
+  const record = await db.prepare("SELECT * FROM staff_accounts").first();
+  assert.equal(JSON.stringify(record).includes(user.password), false);
+  assert.equal((await send("/staff/login", user, {}, "https://other.test")).status, 403);
+  assert.equal((await login({ ...user, password: "wrong" })).status, 401);
+  const first = await signIn();
+  assert.equal(await (await get("/staff/", first)).text(), "staff/dashboard.html");
+  assert.equal(await (await get("/staff/alerts.js", first)).text(), "admin/alerts.js");
+  assert.equal((await get("/staff/api/consultations", first)).status, 200);
+  assert.equal((await get("/staff/api/events", first)).status, 200);
+  assert.equal((await get("/staff/api/approvals?status", first)).status, 200);
+  assert.equal((await get("/admin/", first)).status, 401);
+  assert.equal((await get(url, first)).status, 401);
+  assert.equal((await get("/staff/api/accounts", first)).status, 404);
+  const device = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const sub = { action: "subscribe", endpoint: "https://web.push.apple.com/test",
+    auth: Buffer.alloc(16, 2).toString("base64url"),
+    p256dh: Buffer.from(await crypto.subtle.exportKey("raw", device.publicKey)).toString("base64url") };
+  assert.equal((await send("/staff/api/push", sub, first)).status, 200);
+  assert.equal(await db.prepare("SELECT actor FROM consultation_push_devices").first("actor"), account.id);
+  const second = await signIn();
+  assert.equal((await send("/staff/logout", {}, first)).status, 200);
+  assert.equal((await get("/staff/api/consultations", first)).status, 401);
+  assert.equal((await get("/staff/api/consultations", second)).status, 200);
+  const changed = { ...user, password: crypto.randomUUID() };
+  assert.equal((await send(url, { ...account, ...changed, action: "reset" }, owner)).status, 200);
+  assert.equal((await get("/staff/api/consultations", second)).status, 401);
+  assert.equal(await db.prepare("SELECT count(*) AS n FROM consultation_push_devices").first("n"), 0);
+  assert.equal((await login()).status, 401);
+  const third = await signIn(changed);
+  assert.equal((await send(url, { ...account, action: "delete" }, owner)).status, 409);
+  await db.prepare("UPDATE staff_sessions SET expires_at=0").run();
+  assert.equal((await get("/staff/api/consultations", third)).status, 401);
+  const last = await signIn(changed);
+  assert.equal((await send(url, { ...(await list())[0], action: "delete" }, owner)).status, 200);
+  assert.equal((await get("/staff/api/consultations", last)).status, 401);
+  assert.equal((await list()).length, 0);
+  for (let i = 0; i < 8; i++) assert.equal((await login(changed)).status, 401);
+  assert.equal((await login(changed)).status, 429);
+  assert.equal((await get("/admin/", owner)).status, 200);
 });

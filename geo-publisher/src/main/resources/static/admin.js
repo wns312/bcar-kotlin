@@ -43,8 +43,28 @@
     return node;
   }
 
+  const staff = location.pathname === '/staff/';
+  const portal = staff ? '/staff/' : '/admin/';
+  $('#account-admin').hidden = staff || document.body.dataset.inventory !== 'public';
+  $('#staff-logout').hidden = !staff;
+  $('#staff-logout').addEventListener('click', async event => {
+    event.currentTarget.disabled = true;
+    try {
+      const response = await fetch('/staff/logout', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}',
+      });
+      if (!response.ok) throw new Error();
+      location.replace('/staff/');
+    } catch {
+      $('#staff-logout').disabled = false;
+      alert('로그아웃하지 못했습니다. 연결을 확인하고 다시 시도해 주세요.');
+    }
+  });
+  if (staff) window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+
   async function api(path, options = {}) {
-    const response = await fetch('/api/admin/' + path, {cache: 'no-store', ...options});
+    const response = await fetch((staff ? '/staff/api/' : '/api/admin/') + path, {cache: 'no-store', ...options});
+    if (staff && response.status === 401) location.reload();
     if (!response.ok) throw response.status;
     return response.json();
   }
@@ -1082,7 +1102,7 @@
       try {
         const config = await api('push');
         publicKey = Uint8Array.from(atob(config.publicKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-        await navigator.serviceWorker.register('/admin/alerts.js', {scope: '/admin/'});
+        await navigator.serviceWorker.register(portal + 'alerts.js', {scope: portal});
         registration = await navigator.serviceWorker.ready;
         subscription = await registration.pushManager.getSubscription();
         const on = subscription && (await update('status', subscription)).enabled;

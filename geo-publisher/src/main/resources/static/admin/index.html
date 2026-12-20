@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <title>BCAR 관리자 대시보드</title>
-  <link rel="manifest" href="/assets/admin.webmanifest">
+  <link rel="manifest" href="/assets/{{portal}}.webmanifest">
   <link rel="apple-touch-icon" href="/assets/bcar-192.png">
   <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/admin.css">
-  <script src="/admin.js" defer></script>
+  <link rel="stylesheet" href="{{files}}admin.css">
+  <script src="{{files}}admin.js" defer></script>
 </head>
 <body class="dashboard" data-inventory="{{inventoryMode}}">
 <a class="skip" href="#main">본문 바로가기</a>
@@ -30,7 +30,7 @@
 </svg>
 <header class="site-header">
   <div class="wrap header-inner">
-    <a class="brand" href="/admin/" aria-label="BCAR 관리자 홈">
+    <a class="brand" href="/{{portal}}/" aria-label="BCAR 관리자 홈">
       <span class="brand-mark" aria-hidden="true"><i></i><i></i></span><span class="wordmark">BCAR</span><span class="brand-role">관리자</span>
     </a>
     <nav role="tablist" aria-label="관리 메뉴">
@@ -41,7 +41,11 @@
       <a id="tab-approval" href="#/approval" role="tab" aria-controls="panel-approval" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-car"/></svg>매물 승인</a>
       <a id="tab-photos" href="#/photos" role="tab" aria-controls="panel-photos" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>사진 검수</a>
     </nav>
-    <a class="header-contact" href="/" target="_blank" rel="noopener">고객 화면<svg class="icon" aria-hidden="true"><use href="#i-out"/></svg><span class="sr-only">새 탭</span></a>
+    <div class="portal-tools">
+      <a class="header-contact" id="account-admin" href="/admin/accounts.html" hidden>계정 관리</a>
+      <button class="header-contact" id="staff-logout" type="button" hidden>로그아웃</button>
+      <a class="header-contact" href="/" target="_blank" rel="noopener">고객 화면<svg class="icon" aria-hidden="true"><use href="#i-out"/></svg><span class="sr-only">새 탭</span></a>
+    </div>
   </div>
 </header>
 <main id="main" class="wrap" tabindex="-1">
