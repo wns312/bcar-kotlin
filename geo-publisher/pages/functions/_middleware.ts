@@ -1,3 +1,4 @@
+import { indexNowKey } from "../src/indexnow.ts";
 import { staffActor, staffSession } from "../src/staff.ts";
 import { recordAgent } from "../src/agents.ts";
 import { protectAdminPage, verifyAdmin } from "../src/access.ts";
@@ -37,6 +38,12 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
   if (env.GEO_PUBLIC_LIVE !== "true" || adminPage) await verifyAdmin(request, env);
   if (path.startsWith("/api/")) return next();
   if (request.method !== "GET" && request.method !== "HEAD") return error(405, "method_not_allowed");
+  if (env.GEO_PUBLIC_LIVE === "true" && path === `/${indexNowKey}.txt`) {
+    return new Response(request.method === "HEAD" ? null : indexNowKey, { headers: {
+      "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=300",
+      "X-Robots-Tag": "noindex", "X-Content-Type-Options": "nosniff",
+    } });
+  }
   if (!adminPage && !readableFiles.has(path) && !readableSections.test(path)) return error(404, "not_found");
   const asset = await fromPublic(env.GEO_PUBLIC_BUCKET, path, request.method === "HEAD");
   if (!asset) return error(503, "inventory_unavailable");

@@ -1,3 +1,4 @@
+import { indexNowKey } from "../src/indexnow.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -151,6 +152,11 @@ test("production routes use only the approved release and restrict admin access"
       await bucket.put(`${prefix}/current.json`, JSON.stringify({ version: 1, routes, entrypoints }));
     };
     await switchRelease(true);
+    const proof = await production.dispatchFetch(host + "/" + indexNowKey + ".txt");
+    assert.equal(proof.headers.get("X-Robots-Tag"), "noindex");
+    assert.equal(await proof.text(), indexNowKey);
+    assert.equal((await production.dispatchFetch(host + "/wrong-key.txt")).status, 404);
+    assert.equal((await production.dispatchFetch(host + "/" + indexNowKey + ".txt", {method:"POST"})).status, 405);
     const index = await production.dispatchFetch(host + "/");
     assert.equal(await index.text(), "BCAR Motors");
     assert.equal(index.headers.get("Cache-Control"), "private, no-store");
