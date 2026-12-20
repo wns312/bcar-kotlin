@@ -28,4 +28,5 @@ jobs:
       - name: Inspect release pages and summarize field coverage
         run: |
           test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
+          python -u tools/geo_run_readback.py
           python -u tools/release_readiness.py
