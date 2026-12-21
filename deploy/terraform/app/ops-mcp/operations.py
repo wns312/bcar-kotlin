@@ -122,16 +122,24 @@ def describe(batch, job_id):
 def recent(batch, kind, success_only=False):
     queue = os.environ[KINDS[kind][0]]
     if kind == "sync-upload":
-        # Wildcard JOB_NAME results group by account. A running job can be on
-        # page five behind days of finished work. Use the dedicated queue's
-        # newest-first status lists, then verify the selected job as usual.
-        states = ("SUCCEEDED",) if success_only else (
-            "SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING", "SUCCEEDED", "FAILED")
+        # A JOB_NAME wildcard can bury today's work behind days of results
+        # from other accounts. Use the dedicated queue's time filter instead.
         candidates = []
-        for state in states:
-            page = batch.list_jobs(jobQueue=queue, jobStatus=state, maxResults=100)
-            candidates.extend(j for j in page["jobSummaryList"]
-                              if j["jobName"] == kind or j["jobName"].startswith(kind + "-"))
+        now = int(time.time() * 1000)
+        for days in (1, 14):
+            cutoff = str(now - days * 86_400_000)
+            query = dict(jobQueue=queue, filters=[{"name": "AFTER_CREATED_AT", "values": [cutoff]}],
+                         maxResults=100)
+            for _ in range(12):
+                page = batch.list_jobs(**query)
+                candidates.extend(j for j in page["jobSummaryList"]
+                                  if (j["jobName"] == kind or j["jobName"].startswith(kind + "-"))
+                                  and (not success_only or j["status"] == "SUCCEEDED"))
+                if not page.get("nextToken"):
+                    break
+                query["nextToken"] = page["nextToken"]
+            if candidates:
+                break
         if not candidates:
             raise Rejected("No matching sync job in recent history.")
         job = describe(batch, max(candidates, key=lambda j: j["createdAt"])["jobId"])

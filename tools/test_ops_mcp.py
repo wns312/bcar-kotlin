@@ -119,16 +119,18 @@ class OperationTests(unittest.TestCase):
         self.logs.get_log_events.assert_not_called()
         self.assertNotIn("secret", str(operations.summary(JOB)))
 
-    def test_recent_sync_compares_queue_states_and_projects_only_counts(self):
+    def test_recent_sync_compares_pages_and_projects_only_counts(self):
         active = dict(JOB, status="RUNNING", jobName="sync-upload-userprivate", jobQueue=ENV["UPLOAD"],
                       jobDefinition=ENV["DEFINITION_PREFIX"] + "sync-upload-job:3")
         stale = dict(active, status="SUCCEEDED", createdAt=3, jobId="old")
         ignored = dict(active, jobName="outside", createdAt=99999999, jobId="other")
 
-        def listing(jobQueue, jobStatus, maxResults):
+        def listing(jobQueue, filters, maxResults, nextToken=None):
             self.assertEqual(ENV["UPLOAD"], jobQueue)
-            jobs = {"SUCCEEDED": [stale], "RUNNING": [ignored, active]}
-            return {"jobSummaryList": jobs.get(jobStatus, [])}
+            self.assertEqual("AFTER_CREATED_AT", filters[0]["name"])
+            if not nextToken:
+                return {"jobSummaryList": [stale, ignored], "nextToken": "page2"}
+            return {"jobSummaryList": [active]}
 
         self.batch.list_jobs.side_effect = listing
         self.batch.describe_jobs.return_value = {"jobs": [active]}
