@@ -19,10 +19,20 @@ ecr=boto3.client("ecr",region_name=region)
 latest=ecr.describe_images(repositoryName='bcar-prod',imageIds=[{"imageTag":"latest"}])['imageDetails'][0]
 assert expected in latest["imageTags"]
 print("HIST release",expected[:7],latest["imageDigest"][7:19])
-for q in ['bcar-prod-queue','bcar-prod-detail-queue','bcar-prod-sync-and-upload-queue']:
-    for status in ('SUBMITTED','PENDING','RUNNABLE','STARTING','RUNNING'):
-        jobs=batch.list_jobs(jobQueue=q,jobStatus=status,maxResults=100)
-        assert not jobs.get('nextToken') and not any(j["jobName"].startswith(("collect-draft","collect-detail","assign-cars","sync-upload")) for j in jobs["jobSummaryList"]),"Active pipeline"
+def idle():
+    for q in ['bcar-prod-queue','bcar-prod-detail-queue','bcar-prod-sync-and-upload-queue']:
+        for status in ('SUBMITTED','PENDING','RUNNABLE','STARTING','RUNNING'):
+            jobs=batch.list_jobs(jobQueue=q,jobStatus=status,maxResults=100)
+            if jobs.get('nextToken') or any(j["jobName"].startswith(("collect-draft","collect-detail","assign-cars","sync-upload")) for j in jobs["jobSummaryList"]):
+                return False
+    return True
+for attempt in range(26):
+    if idle():break
+    time.sleep(30)
+else:raise RuntimeError('Waiting for other jobs')
+now=int(time.time())
+assert now<datetime.datetime(2026,12,21,13,10,tzinfo=datetime.timezone.utc).timestamp()
+assert expected in ecr.describe_images(repositoryName='bcar-prod',imageIds=[{"imageTag":"latest"}])['imageDetails'][0]["imageTags"]
 recent=batch.list_jobs(jobQueue='bcar-prod-queue',filters=[dict(name="JOB_NAME",values=["collect-draft"])],maxResults=100)["jobSummaryList"]
 assert max(recent,key=lambda x:x['createdAt'])['jobId']=="f096104b-ae54-4dc8-8309-bcab36dd901e","Snapshot changed"
 definition="bcar-prod-job:2"
