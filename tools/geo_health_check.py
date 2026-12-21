@@ -1,28 +1,22 @@
-"""Return stage markers only for the current scheduled publisher. No stream names or message bodies."""
-import boto3,datetime,re
-from collections import Counter
-def client(name,allowed):
-    s=boto3.client(name,region_name='ap-northeast-2')
-    def check(model,**kw):
-        if model.name not in allowed:raise ValueError("read only")
-    s.meta.events.register('before-call.*.*',check)
-    return s
-b=client("codebuild",["ListBuildsForProject","BatchGetBuilds"])
-l=client("logs",["GetLogEvents"])
-p='bcar-prod-geo-refresh'
-ids=b.list_builds_for_project(projectName=p)["ids"][:2]
-for build in b.batch_get_builds(ids=ids)["builds"]:
-    assert build["projectName"]==p
-    c=build["logs"]
-    print("HIST stage",build["buildNumber"],build["buildStatus"],build["currentPhase"])
-    if "streamName" not in c:continue
-    r=l.get_log_events(logGroupName='/aws/codebuild/'+p,logStreamName=c['streamName'],startFromHead=False,limit=550)
-    seen={}
-    labels=["GEO source gate","GEO active keys","GEO inventory counts","GEO ZIP views","GEO photo review","Public approval review has","Downloading https://services.gradle","Starting a Gradle","BUILD SUCCESSFUL","BUILD FAILED","> Task :geo-publisher:run","Uploading large GEO","Published ","listing thumbnails.","OutOfMemory","disk space","Exception","Traceback","FAILED","Killed","error while","Additional exclusions","BCAR Motors release","Private GEO is current","active listings with archived photos","Cannot allocate","ReadTimeoutError","Rendering","CRC"]
-    for e in r["events"]:
-        line=e['message']
-        for marker in labels:
-            if marker in line:
-                at=datetime.datetime.fromtimestamp(e["timestamp"]/1000,datetime.timezone(datetime.timedelta(hours=9))).isoformat(timespec="seconds")
-                seen[marker]=at[11:19]
-    print("HIST events",seen)
+import boto3,collections
+from geo_refresh_preview import read_pages
+region="ap-northeast-2"
+db=boto3.resource("dynamodb",region_name=region)
+def readonly(model, **kw):
+    if model.name not in ("Scan","GetItem"):raise ValueError("Read only")
+db.meta.client.meta.events.register('before-call.dynamodb',readonly)
+cars=db.Table("bcar-prod-cars")
+ref=db.Table('bcar-prod-asset-references')
+for s in ['thebestcar','carmodoo:images']+['carmodoo:'+v for v in ['no1-kcar','jym','pocari','insaeng','gojunyong','eutteum','hangisa']]:
+    i=ref.get_item(Key={'listingId':'asset-request-gate:'+s,'referenceId':'source'},ProjectionExpression='pausedStatus,pausedAt,requestIntervalMs').get('Item',{})
+    print('HIST gate',s,i)
+print('HIST stop',cars.get_item(Key={'carNumber':'_control'},ProjectionExpression='stopDetail').get('Item',{}))
+stats=collections.Counter()
+for row in read_pages(cars.scan,ProjectionExpression="carNumber,isActive,assignedUserId,uploadStatus,paid"):
+    if row.get("carNumber","_").startswith("_"): continue
+    key=('active' if row.get('isActive') else 'inactive','assigned' if row.get('assignedUserId') else 'unassigned','paid' if row.get('paid') else 'unpaid',row.get('uploadStatus','unknown'))
+    stats[key]+=1
+for k,v in stats.items():print("HIST counts",*k,v)
+b=boto3.client("batch",region_name=region)
+job=b.describe_jobs(jobs=['9d05fe8b-1e9c-4a3a-817d-255a7abbecdd'])['jobs'][0]
+print("HIST job",job['jobName'],job['jobDefinition'].split('/')[-1],job['container'].get('resourceRequirements'))
