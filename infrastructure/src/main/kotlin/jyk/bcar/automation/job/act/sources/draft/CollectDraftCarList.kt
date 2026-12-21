@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.slf4j.LoggerFactory
 import org.springframework.web.reactive.function.client.WebClient
+import java.util.concurrent.ConcurrentHashMap
 
 class CollectDraftCarList(
     private val webClient: WebClient,
@@ -31,6 +32,7 @@ class CollectDraftCarList(
     }
 
     private val logger = LoggerFactory.getLogger(this::class.java)
+    private val encodings = ConcurrentHashMap.newKeySet<CharSet>()
 
     override suspend fun doAct(input: CollectCarListRequest): List<Car> = coroutineScope {
         val semaphore = Semaphore(CONCURRENCY)
@@ -75,10 +77,11 @@ class CollectDraftCarList(
 
     private suspend fun fetchList(url: String, refererUrl: String): List<Car> {
         val bytes = retryOnFailure { fetchBytes(url, refererUrl) }
-
+        val encoding = CharSet.detect(bytes)
+        if (encodings.add(encoding)) logger.info("Draft HTML encoding: {}", encoding.charsetName)
         val request = DraftExtractorRequest(
             htmlBytes = bytes,
-            charSet = CharSet.EUC_KR,
+            charSet = encoding,
             baseUri = url,
         )
 

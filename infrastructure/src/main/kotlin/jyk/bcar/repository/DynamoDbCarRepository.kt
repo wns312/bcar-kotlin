@@ -74,7 +74,11 @@ class DynamoDbCarRepository(
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
 
     override suspend fun reconcileDrafts(collected: Map<String, Car>): Int = withContext(Dispatchers.IO) {
-        DynamoDbDraftReconciler(client, properties.carsTable).reconcile(collected)
+        DynamoDbDraftReconciler(
+            client,
+            properties.carsTable,
+            repairEncoding = System.getenv("BCAR_REPAIR_DRAFT_ENCODING") == "true",
+        ).reconcile(collected)
     }
 
     override suspend fun findAll(segment: Int, totalSegments: Int): List<Car> = withContext(Dispatchers.IO) {

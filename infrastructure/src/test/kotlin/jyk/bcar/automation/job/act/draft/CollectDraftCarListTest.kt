@@ -19,8 +19,10 @@ import org.springframework.web.reactive.function.client.WebClientRequestExceptio
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import java.io.IOException
+import java.nio.charset.Charset
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.assertFailsWith
 
 class CollectDraftCarListTest {
     @Test
@@ -33,11 +35,11 @@ class CollectDraftCarListTest {
 
                 val response = ClientResponse
                     .create(HttpStatus.OK)
-                    .header(HttpHeaders.CONTENT_TYPE, "text/html; charset=US-ASCII")
+                    .header(HttpHeaders.CONTENT_TYPE, "text/html; charset=EUC-KR")
                     .body(
                         Flux.just(
                             DefaultDataBufferFactory.sharedInstance.wrap(
-                                singleRowHtml().toByteArray(Charsets.US_ASCII),
+                                singleRowHtml().toByteArray(Charsets.UTF_8),
                             ),
                         ),
                     ).build()
@@ -59,6 +61,7 @@ class CollectDraftCarListTest {
         )
 
         assertEquals(3, parsed.size)
+        assertTrue(parsed.all { it.carNumber == "11가1111" })
         assertEquals(3, requests.size)
 
         val requestedUrls = requests.map { it.url().toString() }
@@ -94,8 +97,8 @@ class CollectDraftCarListTest {
                     Mono.just(
                         ClientResponse
                             .create(HttpStatus.OK)
-                            .header(HttpHeaders.CONTENT_TYPE, "text/html; charset=US-ASCII")
-                            .body(Flux.just(DefaultDataBufferFactory.sharedInstance.wrap(singleRowHtml().toByteArray(Charsets.US_ASCII))))
+                            .header(HttpHeaders.CONTENT_TYPE, "text/html; charset=UTF-8")
+                            .body(Flux.just(DefaultDataBufferFactory.sharedInstance.wrap(singleRowHtml().toByteArray(Charset.forName("EUC-KR")))))
                             .build(),
                     )
                 }
@@ -106,7 +109,27 @@ class CollectDraftCarListTest {
         )
 
         assertEquals(1, parsed.size)
+        assertEquals("11가1111", parsed.single().carNumber)
         assertEquals(2, attempts.get())
+    }
+
+    @Test
+    fun detectsKoreanEncodingsAndRejectsCorruptionEvenAfterHtmlUnescape() = runTest {
+        suspend fun collect(bytes: ByteArray): String {
+            val client = WebClient.builder().exchangeFunction {
+                Mono.just(ClientResponse.create(HttpStatus.OK).body(Flux.just(DefaultDataBufferFactory.sharedInstance.wrap(bytes))).build())
+            }.build()
+            return CollectDraftCarList(client, "test")
+                .doAct(CollectCarListRequest(CarType.BUS, 1, 5000, 1..1)).single().carNumber
+        }
+        val html = singleRowHtml().replace("11가1111", "서울12나3456")
+        assertEquals("서울12나3456", collect(("\uFEFF" + html).toByteArray()))
+        assertEquals("서울12나3456", collect(html.replace("TEST", "뷁").toByteArray(Charset.forName("MS949"))))
+        for (invalid in listOf("11\uFFFD1111", "11&#xfffd;1111", "11?1111", "11A1111")) {
+            assertFailsWith<RuntimeException> { collect(singleRowHtml().replace("11가1111", invalid).toByteArray()) }
+        }
+        assertFailsWith<IllegalStateException> { collect(html.toByteArray() + 0xff.toByte()) }
+        assertFailsWith<IllegalArgumentException> { collect(html.replace("SELLER", "SELL&#xfffd;ER").toByteArray()) }
     }
 
     private fun singleRowHtml(): String {
@@ -116,7 +139,7 @@ class CollectDraftCarListTest {
             <table class="t_list mycar">
             <tbody>
               <tr>
-                <td class="center"><span class="checkbox"><input type="checkbox" name="chk[]" value="99999999"></span>11A1111</td>
+                <td class="center"><span class="checkbox"><input type="checkbox" name="chk[]" value="99999999"></span>11가1111</td>
                 <td></td>
                 <td class="carName"><a href="javascript:;"><strong>HYUNDAI TEST</strong><div class="txt_comment type3">AUTO|BLACK|YARD|AGENCY|SELLER (010-0000-0000)</div></a></td>
                 <td></td>

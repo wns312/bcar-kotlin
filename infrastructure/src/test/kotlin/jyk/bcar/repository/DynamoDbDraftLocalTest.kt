@@ -51,6 +51,23 @@ class DynamoDbDraftLocalTest {
     )
 
     @Test
+    fun preservesOnlyConfirmedSameListingDuringRepairAndRemainsIdempotent() = withLocalTable { client, table, repository ->
+        val old = sampleDraft("12가3456").copy(detailPageNum = "12345678", isActive = false, detail = detail)
+        val broken = old.copy(carNumber = String(old.carNumber.toByteArray(), charset("EUC-KR")), isActive = true, detail = null)
+        val other = old.copy(carNumber = "13나4567", detailPageNum = "87654321")
+        repository.saveAll(listOf(old, broken, other))
+        val fresh = old.copy(isActive = true, price = 2200, detail = null)
+        val relisted = other.copy(isActive = true, detail = null)
+        val snapshot = listOf(fresh, relisted).associateBy { it.carNumber }
+        assertEquals(3, DynamoDbDraftReconciler(client, table, repairEncoding = true).reconcile(snapshot))
+        assertEquals(0, repository.reconcileDrafts(snapshot))
+        val saved = repository.findAll().associateBy { it.carNumber }
+        assertEquals(fresh.copy(detail = detail), saved[fresh.carNumber])
+        assertEquals(relisted, saved[other.carNumber])
+        assertEquals(false, saved.getValue(broken.carNumber).isActive)
+    }
+
+    @Test
     fun updatesOnlyCurrentDisclosuresAndRejectsStaleWrites() = withLocalTable { _, _, repository ->
         val saved = sampleDraft("vehicle").copy(detail = detail, assignedUserId = "owner", price = 1234)
         repository.saveAll(listOf(saved))

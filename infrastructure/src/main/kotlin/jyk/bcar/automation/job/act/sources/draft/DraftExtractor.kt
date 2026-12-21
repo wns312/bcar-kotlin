@@ -8,6 +8,10 @@ import org.jsoup.select.Elements
 import java.io.ByteArrayInputStream
 
 class DraftExtractor : DraftAct<DraftExtractorRequest, List<Car>> {
+    private companion object {
+        val plate = Regex("(?:[가-힣]{2})?[0-9]{2,3}[가-힣][0-9]{4}")
+    }
+
     private data class ExtractedInfo(
         val agency: String,
         val seller: String,
@@ -100,7 +104,9 @@ class DraftExtractor : DraftAct<DraftExtractorRequest, List<Car>> {
     }
 
     private fun extractCarNumber(td0: Element): String {
-        return requireText(td0.ownText(), "carNumber")
+        val number = requireText(td0.ownText(), "carNumber").filterNot(Char::isWhitespace)
+        check(plate.matches(number)) { "DraftExtractor: invalid vehicle number; rejecting snapshot" }
+        return number
     }
 
     private fun extractDetailPageNum(td0: Element): String {
@@ -134,7 +140,7 @@ class DraftExtractor : DraftAct<DraftExtractorRequest, List<Car>> {
 
     private fun requireText(value: String?, field: String): String {
         val text = value?.trim()
-        require(text.isNullOrEmpty().not()) { "DraftExtractor: missing $field" }
+        require(!text.isNullOrEmpty() && '\uFFFD' !in text) { "DraftExtractor: missing or damaged $field" }
         return text
     }
 

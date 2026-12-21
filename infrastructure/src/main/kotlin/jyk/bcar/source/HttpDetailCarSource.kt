@@ -31,6 +31,6 @@ class HttpDetailCarSource(
         } catch (e: Exception) {
             throw DetailSourceUnavailable("thebestcar detail request failed (${e::class.simpleName})", e)
         }
-        return extractor.doAct(DetailExtractorRequest(bytes, CharSet.EUC_KR, baseUri = "", expectedPlate = car.carNumber))
+        return extractor.doAct(DetailExtractorRequest(bytes, CharSet.detect(bytes), baseUri = "", expectedPlate = car.carNumber))
     }
 }

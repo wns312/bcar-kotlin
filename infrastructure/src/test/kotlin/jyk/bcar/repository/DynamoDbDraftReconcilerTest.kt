@@ -38,6 +38,41 @@ class DynamoDbDraftReconcilerTest {
     private val mismatch = Crc32MismatchException.builder().message("checksum").build()
 
     @Test
+    fun noWritesForDamagedKeysOrMassDisappearanceOrReplacedSourceIds() = runTest {
+        val all = (1..100).map { sampleDraft("old$it") }
+        val client = FakeClient { ScanResponse.builder().items(all.map(::carToItem)).build() }
+        val repo = DynamoDbDraftReconciler(client, "cars")
+        assertFailsWith<IllegalArgumentException> { repo.reconcile(mapOf("11�0000" to sampleDraft("11�0000"))) }
+        assertFailsWith<IllegalStateException> { repo.reconcile(mapOf("new" to sampleDraft("new"))) }
+        assertFailsWith<IllegalStateException> { repo.reconcile(all.map { it.copy(detailPageNum = "other") }.associateBy { it.carNumber }) }
+        assertTrue(client.updates.isEmpty() && client.inserts.isEmpty())
+    }
+
+    @Test
+    fun resumedRepairCountsAnAlreadyRestoredPairOnlyOnce() = runTest {
+        val car = sampleDraft("12가3456").copy(detailPageNum = "12345678")
+        val broken = car.copy(carNumber = String(car.carNumber.toByteArray(), charset("EUC-KR")))
+        val client = FakeClient { ScanResponse.builder().items(carToItem(car), carToItem(broken)).build() }
+        val repair = DynamoDbDraftReconciler(client, "cars", repairEncoding = true)
+        assertEquals(1, repair.reconcile(mapOf(car.carNumber to car)))
+        assertEquals(broken.carNumber, client.updates.single().key().getValue("carNumber").s())
+    }
+
+    @Test
+    fun repairCannotUseDigitsOrIdAlone() = runTest {
+        val car = sampleDraft("12가3456").copy(detailPageNum = "12345678", isActive = false)
+        val corrupted = car.copy(isActive = true, carNumber = String(car.carNumber.toByteArray(), charset("EUC-KR")))
+        for (row in listOf(car.copy(agency = "unexpected"), car.copy(title = "different"), car.copy(detailPageNum = "3"),
+            car.copy(carNumber = "12나3456"))) {
+            val client = FakeClient { ScanResponse.builder().items(carToItem(car), carToItem(corrupted)).build() }
+            assertFailsWith<IllegalStateException> {
+                DynamoDbDraftReconciler(client, "cars", repairEncoding = true).reconcile(mapOf(row.carNumber to row.copy(isActive = true)))
+            }
+            assertTrue(client.updates.isEmpty() && client.inserts.isEmpty())
+        }
+    }
+
+    @Test
     fun retriesSameCursorAndSkipsEmptyAndMetadataPages() = runTest {
         val client = FakeClient { index ->
             when (index) {
