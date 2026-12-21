@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.springframework.core.io.buffer.DataBuffer
 import org.springframework.core.io.buffer.DefaultDataBufferFactory
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpMethod
@@ -122,7 +123,7 @@ class CollectDraftCarListTest {
             val client = WebClient
                 .builder()
                 .exchangeFunction {
-                    val body = Flux.just(DefaultDataBufferFactory.sharedInstance.wrap(bytes))
+                    val body = Flux.just<DataBuffer>(DefaultDataBufferFactory.sharedInstance.wrap(bytes))
                     Mono.just(ClientResponse.create(HttpStatus.OK).body(body).build())
                 }.build()
             return CollectDraftCarList(client, "test")
