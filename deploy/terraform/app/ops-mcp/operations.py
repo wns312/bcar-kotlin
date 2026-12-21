@@ -326,6 +326,11 @@ def call(name, args):
             except Exception as exc:
                 print("detail summary unavailable", type(exc).__name__)
                 result["details"] = {"unavailable": True}
+            try:
+                result["draft_history"] = health.draft_history(batch, client("logs"), kind_of, log_streams)
+            except Exception as exc:
+                print("draft history unavailable", type(exc).__name__)
+                result["draft_history"] = {"unavailable": True}
         return result
     if name == "get_batch_status":
         if "job_id" in args:

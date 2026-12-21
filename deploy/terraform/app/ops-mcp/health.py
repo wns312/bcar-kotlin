@@ -58,10 +58,19 @@ def detail_signals(message):
 def recent_details(batch, logs, draft, kind_of, streams):
     # Only terminal summaries for the current window. Never sum 'remaining' across retries.
     start = draft["createdAt"]
-    page = batch.list_jobs(jobQueue=os.environ["DETAIL"], maxResults=100,
-                           filters=[{"name": "JOB_NAME", "values": ["collect-detail-*"]}])
-    jobs = [job for job in page["jobSummaryList"] if job["createdAt"] >= start]
-    partial = bool(page.get("nextToken") and len(jobs) == len(page["jobSummaryList"]))
+    args = dict(jobQueue=os.environ["DETAIL"], maxResults=100,
+                filters=[{"name": "JOB_NAME", "values": ["collect-detail-*"]}])
+    found = {}
+    partial = True
+    for _ in range(8):
+        page = batch.list_jobs(**args)
+        rows = page["jobSummaryList"]
+        found.update({j["jobId"]: j for j in rows if j["createdAt"] >= start})
+        if not page.get("nextToken") or any(j["createdAt"] < start for j in rows):
+            partial = False
+            break
+        args["nextToken"] = page["nextToken"]
+    jobs = sorted(found.values(), key=lambda j: j["createdAt"], reverse=True)
     finished = [j for j in jobs if j["status"] == "SUCCEEDED"]
     ids = [j["jobId"] for j in finished[:35]]
     described = batch.describe_jobs(jobs=ids)["jobs"] if ids else []
@@ -81,30 +90,68 @@ def recent_details(batch, logs, draft, kind_of, streams):
         return data
 
     latest = {}
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    blocked = empty = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
         ordered = sorted(scoped, key=lambda j: j["createdAt"])
         for job, value in zip(ordered, pool.map(one, ordered)):
             if "shard" not in value:
                 partial = True
                 continue
+            blocked += value["blocked"]
+            empty += value["done"] == 0
             latest[value["shard"]] = {**value, "created": iso(job["createdAt"])}
     widths = {v["shards"] for v in latest.values()}
     coverage = len(widths) == 1 and set(latest) == set(range(next(iter(widths))))
     counts = {state: sum(j["status"] == state for j in jobs) for state in ("SUCCEEDED", "FAILED")}
     return {"since": iso(start), "jobs": len(jobs), "succeeded": counts["SUCCEEDED"], "failed": counts["FAILED"],
             "partial": partial or not coverage or len(finished) != len(jobs),
+            "blocked_jobs": blocked, "zero_processed_jobs": empty,
             "blocked_shards": sum(v["blocked"] for v in latest.values()),
             "remaining_in_observed_shards": sum(v["remaining"] for v in latest.values()),
             "latest_per_shard": [latest[k] for k in sorted(latest)]}
 
 
+def draft_history(batch, logs, kind_of, streams):
+    page = batch.list_jobs(jobQueue=os.environ["MAIN"], maxResults=100,
+                           filters=[{"name": "JOB_NAME", "values": ["collect-draft"]}])
+    ids = [job["jobId"] for job in page["jobSummaryList"] if job["status"] == "SUCCEEDED"][:8]
+    if not ids:
+        return []
+    jobs = batch.describe_jobs(jobs=ids)["jobs"]
+    result = []
+    for job in sorted(jobs, key=lambda j: j["createdAt"], reverse=True):
+        if job["jobId"] not in ids or kind_of(job) != "collect-draft" or job["status"] != "SUCCEEDED":
+            continue
+        data = {"created": iso(job["createdAt"]), "job_id": job["jobId"]}
+        names = streams(job)
+        if names:
+            events = logs.get_log_events(logGroupName=os.environ["LOG_GROUP"], logStreamName=names[-1],
+                                         startFromHead=False, limit=100)["events"]
+            for event in events:
+                line = event["message"]
+                if "Draft scan completed:" in line:
+                    data.update({k: int(v) for k, v in re.findall(r"\b(unique|new|updated|deactivated)=(\d{1,9})\b", line)})
+        data["complete"] = all(k in data for k in ("unique", "new", "deactivated", "updated"))
+        if data["complete"]:
+            data["all_new"] = data["unique"] > 0 and data["unique"] == data["new"]
+        result.append(data)
+    return result
+
+
 def geo_counts(logs):
     end = int(time.time() * 1000)
     start = end - 86400000
-    args = dict(logGroupName=os.environ["GEO_LOG_GROUP"], startTime=start, endTime=end,
+    # FilterLogEvents scans oldest first. Read the newest hour first even if
+    # the historical scan runs out of budget in the 25-second Lambda.
+    split = end - 3600000
+    args = dict(logGroupName=os.environ["GEO_LOG_GROUP"], startTime=split, endTime=end,
                 filterPattern=" ".join('?"' + marker + '"' for marker, _, _ in GEO_METRICS))
     metrics = {}
-    for _ in range(6):
+    deadline = time.monotonic() + 12
+    truncated = True
+    for _ in range(40):
+        if time.monotonic() >= deadline:
+            break
         page = logs.filter_log_events(**args)
         for event in page["events"]:
             for marker, pattern, fields in GEO_METRICS:
@@ -114,10 +161,17 @@ def geo_counts(logs):
                 if match and all(len(n) <= 9 for n in match.groups()):
                     for key, n in zip(fields, match.groups()):
                         metrics.setdefault(key, []).append((event["timestamp"], int(n)))
-        if not page.get("nextToken"):
+        if page.get("nextToken"):
+            if page["nextToken"] == args.get("nextToken"):
+                break
+            args["nextToken"] = page["nextToken"]
+        elif args["startTime"] == split:
+            args.pop("nextToken", None)
+            args.update(startTime=start, endTime=split)
+        else:
+            truncated = False
             break
-        args["nextToken"] = page["nextToken"]
-    result = {"since": iso(start), "until": iso(end), "truncated": bool(page.get("nextToken")), "latest": {}}
+    result = {"since": iso(start), "until": iso(end), "truncated": truncated, "latest": {}}
     for key, values in metrics.items():
         values.sort()
         ts, count = values[-1]

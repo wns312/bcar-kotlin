@@ -203,7 +203,7 @@ class OperationTests(unittest.TestCase):
         self.batch.list_jobs.side_effect = [
             {"jobSummaryList": [{"status": "FAILED"}], "nextToken": "cursor"},
             {"jobSummaryList": [JOB]},
-            {"jobSummaryList": []},
+            {"jobSummaryList": []}, {"jobSummaryList": []},
         ]
         self.logs.get_log_events.side_effect = [
             {"events": [{"message": "Draft scan completed: scanned=57055, new=8, updated=292, deactivated=62 secret"},
@@ -235,7 +235,11 @@ class OperationTests(unittest.TestCase):
         jobs = [dict(JOB, jobName="collect-detail-shard0", jobDefinition=ENV["DEFINITION_PREFIX"]+"detail-job:2",
                      jobQueue=ENV["DETAIL"], createdAt=JOB["createdAt"]+i, jobId=str(i),
                      container={"logStreamName":str(i)}) for i in range(4)]
-        self.batch.list_jobs.return_value = {"jobSummaryList":jobs+[dict(JOB,createdAt=1)]}
+        self.batch.list_jobs.side_effect = [
+            {"jobSummaryList": jobs[2:], "nextToken":"page2"},
+            {"jobSummaryList": jobs[:2] + [dict(JOB,createdAt=1)]},
+            {"jobSummaryList": jobs},
+        ]
         self.batch.describe_jobs.return_value = {"jobs":list(reversed(jobs))}
         def log(**kwargs):
             i = int(kwargs["logStreamName"])
@@ -245,6 +249,9 @@ class OperationTests(unittest.TestCase):
         data = operations.health.recent_details(self.batch,self.logs,JOB,operations.kind_of,operations.log_streams)
         self.assertFalse(data["partial"])
         self.assertEqual(35, data["remaining_in_observed_shards"])
+        self.assertEqual(4, data["blocked_jobs"])
+        self.assertEqual(4, data["zero_processed_jobs"])
+        self.assertEqual("page2", self.batch.list_jobs.call_args.kwargs["nextToken"])
         self.assertEqual(2,data["blocked_shards"])
         self.assertTrue(all(v["reason"]=="http_403" for v in data["latest_per_shard"]))
         self.assertNotIn("secret",str(data))
@@ -255,6 +262,7 @@ class OperationTests(unittest.TestCase):
     def test_geo_aggregate_paging_timing_and_redaction(self):
         self.builds.list_builds_for_project.return_value = {"ids":[]}
         self.logs.filter_log_events.side_effect = [
+            {"events":[]},
             {"events":[{"timestamp":1000,"message":"BCAR Motors release has 20199 approved listings and 20199 ZIP viewers."},
                        {"timestamp":2000,"message":"Private GEO is current at 22888 listings and 20001 ZIP views."}],
              "nextToken":"continue"},
@@ -286,6 +294,19 @@ class OperationTests(unittest.TestCase):
         self.logs.filter_log_events.side_effect=RuntimeError("secret")
         self.assertEqual({"unavailable":True},operations.geo_status()["inventory"])
         self.assertEqual(-32602, rpc(message("tools/call",name="get_geo_status",arguments={"logGroupName":"other"}))["error"]["code"])
+
+    def test_missing_counts_and_full_turnover_are_distinct(self):
+        self.batch.list_jobs.return_value = {"jobSummaryList":[JOB]}
+        line = "Draft scan completed: scanned=9000, unique=100, new=100, updated=0, deactivated=95 secret"
+        self.logs.get_log_events.return_value = {"events":[{"message":line}]}
+        data = operations.health.draft_history(self.batch,self.logs,operations.kind_of,operations.log_streams)
+        self.assertTrue(data[0]["all_new"])
+        self.assertEqual(95, data[0]["deactivated"])
+        self.assertNotIn("secret",str(data))
+        self.logs.get_log_events.return_value = {"events":[]}
+        incomplete = operations.health.draft_history(self.batch,self.logs,operations.kind_of,operations.log_streams)
+        self.assertFalse(incomplete[0]["complete"])
+        self.assertNotIn("all_new",incomplete[0])
 
     def test_geo_projects_only(self):
         self.builds.list_builds_for_project.side_effect = [{"ids": ["latest"]}, {"ids": []}]
