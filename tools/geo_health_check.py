@@ -18,7 +18,7 @@ j=batch.describe_jobs(jobs=[target])['jobs'][0]
 assert j['jobName']=='collect-draft'
 c=j['container']
 print('HIST state',j['status'],len(j.get('attempts',[])),c['command']==['--job=collect-draft','--next=false'])
-for a in j['attempts']:
+for a in j.get("attempts",[]) + ([dict(container=c)] if j["status"]=="RUNNING" else []):
     stream=a['container'].get('logStreamName')
     if not stream:continue
     counts=collections.Counter()
