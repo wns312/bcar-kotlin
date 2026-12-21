@@ -10,7 +10,6 @@ import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.batch.BatchClient
 import software.amazon.awssdk.services.batch.model.JobStatus
-import software.amazon.awssdk.services.batch.model.KeyValuesPair
 import software.amazon.awssdk.services.batch.model.ResourceRequirement
 import software.amazon.awssdk.services.batch.model.ResourceType
 import java.time.Duration
@@ -84,18 +83,24 @@ class AwsBatchJobSubmitter(
         SubmittedJob(jobName = request.jobName, jobId = response.jobId())
     }
 
-    // JOB_NAME 필터를 쓰면 상태 무관하게 최신순으로 오므로 첫 페이지에서 활성 상태만 골라낸다
-    private fun activeJobNames(queue: String, prefix: String): List<String> =
-        client
-            .listJobs {
-                it.jobQueue(queue).maxResults(100).filters(
-                    KeyValuesPair
-                        .builder()
-                        .name("JOB_NAME")
-                        .values("$prefix*")
-                        .build(),
-                )
-            }.jobSummaryList()
-            .filter { it.status() in ACTIVE_STATUSES }
-            .map { it.jobName() }
+    // JOB_NAME 결과는 계정별로 흩어져 있어 최신 실행도 뒤 페이지에 올 수 있다.
+    // 활성 상태별로 모든 페이지를 확인하고 접두사는 여기서 비교한다.
+    private fun activeJobNames(queue: String, prefix: String): List<String> {
+        for (status in ACTIVE_STATUSES) {
+            var token: String? = null
+            do {
+                val page = client.listJobs {
+                    it
+                        .jobQueue(queue)
+                        .jobStatus(status)
+                        .maxResults(100)
+                        .nextToken(token)
+                }
+                val matching = page.jobSummaryList().filter { it.status() in ACTIVE_STATUSES && it.jobName().startsWith(prefix) }
+                if (matching.isNotEmpty()) return matching.map { it.jobName() }
+                token = page.nextToken()
+            } while (!token.isNullOrEmpty())
+        }
+        return emptyList()
+    }
 }

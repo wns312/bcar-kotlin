@@ -80,6 +80,34 @@ class AwsBatchJobSubmitterTest {
     }
 
     @Test
+    fun skipsSyncOnALaterPageOfRunningJobs() = runTest {
+        val jobs = mapOf("sync-upload" to BatchProperties.Target("upload", "def"))
+        val configured = AwsBatchJobSubmitter(BatchProperties(jobs = jobs), client)
+        val requests = mutableListOf<ListJobsRequest>()
+        doAnswer { invocation ->
+            val builder = ListJobsRequest.builder()
+            invocation.getArgument<Consumer<ListJobsRequest.Builder>>(0).accept(builder)
+            val request = builder.build()
+            requests += request
+            val response = ListJobsResponse.builder()
+            if (request.jobStatus() == JobStatus.RUNNING) {
+                if (request.nextToken() == null) {
+                    response.jobSummaryList({ it.jobName("other").status(JobStatus.RUNNING) }).nextToken("more")
+                } else {
+                    response.jobSummaryList({ it.jobName("sync-upload-userbusy").status(JobStatus.RUNNING) })
+                }
+            }
+            response.build()
+        }.`when`(client).listJobs(any<Consumer<ListJobsRequest.Builder>>())
+
+        val result = configured.submit(NextJobRequest("sync-upload", skipIfActive = "sync-upload-"))
+        assertEquals(null, result.jobId)
+        assertEquals("more", requests.last().nextToken())
+        assertEquals(true, requests.all { it.filters().isEmpty() && it.jobQueue() == "upload" })
+        verify(client, never()).submitJob(any<Consumer<SubmitJobRequest.Builder>>())
+    }
+
+    @Test
     fun submitsWhenOnlyFinishedJobsExist() = runTest {
         `when`(client.listJobs(any<Consumer<ListJobsRequest.Builder>>())).thenReturn(
             ListJobsResponse
