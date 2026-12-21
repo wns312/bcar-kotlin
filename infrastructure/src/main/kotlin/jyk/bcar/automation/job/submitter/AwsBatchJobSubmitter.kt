@@ -71,7 +71,11 @@ class AwsBatchJobSubmitter(
                     c.command(command)
                     target.memoryMb?.let { mb ->
                         c.resourceRequirements(
-                            ResourceRequirement.builder().type(ResourceType.MEMORY).value(mb.toString()).build(),
+                            ResourceRequirement
+                                .builder()
+                                .type(ResourceType.MEMORY)
+                                .value(mb.toString())
+                                .build(),
                         )
                     }
                 }

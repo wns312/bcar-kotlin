@@ -20,8 +20,10 @@ open class DetailSourceUnavailable(
 ) : RuntimeException(message, cause)
 
 /** Only this listing needs the paused fallback. The shard's assigned source is still available. */
-class DetailFallbackPaused(val status: Int, cause: DetailSourceUnavailable) :
-    DetailSourceUnavailable("Fallback detail source paused (HTTP $status)", cause)
+class DetailFallbackPaused(
+    val status: Int,
+    cause: DetailSourceUnavailable,
+) : DetailSourceUnavailable("Fallback detail source paused (HTTP $status)", cause)
 
 fun interface CategoryTreeSource {
     suspend fun collect(user: TargetAdminUser): CategoryTree

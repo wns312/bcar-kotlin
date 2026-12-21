@@ -30,7 +30,11 @@ class JobConfigurationTest {
         val environment = StandardEnvironment()
         val yaml = YamlPropertySourceLoader().load("production", ClassPathResource("application-prod.yaml"))
         yaml.forEach { environment.propertySources.addFirst(it) }
-        val jobs = Binder.get(environment).bind("batch", BatchProperties::class.java).get().jobs
+        val jobs = Binder
+            .get(environment)
+            .bind("batch", BatchProperties::class.java)
+            .get()
+            .jobs
         assertEquals(4096, jobs.getValue("assign-cars").memoryMb)
         assertEquals(null, jobs.getValue("collect-detail").memoryMb)
         assertEquals(null, jobs.getValue("sync-upload").memoryMb)

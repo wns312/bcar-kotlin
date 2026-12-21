@@ -49,7 +49,14 @@ class AwsBatchJobSubmitterTest {
         assertEquals(ResourceType.MEMORY, memory.type())
         assertEquals("4096", memory.value())
         assertEquals(listOf("--job=assign-cars", "--next=true"), overrides.command())
-        assertEquals(true, requests.last().containerOverrides().resourceRequirements().isEmpty())
+        assertEquals(
+            true,
+            requests
+                .last()
+                .containerOverrides()
+                .resourceRequirements()
+                .isEmpty(),
+        )
     }
 
     @Test
