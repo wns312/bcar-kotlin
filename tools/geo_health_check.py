@@ -36,3 +36,29 @@ for a in j.get("attempts",[]) + ([dict(container=c)] if j["status"]=="RUNNING" e
         if token==p.get('nextForwardToken'):break
         token=p['nextForwardToken']
     print('HIST signals',dict(counts))
+from geo_refresh_preview import read_pages
+from geo_disclosures import checked_liens,vehicle_options
+db=boto3.resource("dynamodb",region_name=region)
+def only_scan(model,**kw):
+    if model.name!='Scan':raise ValueError("Read only")
+db.meta.client.meta.events.register('before-call.dynamodb',only_scan)
+stats=collections.Counter()
+ids=set()
+now=datetime.datetime.now(datetime.timezone.utc)
+for row in read_pages(db.Table("bcar-prod-cars").scan,ConsistentRead=True,ProjectionExpression="carNumber,detailPageNum,isActive,title,agency,seller,uploadStatus,#d",FilterExpression="isActive = :on", ExpressionAttributeNames={"#d":"detail"}, ExpressionAttributeValues={":on":True}):
+    if row.get("carNumber","_").startswith("_"):continue
+    stats['active']+=1
+    sid=row["detailPageNum"]
+    stats['repeated_id']+=sid in ids
+    ids.add(sid)
+    stats['invalid_plate']+=not bool(re.fullmatch(r"(?:[가-힣]{2})?[0-9]{2,3}[가-힣][0-9]{4}",row['carNumber']))
+    stats['damaged_draft']+=any("\ufffd" in row[k] for k in ("carNumber","title","agency","seller"))
+    stats['needs_removal']+=row.get("uploadStatus")=="NEEDS_REMOVAL"
+    d=row.get('detail')
+    if d:
+        stats['detail']+=1
+        stats['images']+=bool(d.get('images'))
+        stats['report_link']+=bool(d.get("carCheckSrc"))
+        stats['liens']+=bool(checked_liens(d,now))
+    else:stats['no_detail']+=1
+print("HIST restored",dict(stats))
