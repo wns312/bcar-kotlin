@@ -63,8 +63,8 @@ class ProtocolTests(unittest.TestCase):
 
     @patch.object(operations, "call")
     def test_readers_cannot_submit_and_no_batch_overrides(self, call):
-        self.assertEqual(4, len(rpc(message("tools/list"))["result"]["tools"]))
-        self.assertEqual(5, len(rpc(message("tools/list"), True)["result"]["tools"]))
+        self.assertEqual(5, len(rpc(message("tools/list"))["result"]["tools"]))
+        self.assertEqual(6, len(rpc(message("tools/list"), True)["result"]["tools"]))
         args = dict(request_id=ID, confirm="collect-draft")
         for admin, bad in [(False, args), (True, {}), (True, dict(args, command="other")),
                            (True, dict(args, confirm="sync-upload")), (True, dict(args, request_id="bad"))]:
@@ -76,6 +76,16 @@ class ProtocolTests(unittest.TestCase):
         call.assert_not_called()
         call.return_value = {"job_id": ID}
         self.assertEqual({"job_id": ID}, rpc(message("tools/call", name="run_batch", arguments=args), True)["result"]["structuredContent"])
+
+    @patch.object(operations, "call")
+    def test_error_tool_requires_only_job_id(self, call):
+        name = "get_batch_error_logs"
+        tool = next(t for t in rpc(message("tools/list"))["result"]["tools"] if t["name"] == name)
+        self.assertTrue(tool["annotations"]["readOnlyHint"])
+        for args in ({}, {"job_id": "invalid"}, {"job_id": ID, "stream": "other"},
+                     {"job_id": ID, "logGroupName": "other"}, {"job_id": ID, "filter": ".*"}):
+            self.assertEqual(-32602, rpc(message("tools/call", name=name, arguments=args))["error"]["code"])
+        call.assert_not_called()
 
     @patch.object(operations, "call", side_effect=RuntimeError("private info"))
     def test_no_internal_error_text(self, _):
@@ -103,8 +113,91 @@ class OperationTests(unittest.TestCase):
             self.batch.describe_jobs.return_value = {"jobs": [dict(JOB, **{k: "other"})]}
             with self.assertRaises(operations.Rejected):
                 operations.call("get_batch_logs", {"job_id": ID})
+            self.batch.describe_jobs.return_value = {"jobs": [dict(JOB, status="FAILED", **{k: "other"})]}
+            with self.assertRaises(operations.Rejected):
+                operations.call("get_batch_error_logs", {"job_id": ID})
         self.logs.get_log_events.assert_not_called()
         self.assertNotIn("secret", str(operations.summary(JOB)))
+
+    def test_only_failed_jobs(self):
+        for status in ("SUCCEEDED", "RUNNING", "SUBMITTED"):
+            self.batch.describe_jobs.return_value = {"jobs": [dict(JOB, status=status)]}
+            with self.assertRaises(operations.Rejected):
+                operations.call("get_batch_error_logs", {"job_id": ID})
+        self.logs.get_log_events.assert_not_called()
+
+    def test_error_excerpts_are_scoped_ordered_and_scrubbed(self):
+        job = dict(JOB, status="FAILED", jobName="sync-upload-userprivate", jobQueue=ENV["UPLOAD"],
+                   jobDefinition=ENV["DEFINITION_PREFIX"] + "sync-upload-job:3")
+        self.batch.describe_jobs.return_value = {"jobs": [job]}
+        failed = ("Job 'sync-upload' failed: user=private onSite=20 removed=2 released=3 "
+                  "uploaded=4 failed=0 — 무료 등록 한도 소진")
+        page = {"events": [
+            {"timestamp": 2000, "message": "ERROR private: 무료 등록 한도 소진 (https://secret/?token=abcdef). 남은 12대는 건너뛴다"},
+            {"timestamp": 3000, "message": failed}]}
+        self.logs.get_log_events.side_effect = [
+            dict(page, nextBackwardToken="a"), {"events": [], "nextBackwardToken": "b"},
+            {"events": [{"timestamp": 1000, "message": (
+                "ERROR private 010-1111-2222 123가4567 password=secret\n"
+                "Caused by: PlaywrightException: net::ERR_CERT_DATE_INVALID https://secret\n"
+                "at jyk.bcar.TargetAdminLogin.doAct(TargetAdminLogin.kt:20)")}], "nextBackwardToken": "b"},
+            page,
+        ]
+        response = rpc(message("tools/call", name="get_batch_error_logs", arguments={"job_id": ID}))
+        data = response["result"]["structuredContent"]["attempt_logs"][0]
+        self.assertFalse(data["truncated"])
+        self.assertEqual([["Caused by:", "PlaywrightException", "ERR_CERT_DATE_INVALID"],
+                          ["TargetAdminLogin.kt:20"], ["무료 등록 한도 소진", "남은 12대는 건너뛴다"],
+                          ["Job 'sync-upload' failed:", "onSite=20 removed=2 released=3 uploaded=4 failed=0",
+                           "무료 등록 한도 소진"]], [line["fragments"] for line in data["entries"]])
+        self.assertEqual(operations.timestamp(3000), data["entries"][-1]["time"])
+        self.assertEqual(dict(logGroupName="batch", logStreamName="private", startFromHead=False, limit=250,
+                              nextToken="b"), self.logs.get_log_events.call_args.kwargs)
+        summary = operations.call("get_batch_logs", {"job_id": ID})
+        log = summary["attempt_logs"][0]
+        self.assertEqual(2, log["errors"]["upload_quota_exhausted"])
+        self.assertEqual("무료 등록 한도 소진", log["matched_markers"]["upload_quota_exhausted"])
+        self.assertEqual(4, log["metrics"]["uploaded"])
+        self.assertEqual(data["entries"][-2:], log["error_sample"])
+        for value in ("private", "secret", "010-", "123가4567", "abcdef"):
+            self.assertNotIn(value, str((response, summary)))
+
+    def test_failure_sample_uses_existing_pages_and_tails_safe_spans(self):
+        self.logs.get_log_events.return_value = {"events": [
+            {"timestamp": i * 1000, "message": "TimeoutError: Timeout 30000ms exceeded\n"
+             "waiting for selector #_carManagement > table https://private/?password=secret"}
+            for i in range(1, 10)
+        ]}
+        log = operations.log_summary(dict(JOB, status="FAILED"))["attempt_logs"][0]
+        self.logs.get_log_events.assert_called_once()
+        self.assertEqual(12, len(log["error_sample"]))
+        self.assertEqual(operations.timestamp(4000), log["error_sample"][0]["time"])
+        self.assertEqual(["waiting for selector", "#_carManagement > table"], log["error_sample"][-1]["fragments"])
+        self.assertNotIn("private", str(log))
+        self.assertNotIn("secret", str(log))
+        self.assertNotIn("error_sample", operations.log_summary(JOB)["attempt_logs"][0])
+
+    def test_error_log_bounds_and_missing_stream(self):
+        job = dict(JOB, status="FAILED", container={})
+        self.assertEqual([], operations.error_logs(job)["attempt_logs"])
+        self.logs.get_log_events.assert_not_called()
+        job["attempts"] = [{"container": {"logStreamName": str(i)}} for i in range(4)]
+        job["container"] = job["attempts"][-1]["container"]
+        self.logs.get_log_events.side_effect = [
+            {"events": [{"timestamp": i * 1000, "message": "TimeoutException"} for i in range(1, 35)]},
+            *[{"events": [], "nextBackwardToken": str(i)} for i in range(4)],
+            {"events": [{"timestamp": 3000, "message": "unknown sensitive failure"}]},
+        ]
+        result = operations.error_logs(job)
+        self.assertEqual(1, result["omitted_streams"])
+        self.assertEqual(["1", "2", "2", "2", "2", "3"],
+                         [c.kwargs["logStreamName"] for c in self.logs.get_log_events.call_args_list])
+        first, second, third = result["attempt_logs"]
+        self.assertTrue(first["truncated"])
+        self.assertEqual(30, len(first["entries"]))
+        self.assertEqual(operations.timestamp(5000), first["entries"][0]["time"])
+        self.assertTrue(second["truncated"])
+        self.assertEqual({"entries": [], "truncated": False}, third)
 
     def test_latest_success_and_log_projection(self):
         self.batch.list_jobs.side_effect = [

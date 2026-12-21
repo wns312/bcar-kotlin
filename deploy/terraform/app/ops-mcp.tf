@@ -84,7 +84,7 @@ resource "aws_cognito_user_pool_client" "ops" {
   generate_secret                      = false
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_flows                  = ["code"]
-  allowed_oauth_scopes                 = ["${aws_cognito_resource_server.ops[0].identifier}/ops"]
+  allowed_oauth_scopes                 = ["${aws_cognito_resource_server.ops[0].identifier}/ops", "openid", "email"]
   supported_identity_providers         = ["COGNITO"]
   explicit_auth_flows                  = ["ALLOW_REFRESH_TOKEN_AUTH"]
   enable_token_revocation              = true
