@@ -1,5 +1,5 @@
 """Compare active and prior listing keys, disclosing only aggregate diagnostics."""
-import re, unicodedata, boto3
+import base64, re, subprocess, unicodedata, boto3
 from collections import defaultdict,Counter
 from geo_refresh_preview import read_pages, SOURCE_ID
 region='ap-northeast-2'
@@ -38,7 +38,15 @@ for row in read_pages(db.Table('bcar-prod-cars').scan,ConsistentRead=True,
     if state=='active':active.append(row)
     else:prior[sid].append(row)
 def plain(s):return re.sub('[^0-9가-힣]','',unicodedata.normalize("NFKC",s))
+# Reproduce the deployed JVM decoder in a local pipe. Only counts leave the runner.
+values = {old.get(k) for row in active for old in prior.get(row.get("detailPageNum"),[])
+          for k in ("carNumber","title") if old.get(k)}
+encoded = b"".join(base64.b64encode(s.encode()) + b"\n" for s in values)
+decoded = subprocess.run(["java","tools/CheckEncoding.java"], input=encoded, stdout=subprocess.PIPE,
+                         check=True).stdout.splitlines()
+converted = dict(zip(values,(base64.b64decode(v).decode() for v in decoded),strict=True))
 for row in active:
+    counts["replacement"]+="\ufffd" in row["carNumber"]
     sid=row.get('detailPageNum') or ''
     matches=prior.get(sid,[])
     if not matches:continue
@@ -49,6 +57,11 @@ for row in active:
     counts['same_price']+=any(old.get('price')==row.get('price') for old in matches)
     counts['old_has_detail']+=any('detail' in old for old in matches)
     key=row['carNumber']
+    simulated=[old for old in matches if converted[old["carNumber"]]==key and "\ufffd" not in old["carNumber"]]
+    counts["utf8_as_euckr_matches"]+=bool(simulated)
+    counts["utf8_as_euckr_unique"]+=len(simulated)==1
+    counts["utf8_as_euckr_has_detail"]+=any("detail" in old for old in simulated)
+    counts["utf8_as_euckr_title_too"]+=any(converted.get(old.get("title"))==row.get("title") and bool(row.get("title")) for old in simulated)
     old_keys=[old['carNumber'] for old in matches]
     counts['equal_no_space']+=any(''.join(key.split())==''.join(v.split()) for v in old_keys)
     counts['equal_plain']+=any(plain(key)==plain(v) for v in old_keys)
