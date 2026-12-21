@@ -236,7 +236,7 @@ class OperationTests(unittest.TestCase):
                      jobQueue=ENV["DETAIL"], createdAt=JOB["createdAt"]+i, jobId=str(i),
                      container={"logStreamName":str(i)}) for i in range(4)]
         self.batch.list_jobs.side_effect = [
-            {"jobSummaryList": jobs[2:], "nextToken":"page2"},
+            {"jobSummaryList": jobs[2:] + [dict(JOB,createdAt=1), JOB], "nextToken":"page2"},
             {"jobSummaryList": jobs[:2] + [dict(JOB,createdAt=1)]},
             {"jobSummaryList": jobs},
         ]
@@ -252,6 +252,8 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(4, data["blocked_jobs"])
         self.assertEqual(4, data["zero_processed_jobs"])
         self.assertEqual("page2", self.batch.list_jobs.call_args.kwargs["nextToken"])
+        self.assertEqual([{"name": "AFTER_CREATED_AT", "values": [str(JOB["createdAt"] - 1)]}],
+                         self.batch.list_jobs.call_args.kwargs["filters"])
         self.assertEqual(2,data["blocked_shards"])
         self.assertTrue(all(v["reason"]=="http_403" for v in data["latest_per_shard"]))
         self.assertNotIn("secret",str(data))
@@ -270,6 +272,8 @@ class OperationTests(unittest.TestCase):
             {"events":[{"timestamp":5000,"message":"BCAR Motors release is current at 0 approved listings."},
                        {"timestamp":3000,"message":"BCAR Motors release has 0 approved listings and 0 ZIP viewers."},
                        {"timestamp":5000,"message":"Public approval review has 0 candidates."},
+                       {"timestamp":5500,"message":"GEO active keys: 18 active, 5 with replacement characters, 6 missing details"},
+                       {"timestamp":5550,"message":"GEO source gate: thebestcar pause status 403"},
                        {"timestamp":6000,"message":"GEO inventory counts: 12 active details, 10 with photo references, 9 matched, 8 valid"},
                        {"timestamp":7000,"message":"Additional exclusions: presentation=1, options=2, liens=3, report year=4."},
                        {"timestamp":8000,"message":"unrelated secret with number 12345678"}]},
@@ -280,6 +284,10 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(operations.timestamp(3000),summary["published_zero"]["first_zero_in_window"])
         self.assertNotIn("prior_count",summary["candidates_zero"])
         self.assertEqual(9,summary["latest"]["matched_photos"]["count"])
+        self.assertEqual(18,summary["latest"]["active_vehicles"]["count"])
+        self.assertEqual(5,summary["latest"]["damaged_vehicle_numbers"]["count"])
+        self.assertEqual(6,summary["latest"]["missing_details"]["count"])
+        self.assertEqual(403,summary["latest"]["thebestcar_pause_status"]["count"])
         self.assertEqual(3,summary["latest"]["excluded_liens"]["count"])
         self.assertFalse(summary["truncated"])
         self.assertEqual("builds",self.logs.filter_log_events.call_args.kwargs["logGroupName"])

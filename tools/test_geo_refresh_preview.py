@@ -9,7 +9,7 @@ from botocore.exceptions import ClientError, SSLError
 from unittest.mock import patch
 
 from geo_preview_release import POINTER, PREFIX, immutable, publish
-from geo_refresh_preview import prepare_catalog, photo_list_hash
+from geo_refresh_preview import active_inventory, prepare_catalog, photo_list_hash, scan_live_inventory
 
 
 def car(number, listing):
@@ -77,6 +77,38 @@ class Bucket:
 
 
 class RefreshTest(unittest.TestCase):
+    def test_live_scan_separates_pause_from_assets_and_excludes_drafts(self):
+        current = car("private", "121")
+        draft = car("broken-\ufffd", "123")
+        del draft["detail"]
+        class Table:
+            def __init__(self, rows):
+                self.rows = rows
+
+            def scan(self, Segment, **_):
+                return {"Items": self.rows if Segment == 0 else []}
+
+        gate = {"listingId": "asset-request-gate:thebestcar", "referenceId": "source", "pausedStatus": 403}
+        photo = {"listingId": "thebestcar:121", "carNumber": "private", "type": "VEHICLE_IMAGE"}
+        tables = (Table([current, draft]), Table([gate, photo]))
+        with patch("geo_refresh_preview.connect_tables", return_value=tables), patch("sys.stdout", new_callable=io.StringIO) as output:
+            vehicles, _, photos, _ = scan_live_inventory("cars", "refs", "region")
+        self.assertEqual({("thebestcar:121", "private"): current}, vehicles)
+        self.assertEqual({("thebestcar:121", "private"): [photo]}, photos)
+        self.assertIn("thebestcar pause status 403", output.getvalue())
+        self.assertNotIn("private", output.getvalue())
+
+    def test_damaged_keys_are_counted_before_the_detail_filter_without_logging_identifiers(self):
+        current = car("private-plate", "102")
+        damaged = car("private-\ufffd", "222")
+        del damaged["detail"]
+        rows = [current, damaged, car("_control", "51"), dict(current, isActive=False, carNumber="old"),
+                car("invalid-id", "bad")]
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual({("thebestcar:102", "private-plate"): current}, active_inventory(iter(rows)))
+        self.assertEqual("GEO active keys: 3 active, 1 with replacement characters, 1 missing details\n",
+                         output.getvalue())
+
     def test_rechecks_active_vehicles_and_never_falls_back_from_a_stale_pointer(self):
         cars, photos = Cars(), Photos()
         with tempfile.TemporaryDirectory() as directory:

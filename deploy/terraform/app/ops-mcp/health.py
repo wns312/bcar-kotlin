@@ -18,6 +18,9 @@ SIGNALS = {
 }
 # The filter and projection each use a closed set of publisher messages.
 GEO_METRICS = [
+    ("GEO source gate", r"GEO source gate: thebestcar pause status (0|[45]\d\d)\b", ("thebestcar_pause_status",)),
+    ("GEO active keys", r"GEO active keys: (\d+) active, (\d+) with replacement characters, (\d+) missing details",
+     ("active_vehicles", "damaged_vehicle_numbers", "missing_details")),
     ("GEO inventory counts", r"GEO inventory counts: (\d+) active details, (\d+) with photo references, (\d+) matched, (\d+) valid",
      ("active_details", "photo_references", "matched_photos", "valid_listings")),
     ("GEO ZIP views", r"GEO ZIP views: (\d+) verified, including (\d+) reused, (\d+) archive errors",
@@ -58,15 +61,18 @@ def detail_signals(message):
 def recent_details(batch, logs, draft, kind_of, streams):
     # Only terminal summaries for the current window. Never sum 'remaining' across retries.
     start = draft["createdAt"]
+    # A JOB_NAME wildcard groups results by name. An old job for one shard
+    # does not imply that the other shards have no newer jobs.
     args = dict(jobQueue=os.environ["DETAIL"], maxResults=100,
-                filters=[{"name": "JOB_NAME", "values": ["collect-detail-*"]}])
+                filters=[{"name": "AFTER_CREATED_AT", "values": [str(start - 1)]}])
     found = {}
     partial = True
     for _ in range(8):
         page = batch.list_jobs(**args)
         rows = page["jobSummaryList"]
-        found.update({j["jobId"]: j for j in rows if j["createdAt"] >= start})
-        if not page.get("nextToken") or any(j["createdAt"] < start for j in rows):
+        found.update({j["jobId"]: j for j in rows if j["createdAt"] >= start
+                      and (j["jobName"] == "collect-detail" or j["jobName"].startswith("collect-detail-"))})
+        if not page.get("nextToken"):
             partial = False
             break
         args["nextToken"] = page["nextToken"]
@@ -78,10 +84,15 @@ def recent_details(batch, logs, draft, kind_of, streams):
     scoped = [j for j in described if j["jobId"] in ids and kind_of(j) == "collect-detail" and j["status"] == "SUCCEEDED"]
     partial |= len(scoped) != len(described)
 
-    def one(job):
+    first = time.monotonic()
+
+    def one(item):
+        index, job = item
         names = streams(job)
         if not names:
             return {}
+        # Pace GetLogEvents across shards, leaving room for the draft log.
+        time.sleep(max(0, first + index * 0.125 - time.monotonic()))
         events = logs.get_log_events(logGroupName=os.environ["LOG_GROUP"], logStreamName=names[-1],
                                      startFromHead=False, limit=60)["events"]
         data = {}
@@ -93,7 +104,7 @@ def recent_details(batch, logs, draft, kind_of, streams):
     blocked = empty = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         ordered = sorted(scoped, key=lambda j: j["createdAt"])
-        for job, value in zip(ordered, pool.map(one, ordered)):
+        for job, value in zip(ordered, pool.map(one, enumerate(ordered))):
             if "shard" not in value:
                 partial = True
                 continue
@@ -125,6 +136,7 @@ def draft_history(batch, logs, kind_of, streams):
         data = {"created": iso(job["createdAt"]), "job_id": job["jobId"]}
         names = streams(job)
         if names:
+            time.sleep(0.125)
             events = logs.get_log_events(logGroupName=os.environ["LOG_GROUP"], logStreamName=names[-1],
                                          startFromHead=False, limit=100)["events"]
             for event in events:
@@ -147,9 +159,9 @@ def geo_counts(logs):
     args = dict(logGroupName=os.environ["GEO_LOG_GROUP"], startTime=split, endTime=end,
                 filterPattern=" ".join('?"' + marker + '"' for marker, _, _ in GEO_METRICS))
     metrics = {}
-    deadline = time.monotonic() + 12
+    deadline = time.monotonic() + 15
     truncated = True
-    for _ in range(40):
+    for _ in range(80):
         if time.monotonic() >= deadline:
             break
         page = logs.filter_log_events(**args)

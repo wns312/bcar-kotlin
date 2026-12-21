@@ -244,7 +244,30 @@ def prepare_catalog(
     return catalog, reports
 
 
+def active_inventory(rows):
+    # Count problems before the detail requirement hides them. Use the same
+    # attribute-existence check for eligibility and emit no per-car values.
+    vehicles = {}
+    active = damaged = missing = 0
+    for row in rows:
+        number = row.get("carNumber")
+        if not number or number.startswith("_") or row.get("isActive") is not True:
+            continue
+        active += 1
+        damaged += "\ufffd" in number
+        if "detail" not in row:
+            missing += 1
+            continue
+        if SOURCE_ID.fullmatch(row.get("detailPageNum") or ""):
+            vehicles[("thebestcar:" + row["detailPageNum"], number)] = row
+    print(f"GEO active keys: {active} active, {damaged} with replacement characters, {missing} missing details",
+          flush=True)
+    return vehicles
+
+
 def scan_live_inventory(cars_name, references_name, region):
+    primary_gate = "asset-request-gate:thebestcar"
+
     def scan(name, segment, count, **request):
         tables = connect_tables(region, cars_name, references_name)
         table = tables[0 if name == cars_name else 1]
@@ -253,25 +276,26 @@ def scan_live_inventory(cars_name, references_name, region):
     with ThreadPoolExecutor(max_workers=12) as pool:
         cars = [pool.submit(
             scan, cars_name, segment, 4,
-            ProjectionExpression=VEHICLE_FIELDS, FilterExpression="isActive = :on AND attribute_exists(#d)",
+            ProjectionExpression=VEHICLE_FIELDS, FilterExpression="isActive = :on",
             ExpressionAttributeNames={"#d": "detail"}, ExpressionAttributeValues={":on": True},
         ) for segment in range(4)]
         references = [pool.submit(
             scan, references_name, segment, 8,
-            ProjectionExpression="listingId,referenceId,carNumber,photoListHash,versionsByOrder,sourceUrl,#t,#o,sha256,objectKey,contentType,collectedAt,sizeBytes",
-            FilterExpression="begins_with(listingId, :source) OR begins_with(listingId, :pointer)",
+            ProjectionExpression="listingId,referenceId,carNumber,photoListHash,versionsByOrder,sourceUrl,#t,#o,sha256,objectKey,contentType,collectedAt,sizeBytes,pausedStatus",
+            FilterExpression="begins_with(listingId, :source) OR begins_with(listingId, :pointer) OR listingId = :gate",
             ExpressionAttributeNames={"#t": "type", "#o": "order"},
-            ExpressionAttributeValues={":source": "thebestcar:", ":pointer": "asset-current:thebestcar:"},
+            ExpressionAttributeValues={":source": "thebestcar:", ":pointer": "asset-current:thebestcar:", ":gate": primary_gate},
         ) for segment in range(8)]
-        vehicles = {
-            ("thebestcar:" + row["detailPageNum"], row["carNumber"]): row
-            for page in cars for row in page.result()
-            if SOURCE_ID.fullmatch(row.get("detailPageNum") or "") and row.get("carNumber") and not row["carNumber"].startswith("_")
-        }
+        vehicles = active_inventory(row for page in cars for row in page.result())
         pointers, photos, reports = {}, defaultdict(list), defaultdict(list)
+        pause_status = "0"
         for page in references:
             for row in page.result():
                 partition = row["listingId"]
+                if partition == primary_gate:
+                    if row.get("referenceId") == "source":
+                        pause_status = str(row.get("pausedStatus", 0))
+                    continue
                 key = partition.removeprefix("asset-current:"), row.get("carNumber")
                 vehicle = vehicles.get(key)
                 if vehicle is None:
@@ -283,6 +307,8 @@ def scan_live_inventory(cars_name, references_name, region):
                     photos[key].append(row)
                 elif row.get("type") in (REPORT, SNAPSHOT) and row.get("sourceUrl") == vehicle["detail"].get("carCheckSrc"):
                     reports[key].append(row)
+        if re.fullmatch(r"0|[45][0-9]{2}", pause_status):
+            print(f"GEO source gate: thebestcar pause status {pause_status}", flush=True)
     return vehicles, pointers, photos, reports
 
 
