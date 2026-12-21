@@ -55,15 +55,26 @@ class DynamoDbDraftReconcilerTest {
         val client = FakeClient { ScanResponse.builder().items(carToItem(car), carToItem(broken)).build() }
         val repair = DynamoDbDraftReconciler(client, "cars", repairEncoding = true)
         assertEquals(1, repair.reconcile(mapOf(car.carNumber to car)))
-        assertEquals(broken.carNumber, client.updates.single().key().getValue("carNumber").s())
+        assertEquals(
+            broken.carNumber,
+            client.updates
+                .single()
+                .key()
+                .getValue("carNumber")
+                .s(),
+        )
     }
 
     @Test
     fun repairCannotUseDigitsOrIdAlone() = runTest {
         val car = sampleDraft("12가3456").copy(detailPageNum = "12345678", isActive = false)
         val corrupted = car.copy(isActive = true, carNumber = String(car.carNumber.toByteArray(), charset("EUC-KR")))
-        for (row in listOf(car.copy(agency = "unexpected"), car.copy(title = "different"), car.copy(detailPageNum = "3"),
-            car.copy(carNumber = "12나3456"))) {
+        for (row in listOf(
+            car.copy(agency = "unexpected"),
+            car.copy(title = "different"),
+            car.copy(detailPageNum = "3"),
+            car.copy(carNumber = "12나3456"),
+        )) {
             val client = FakeClient { ScanResponse.builder().items(carToItem(car), carToItem(corrupted)).build() }
             assertFailsWith<IllegalStateException> {
                 DynamoDbDraftReconciler(client, "cars", repairEncoding = true).reconcile(mapOf(row.carNumber to row.copy(isActive = true)))

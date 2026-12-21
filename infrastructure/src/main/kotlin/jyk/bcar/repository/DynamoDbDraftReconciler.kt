@@ -38,9 +38,12 @@ internal class DynamoDbDraftReconciler(
     private var conflicts = 0
 
     suspend fun reconcile(collected: Map<String, Car>): Int {
-        require(collected.isNotEmpty() && collected.all { (key, car) ->
-            key == car.carNumber && key.isNotBlank() && !key.startsWith("_") && '\uFFFD' !in key
-        }) { "Invalid draft snapshot" }
+        require(
+            collected.isNotEmpty() &&
+                collected.all { (key, car) ->
+                    key == car.carNumber && key.isNotBlank() && !key.startsWith("_") && '\uFFFD' !in key
+                },
+        ) { "Invalid draft snapshot" }
         val started = TimeSource.Monotonic.markNow()
         var active = 0
         var retained = 0
@@ -146,9 +149,16 @@ internal class DynamoDbDraftReconciler(
             if (!fresh.isActive || before == null || before.getValue("isActive").bool()) return@mapNotNullTo null
             val old = itemToCar(before)
             val id = fresh.detailPageNum
-            if (old.carNumber != fresh.carNumber || id.isBlank() || old.detailPageNum != id || occurrences[id] != 1 ||
-                old.title != fresh.title || old.agency != fresh.agency || old.seller != fresh.seller
-            ) return@mapNotNullTo null
+            if (old.carNumber != fresh.carNumber ||
+                id.isBlank() ||
+                old.detailPageNum != id ||
+                occurrences[id] != 1 ||
+                old.title != fresh.title ||
+                old.agency != fresh.agency ||
+                old.seller != fresh.seller
+            ) {
+                return@mapNotNullTo null
+            }
             val damagedKey = legacyDamagedKey(fresh.carNumber)
             fresh.carNumber.takeIf { damaged[damagedKey] == id }
         }

@@ -98,8 +98,11 @@ class CollectDraftCarListTest {
                         ClientResponse
                             .create(HttpStatus.OK)
                             .header(HttpHeaders.CONTENT_TYPE, "text/html; charset=UTF-8")
-                            .body(Flux.just(DefaultDataBufferFactory.sharedInstance.wrap(singleRowHtml().toByteArray(Charset.forName("EUC-KR")))))
-                            .build(),
+                            .body(
+                                Flux.just(
+                                    DefaultDataBufferFactory.sharedInstance.wrap(singleRowHtml().toByteArray(Charset.forName("EUC-KR"))),
+                                ),
+                            ).build(),
                     )
                 }
             }.build()
@@ -116,11 +119,16 @@ class CollectDraftCarListTest {
     @Test
     fun detectsKoreanEncodingsAndRejectsCorruptionEvenAfterHtmlUnescape() = runTest {
         suspend fun collect(bytes: ByteArray): String {
-            val client = WebClient.builder().exchangeFunction {
-                Mono.just(ClientResponse.create(HttpStatus.OK).body(Flux.just(DefaultDataBufferFactory.sharedInstance.wrap(bytes))).build())
-            }.build()
+            val client = WebClient
+                .builder()
+                .exchangeFunction {
+                    val body = Flux.just(DefaultDataBufferFactory.sharedInstance.wrap(bytes))
+                    Mono.just(ClientResponse.create(HttpStatus.OK).body(body).build())
+                }.build()
             return CollectDraftCarList(client, "test")
-                .doAct(CollectCarListRequest(CarType.BUS, 1, 5000, 1..1)).single().carNumber
+                .doAct(CollectCarListRequest(CarType.BUS, 1, 5000, 1..1))
+                .single()
+                .carNumber
         }
         val html = singleRowHtml().replace("11가1111", "서울12나3456")
         assertEquals("서울12나3456", collect(("\uFEFF" + html).toByteArray()))
