@@ -50,7 +50,11 @@ class JobConfiguration {
 
     @Bean
     fun assignCarsJob(users: UserRepository, cars: CarRepository, excluded: ExcludedAgencyRepository, strategy: AssignStrategy) =
-        AssignCarsJob(users, cars, excluded, strategy)
+        AssignCarsJob(users, cars, excluded, strategy = strategy)
+
+    @Bean
+    fun previewAssignCarsJob(users: UserRepository, cars: CarRepository, excluded: ExcludedAgencyRepository, strategy: AssignStrategy) =
+        AssignCarsJob(users, cars, excluded, previewOnly = true, strategy = strategy)
 
     @Bean
     fun collectDetailJob(

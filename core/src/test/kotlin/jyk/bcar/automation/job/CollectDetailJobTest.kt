@@ -5,6 +5,7 @@ import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.UploadStatus
 import jyk.bcar.policy.DetailCollectionPolicy
 import jyk.bcar.port.DetailCarSource
+import jyk.bcar.port.DetailFallbackPaused
 import jyk.bcar.port.DetailSourceUnavailable
 import jyk.bcar.port.TakeoverListing
 import kotlinx.coroutines.CancellationException
@@ -17,6 +18,31 @@ import java.time.Instant
 import kotlin.test.assertFailsWith
 
 class CollectDetailJobTest {
+    @Test
+    fun pausedFallbackLeavesUnresolvedListingsUntouchedAndContinuesOnAssignedSource() = runTest {
+        val cars = RecordingCars(
+            listOf(
+                draftCar("defer"),
+                draftCar("good"),
+                draftCar("defer-old").copy(detail = carDetail()),
+                draftCar("old").copy(detail = carDetail()),
+            ),
+        )
+        val control = RecordingControl()
+        val source = DetailCarSource {
+            if (it.carNumber.startsWith("defer")) throw DetailFallbackPaused(403, DetailSourceUnavailable("paused", Exception()))
+            carDetail().copy(disclosureCheckedAt = Instant.now())
+        }
+        val options = DetailCollectionOptions(disclosureLimit = 2)
+        val result = CollectDetailJob(cars, control, options, DetailCollectionPolicy(), source).execute()
+
+        assertEquals(listOf("good"), cars.saved.map { it.carNumber })
+        assertEquals(listOf("old"), cars.refreshed.map { it.first.carNumber })
+        assertEquals(1, result.remaining)
+        assertTrue(result.chainEnded)
+        assertEquals(1, control.completed)
+    }
+
     @Test
     fun fetchBlockPersistsAlreadyParsedCarsAndLeavesRemainingForNextHop() = runTest {
         val cars = RecordingCars(listOf(draftCar("one"), draftCar("blocked"), draftCar("later")))

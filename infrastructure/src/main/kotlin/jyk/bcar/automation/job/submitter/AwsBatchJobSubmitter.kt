@@ -11,6 +11,8 @@ import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.batch.BatchClient
 import software.amazon.awssdk.services.batch.model.JobStatus
 import software.amazon.awssdk.services.batch.model.KeyValuesPair
+import software.amazon.awssdk.services.batch.model.ResourceRequirement
+import software.amazon.awssdk.services.batch.model.ResourceType
 import java.time.Duration
 
 @Component
@@ -65,7 +67,14 @@ class AwsBatchJobSubmitter(
                 .jobName(name)
                 .jobQueue(target.queue)
                 .jobDefinition(target.definition)
-                .containerOverrides { c -> c.command(command) }
+                .containerOverrides { c ->
+                    c.command(command)
+                    target.memoryMb?.let { mb ->
+                        c.resourceRequirements(
+                            ResourceRequirement.builder().type(ResourceType.MEMORY).value(mb.toString()).build(),
+                        )
+                    }
+                }
         }
         logger.info("Submitted job '{}' id={} command={}", name, response.jobId(), command)
         SubmittedJob(jobName = request.jobName, jobId = response.jobId())

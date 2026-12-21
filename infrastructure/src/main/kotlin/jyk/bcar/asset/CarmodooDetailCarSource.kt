@@ -4,6 +4,8 @@ import jyk.bcar.automation.job.act.sources.detail.DetailExtractor
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
 import jyk.bcar.port.DetailCarSource
+import jyk.bcar.port.DetailFallbackPaused
+import jyk.bcar.port.DetailSourceUnavailable
 import jyk.bcar.repository.DynamoDbCarRepository
 import jyk.bcar.source.HttpDetailCarSource
 import org.slf4j.LoggerFactory
@@ -12,7 +14,23 @@ class CarmodooDetailCarSource internal constructor(
     private val mirror: suspend (Car) -> CarDetail?,
     private val primary: DetailCarSource,
 ) : DetailCarSource {
-    override suspend fun collect(car: Car): CarDetail = mirror(car) ?: primary.collect(car)
+    // One instance per shard run. Never retry or change sites after a source pause.
+    private var pausedFallback: DetailFallbackPaused? = null
+
+    override suspend fun collect(car: Car): CarDetail {
+        mirror(car)?.let { return it }
+        pausedFallback?.let { throw it }
+        return try {
+            primary.collect(car)
+        } catch (e: DetailSourceUnavailable) {
+            val status = (e.cause as? AssetSourceHttpException)?.status ?: throw e
+            if (status != 403 && status != 429) throw e
+            val paused = DetailFallbackPaused(status, e)
+            pausedFallback = paused
+            logger.warn("thebestcar fallback paused (HTTP {}), deferring unresolved listings", status)
+            throw paused
+        }
+    }
 
     companion object {
         private val logger = LoggerFactory.getLogger(CarmodooDetailCarSource::class.java)

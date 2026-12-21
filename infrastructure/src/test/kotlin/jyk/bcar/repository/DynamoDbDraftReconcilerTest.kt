@@ -1,5 +1,6 @@
 package jyk.bcar.repository
 
+import jyk.bcar.configuration.DynamoDbProperties
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.UploadStatus
 import kotlinx.coroutines.CancellationException
@@ -112,6 +113,28 @@ class DynamoDbDraftReconcilerTest {
         )
         assertEquals("SET #price = :new_price", client.updates.single().updateExpression())
         assertTrue(client.inserts.isEmpty())
+    }
+
+    @Test
+    fun activeScanRetainsFilterAndSegmentAcrossEmptyAndRetriedPages() = runTest {
+        val client = FakeClient {
+            when (it) {
+                0 -> ScanResponse.builder().lastEvaluatedKey(cursor).build()
+                1 -> throw SdkClientException.create("wrapped", mismatch)
+                else -> ScanResponse.builder().items(carToItem(old)).build()
+            }
+        }
+        val repository = DynamoDbCarRepository(DynamoDbProperties("cars"), client)
+        assertEquals(listOf(old), repository.findActive(2, 7))
+        assertEquals(3, client.scans.size)
+        assertEquals(client.scans[1], client.scans[2])
+        assertEquals(cursor, client.scans.last().exclusiveStartKey())
+        for (request in client.scans) {
+            assertEquals("isActive = :active", request.filterExpression())
+            assertEquals(true, request.expressionAttributeValues().getValue(":active").bool())
+            assertEquals(2, request.segment())
+            assertEquals(7, request.totalSegments())
+        }
     }
 
     @Test

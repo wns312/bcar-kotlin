@@ -1,6 +1,7 @@
 package jyk.bcar.automation.job
 
 import jyk.bcar.automation.job.assign.AssignPlan
+import jyk.bcar.automation.job.decider.DefaultJobChainDecider
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.ExcludedAgencies
@@ -80,6 +81,27 @@ class AssignCarsJobTest {
         assertEquals(listOf("keep", "uploading", "paid"), planned)
         assertEquals(mapOf("pending" to NONE, "uploaded" to NEEDS_REMOVAL), saved.associate { it.carNumber to it.uploadStatus })
         assertEquals(null, saved.first { it.carNumber == "pending" }.assignedUserId)
+    }
+
+    @Test
+    fun previewAndMassRemovalHoldNeverWriteOrStartUploads() = runTest {
+        val free = car("free", "shop")
+        val excluded = object : ExcludedAgencyRepository {
+            override suspend fun findExcludedAgencies() = ExcludedAgencies(emptyList())
+        }
+        for (preview in listOf(true, false)) {
+            val pending = if (preview) emptyList() else List(100) { car("pending$it", "shop", NEEDS_REMOVAL) }
+            val cars = RecordingCars(pending + free + free.copy(carNumber = "inactive", isActive = false))
+            val job = AssignCarsJob(FixedUsers(listOf(user)), cars, excluded, previewOnly = preview) { _, active ->
+                assertEquals(pending + free, active)
+                AssignPlan(mapOf(user to listOf(free)), emptyList(), 0)
+            }
+            val result = job.execute()
+            assertEquals(0, result.assigned)
+            assertEquals(true, result.message.orEmpty().contains("wouldAssign=1"))
+            assertEquals(true, cars.writes.isEmpty())
+            assertEquals(true, DefaultJobChainDecider().decide(result).isEmpty())
+        }
     }
 
     @Test

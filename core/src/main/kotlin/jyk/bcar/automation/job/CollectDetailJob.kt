@@ -6,6 +6,7 @@ import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.hasLeasePrice
 import jyk.bcar.policy.DetailCollectionPolicy
 import jyk.bcar.port.DetailCarSource
+import jyk.bcar.port.DetailFallbackPaused
 import jyk.bcar.port.DetailSourceUnavailable
 import jyk.bcar.port.TakeoverListing
 import jyk.bcar.repository.CarRepository
@@ -45,13 +46,14 @@ class CollectDetailJob(
             return@withContext CollectDetailResult(shard, shards, hop, remaining = 0, stopped = true, message = "stopped")
         }
 
-        val active = carRepository.findAll(segment = shard, totalSegments = shards).filter { it.isActive }
+        val active = carRepository.findActive(segment = shard, totalSegments = shards)
         if (options.disclosuresOnly) {
             val count = refreshDisclosures(active)
             return@withContext CollectDetailResult(shard, shards, hop, 0, message = "shard=$shard/$shards refreshed=$count")
         }
         val cars = active.filter { it.detail == null }
         var done = 0
+        var deferred = 0
         var blocked = false
 
         // 차단 시 마지막 청크를 통째로 잃지 않도록 작게 저장
@@ -60,6 +62,9 @@ class CollectDetailJob(
             for (car in chunk) {
                 val parsed = try {
                     collectDetail(car)
+                } catch (_: DetailFallbackPaused) {
+                    deferred++
+                    continue
                 } catch (e: DetailSourceUnavailable) {
                     logger.warn("Blocked after $done cars: ${e.message}")
                     blocked = true
@@ -76,7 +81,7 @@ class CollectDetailJob(
                     is ParsedDetail.Excluded -> car.deactivate().copy(detailError = parsed.reason)
                 }
             }
-            carRepository.saveCollectedDetails(updates)
+            if (updates.isNotEmpty()) carRepository.saveCollectedDetails(updates)
             logger.info("Details progress: $done/${cars.size}")
             if (blocked) break
             delay(1000)
@@ -85,7 +90,8 @@ class CollectDetailJob(
         val refreshed = if (!blocked && options.disclosureLimit > 0) refreshDisclosures(active) else 0
         val remaining = cars.size - done
         val idleHops = if (done == 0) idle + 1 else 0
-        val chainEnded = remaining == 0 || hop >= policy.maxHops || idleHops >= policy.maxIdleHops
+        // Deferred listings stay active and are reconsidered on the next scheduled run, not another immediate hop.
+        val chainEnded = remaining == deferred || hop >= policy.maxHops || idleHops >= policy.maxIdleHops
         val chainsDone = if (chainEnded) pipelineControl.markDetailChainDone() else 0
         CollectDetailResult(
             shard = shard,
@@ -96,7 +102,7 @@ class CollectDetailJob(
             chainEnded = chainEnded,
             chainsDone = chainsDone,
             message = "shard=$shard/$shards hop=$hop done=$done remaining=$remaining blocked=$blocked refreshed=$refreshed " +
-                "idleHops=$idleHops chainEnded=$chainEnded chainsDone=$chainsDone/$shards",
+                "idleHops=$idleHops chainEnded=$chainEnded chainsDone=$chainsDone/$shards deferred=$deferred",
         )
     }
 
@@ -115,6 +121,8 @@ class CollectDetailJob(
             if (i % 5 == 0 && pipelineControl.isDetailCollectionStopped()) break
             val result = try {
                 collectDetail(car)
+            } catch (_: DetailFallbackPaused) {
+                continue
             } catch (_: DetailSourceUnavailable) {
                 break
             }

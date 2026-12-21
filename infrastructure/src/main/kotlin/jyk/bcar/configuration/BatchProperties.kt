@@ -15,5 +15,6 @@ data class BatchProperties(
     data class Target(
         val queue: String,
         val definition: String,
+        val memoryMb: Int? = null,
     )
 }

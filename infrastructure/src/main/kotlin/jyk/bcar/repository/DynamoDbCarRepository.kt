@@ -26,6 +26,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.ScanRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest
@@ -81,16 +82,31 @@ class DynamoDbCarRepository(
         ).reconcile(collected)
     }
 
-    override suspend fun findAll(segment: Int, totalSegments: Int): List<Car> = withContext(Dispatchers.IO) {
+    override suspend fun findAll(segment: Int, totalSegments: Int): List<Car> = scanCars(segment, totalSegments, activeOnly = false)
+
+    override suspend fun findActive(segment: Int, totalSegments: Int): List<Car> = scanCars(segment, totalSegments, activeOnly = true)
+
+    private suspend fun scanCars(segment: Int, totalSegments: Int, activeOnly: Boolean): List<Car> = withContext(Dispatchers.IO) {
         require(segment in 0 until totalSegments) { "segment=$segment out of range for totalSegments=$totalSegments" }
-        val cars = client
-            .scanPaginator {
-                it.tableName(properties.carsTable)
-                if (totalSegments > 1) it.segment(segment).totalSegments(totalSegments)
-            }.items()
-            .filterNot { it.getValue("carNumber").s().startsWith("_") }
-            .map(::itemToCar)
-        logger.info("Scanned ${cars.size} cars from ${properties.carsTable} (segment $segment/$totalSegments)")
+        val builder = ScanRequest.builder().tableName(properties.carsTable)
+        if (totalSegments > 1) builder.segment(segment).totalSegments(totalSegments)
+        if (activeOnly) {
+            builder.filterExpression("isActive = :active").expressionAttributeValues(mapOf(":active" to AttributeValue.fromBool(true)))
+        }
+        // Convert each page before fetching the next. A filtered page can be empty and still have a cursor.
+        val cars = mutableListOf<Car>()
+        var pages = 0
+        do {
+            val page = client.scanChecked(builder.build()) { retry ->
+                logger.warn("Car scan checksum mismatch: segment=$segment page=${pages + 1} retry=$retry")
+            }
+            pages++
+            for (item in page.items()) {
+                if (!item.getValue("carNumber").s().startsWith("_")) cars += itemToCar(item)
+            }
+            builder.exclusiveStartKey(page.lastEvaluatedKey())
+        } while (page.lastEvaluatedKey().isNotEmpty())
+        logger.info("Scanned ${cars.size} cars (segment $segment/$totalSegments pages=$pages activeOnly=$activeOnly)")
         cars
     }
 

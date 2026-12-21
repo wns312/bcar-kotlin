@@ -13,16 +13,17 @@ class AssignCarsJob(
     private val userRepository: UserRepository,
     private val carRepository: CarRepository,
     private val excludedAgencyRepository: ExcludedAgencyRepository,
+    private val previewOnly: Boolean = false,
     private val strategy: AssignStrategy,
 ) : AutomationJob<AssignCarsResult> {
     private val logger = LoggerFactory.getLogger(this::class.java)
 
-    override val name: String = "assign-cars"
+    override val name: String = if (previewOnly) "preview-assign-cars" else "assign-cars"
 
     override suspend fun execute(): AssignCarsResult {
         val users = userRepository.findAllTargetAdminUsers()
         if (users.isEmpty()) return AssignCarsResult(assigned = 0, success = false, message = "no target admin users")
-        val cars = carRepository.findAll()
+        val cars = carRepository.findActive()
         val excluded = excludedAgencyRepository.findExcludedAgencies()
         excluded.unmatched(cars).forEach { logger.warn("제외상사 규칙에 걸리는 차가 없다: '$it'") }
 
@@ -33,6 +34,18 @@ class AssignCarsJob(
 
         val plan = strategy.plan(users, cars.filterNot { it.carNumber in blockedNumbers })
         plan.assign.forEach { (user, picked) -> logger.info("Plan ${user.id}: +${picked.size}") }
+
+        // A failed inventory refresh can leave live ads marked for deletion even after recovery.
+        // Don't fill their slots or start a destructive sync until the queue is reconciled.
+        val held = cars.count { it.assignedUserId != null && !it.paid }
+        val pending = cars.count { it.assignedUserId != null && !it.paid && it.uploadStatus == UploadStatus.NEEDS_REMOVAL }
+        val unsafe = pending >= 100 && pending * 4 >= held
+        if (previewOnly || unsafe) {
+            val summary = "preview=$previewOnly heldForReview=$unsafe active=${cars.size} held=$held pendingRemoval=$pending " +
+                "wouldAssign=${plan.assign.values.sumOf { it.size }} wouldRelease=${plan.release.size + dropped.size} writes=0"
+            if (unsafe) logger.warn("Assignment and sync held for review: {}", summary)
+            return AssignCarsResult(assigned = 0, message = summary)
+        }
 
         val now = Instant.now()
         val assigned = plan.assign.flatMap { (user, picked) -> picked.map { it.assignTo(user, now) } }

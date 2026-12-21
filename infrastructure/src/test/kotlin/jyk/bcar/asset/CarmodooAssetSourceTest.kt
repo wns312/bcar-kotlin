@@ -3,6 +3,7 @@ package jyk.bcar.asset
 import jyk.bcar.automation.job.act.sources.detail.DetailExtractor
 import jyk.bcar.domain.Car
 import jyk.bcar.port.DetailCarSource
+import jyk.bcar.port.DetailFallbackPaused
 import jyk.bcar.port.DetailSourceUnavailable
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
@@ -136,6 +137,24 @@ class CarmodooAssetSourceTest {
         val throttledSource = CarmodooDetailCarSource({ rateLimited.collectDetail(it, extractor) }, primary)
         assertFailsWith<DetailSourceUnavailable> { throttledSource.collect(vehicle) }
         assertEquals(1, fallbackCalls)
+    }
+
+    @Test
+    fun pausedFallbackIsNotContactedAgainAndOtherListingsStillUseTheirOwnSource() = runTest {
+        for (status in listOf(403, 429)) {
+            var calls = 0
+            val found = DetailExtractor().extract(org.jsoup.Jsoup.parse(matchingDetail()))
+            val source = CarmodooDetailCarSource(
+                { car -> found.takeIf { car.detailPageNum == "44" } },
+                DetailCarSource {
+                    calls++
+                    throw DetailSourceUnavailable("thebestcar", AssetSourceHttpException(status, null))
+                },
+            )
+            repeat(2) { assertEquals(status, assertFailsWith<DetailFallbackPaused> { source.collect(draft()) }.status) }
+            assertEquals(found, source.collect(draft().copy(detailPageNum = "44")))
+            assertEquals(1, calls)
+        }
     }
 
     private fun draft(): Car = Car("12가1234", "표본", "", "33", "", "", "", 2500)

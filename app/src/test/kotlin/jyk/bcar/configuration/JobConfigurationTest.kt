@@ -16,11 +16,25 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito.mock
 import org.springframework.boot.DefaultApplicationArguments
+import org.springframework.boot.context.properties.bind.Binder
+import org.springframework.boot.env.YamlPropertySourceLoader
+import org.springframework.core.env.StandardEnvironment
 import org.springframework.core.io.ClassPathResource
 import kotlin.test.assertFailsWith
 
 class JobConfigurationTest {
     private val configuration = JobConfiguration()
+
+    @Test
+    fun onlyAssignmentHasAProductionMemoryOverride() {
+        val environment = StandardEnvironment()
+        val yaml = YamlPropertySourceLoader().load("production", ClassPathResource("application-prod.yaml"))
+        yaml.forEach { environment.propertySources.addFirst(it) }
+        val jobs = Binder.get(environment).bind("batch", BatchProperties::class.java).get().jobs
+        assertEquals(4096, jobs.getValue("assign-cars").memoryMb)
+        assertEquals(null, jobs.getValue("collect-detail").memoryMb)
+        assertEquals(null, jobs.getValue("sync-upload").memoryMb)
+    }
 
     @Test
     fun uploadOptionsAreParsedOnlyForSelectedJob() {

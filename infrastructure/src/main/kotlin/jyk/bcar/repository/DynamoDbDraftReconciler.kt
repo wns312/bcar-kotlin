@@ -2,18 +2,13 @@ package jyk.bcar.repository
 
 import jyk.bcar.domain.Car
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import org.slf4j.LoggerFactory
-import software.amazon.awssdk.core.exception.Crc32MismatchException
-import software.amazon.awssdk.core.exception.SdkClientException
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest
-import software.amazon.awssdk.services.dynamodb.model.ScanResponse
 import java.nio.charset.Charset
-import kotlin.random.Random
 import kotlin.time.TimeSource
 
 private typealias DraftItem = Map<String, AttributeValue>
@@ -61,7 +56,10 @@ internal class DynamoDbDraftReconciler(
             .expressionAttributeNames(projectionNames)
             .build()
         while (true) {
-            val page = scanPage(request, pages + 1)
+            val page = client.scanChecked(request) { attempt ->
+                retries++
+                logger.warn("Draft scan checksum mismatch: page=${pages + 1}, retry=$attempt")
+            }
             pages++
             for (item in page.items()) {
                 val number = item.getValue("carNumber").s()
@@ -116,22 +114,6 @@ internal class DynamoDbDraftReconciler(
         for (change in changes) if (!change.next.isActive) save(change)
         logger.info("Draft writes completed: conflicts=$conflicts, elapsed=${writing.elapsedNow()}")
         return remaining.size + changes.size
-    }
-
-    private suspend fun scanPage(request: ScanRequest, page: Int): ScanResponse {
-        var attempt = 1
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            try {
-                return client.scan(request)
-            } catch (ex: SdkClientException) {
-                if (attempt >= 3 || generateSequence<Throwable>(ex) { it.cause }.none { it is Crc32MismatchException }) throw ex
-                retries++
-                logger.warn("Draft scan checksum mismatch: page=$page, retry=$attempt")
-                delay(Random.nextLong(100L * attempt, 200L * attempt + 1))
-                attempt++
-            }
-        }
     }
 
     /**

@@ -14,9 +14,9 @@ class BcarApplicationTests {
     private lateinit var registry: JobRegistry
 
     @Test
-    fun contextLoadsWithAllFiveJobsRegistered() {
+    fun contextLoadsWithAllJobsRegistered() {
         assertEquals(
-            setOf("collect-draft", "collect-detail", "assign-cars", "sync-upload", "collect-category"),
+            setOf("collect-draft", "collect-detail", "assign-cars", "preview-assign-cars", "sync-upload", "collect-category"),
             registry.names(),
         )
     }

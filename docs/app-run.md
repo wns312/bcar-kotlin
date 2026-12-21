@@ -49,6 +49,7 @@ docker run --rm bcar-kotlin:local --job=collect-draft --next=false --spring.prof
   - `collect-draft`
   - `collect-detail`
   - `assign-cars`
+  - `preview-assign-cars`
   - `sync-upload`
   - `collect-category`
 - 잘못된 값이면: `Unknown job ...` 예외 발생
@@ -66,7 +67,7 @@ docker run --rm bcar-kotlin:local --job=collect-draft --next=false --spring.prof
 - `--hop=n`: 체인 몇 번째 잡인지 (기본 0). `batch.detail-max-hops` 초과 시 후속 제출 안 함
 - `--idle=n`: 직전까지 연속 0건 hop 수 (체인이 자동으로 넘김). `batch.detail-max-idle-hops`(기본 5)에 도달하면 사이트 장애로 보고 종료
 
-상세 페이지는 IP당 ~15건에서 차단되므로 잡 하나는 IP 하나 분량만 처리하고, 남은 차량이 있으면 같은 shard의 후속 잡을 제출한다 (`--next=true`일 때).
+7구간 수집에서 담당 사이트에 정보가 없어 더베스트카의 보완 조회가 필요한 경우에만 해당 매물을 보류할 수 있다. 보완 조회에 403 또는 429 중지가 걸리면 해당 매물을 그대로 두고, 이후 매물은 기존 담당 사이트에서만 처리한다. `deferred`는 이번 구간에서 보류한 신규 상세 건수이며 `remaining`에 포함된다. 보류 건만 남으면 즉시 재시도하지 않고 다음 정기 수집에서 다시 검토한다. 담당 사이트 자체의 장애와 전체 중지 신호는 계속 적용된다. 중지 기록은 원천 제공자의 허용 범위를 확인할 때까지 유지한다.
 
 ### 기존 차량의 옵션·압류·저당 갱신
 
@@ -88,11 +89,17 @@ docker run --rm bcar-kotlin:local --job=collect-draft --next=false --spring.prof
 `collect-draft → collect-detail(shard 체인) → assign-cars → sync-upload(유저 체인)`
 
 - `collect-draft` 성공 시 `batch.detail-shards`개의 shard 체인이 시작된다. 이전 launch의 체인이 아직 도는 shard는 건너뛴다(잡 이름 접두사로 확인).
-- shard 체인이 끝나면(남은 차량 0 / hop·idle fuse) `_control.detailChainsDone`을 원자적으로 1 올린다. 그 값이 `shards`와 같아진 **마지막 체인만** `assign-cars`를 제출한다 — 먼저 끝난 체인이 제출하면 아직 수집 중인 shard의 결과가 빠진 채로 할당된다. 카운터는 `collect-draft`가 0으로 리셋한다.
+- shard 체인이 끝나면(처리할 차량이 없거나 보류 건만 남은 경우 또는 hop·idle 제한에 도달한 경우) `_control.detailChainsDone`을 원자적으로 1 올린다. 그 값이 `shards`와 같아진 **마지막 체인만** `assign-cars`를 제출한다 — 먼저 끝난 체인이 제출하면 아직 수집 중인 shard의 결과가 빠진 채로 할당된다. 카운터는 `collect-draft`가 0으로 리셋한다.
 - 잡이 실패해도 후속 제출은 한 번 계산된다 — 무엇을 이을지는 `JobChainDecider`가 정한다. `sync-upload`만 실패해도 다음 유저를 잇고(유저 하나 때문에 나머지가 멈추지 않게), 나머지 잡은 실패 시 아무것도 잇지 않는다. 실패는 Batch 잡 상태로 남는다.
 - `sync-upload` 잡 정의는 재시도하지 않는다(`attempts=1`) — 후속 유저를 이미 제출한 잡이 다시 돌면 체인이 두 갈래가 된다. 실패한 유저는 다음 launch에서 다시 맞춰진다.
 - `assign-cars`는 시트 유저 순서대로 `sync-upload` 체인을 시작한다. 유저 한 명이 끝나면 그 잡이 다음 유저를 제출한다 — 대상 사이트에 동시에 붙지 않게 한 번에 하나만 돈다. 체인이 이미 돌고 있으면 시작 잡은 제출되지 않는다(`sync-upload-` 접두사로 확인).
 - `_control.stopDetail`은 detail뿐 아니라 파이프라인 전체를 세운다 — assign도 제출하지 않는다.
+
+### 배정 점검과 대량 삭제 보호
+
+- 운영 정기 수집에서 후속으로 제출하는 `assign-cars`에만 4096 MiB를 지정한다. 같은 작업 정의를 쓰는 목록 수집의 메모리는 그대로 유지한다.
+- 운영 데이터로 계획만 확인할 때는 해당 배치에 메모리 4096 MiB와 `--job=preview-assign-cars --next=false`를 지정한다. 계획 대수는 `wouldAssign`, `wouldRelease`로 기록한다. 배정 저장과 외부 동기화는 수행하지 않는다.
+- 활성 배정 차량 중 유료 차량을 제외하고 삭제 대기가 100대 이상이면서 25% 이상이면 정기 배정도 저장 전에 중단한다. 작업이 성공으로 표시돼도 `heldForReview=true`와 `writes=0`이면 외부 동기화가 보류된 상태다. 원천 매물과 외부 게시 상태, 수동 제외 내역을 대조한 뒤 잘못된 삭제 대기 표시만 정정한다. `sync-upload`를 직접 실행하면 이 보호를 거치지 않는다.
 
 ### `assign-cars`
 시트 `교차로계정정보`(`A2:D` = id, password, targetSite, quota)의 유저마다 활성 차량을 `quota`까지 채운다. `targetSite`는 시트 `사이트정보`(`A2:B` = targetSite, baseUrl)에서 대상 사이트 주소로 바뀐다 — 매칭되는 행이 없으면 잡이 실패한다(건너뛰면 그 계정만 조용히 빠진다). 실패하지 않는다 — 못 채운 대수는 `shortfall`로만 보고.

@@ -65,6 +65,9 @@ class DynamoDbDraftLocalTest {
         assertEquals(fresh.copy(detail = detail), saved[fresh.carNumber])
         assertEquals(relisted, saved[other.carNumber])
         assertEquals(false, saved.getValue(broken.carNumber).isActive)
+        assertEquals(setOf(fresh.carNumber, other.carNumber), repository.findActive().map { it.carNumber }.toSet())
+        val shards = (0 until 7).flatMap { repository.findActive(it, 7) }
+        assertEquals(repository.findActive().sortedBy { it.carNumber }, shards.sortedBy { it.carNumber })
     }
 
     @Test

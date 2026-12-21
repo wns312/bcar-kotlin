@@ -9,6 +9,7 @@ batch:
     assign-cars:
       queue: bcar-prod-queue
       definition: bcar-prod-job
+      memory-mb: 4096
     collect-detail:
       queue: bcar-prod-detail-queue
       definition: bcar-prod-detail-job
