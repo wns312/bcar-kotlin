@@ -1,75 +1,79 @@
-"""Compare active and prior listing keys, disclosing only aggregate diagnostics."""
-import base64, re, subprocess, unicodedata, boto3
-from collections import defaultdict,Counter
-from geo_refresh_preview import read_pages, SOURCE_ID
-region='ap-northeast-2'
-db=boto3.resource('dynamodb',region_name=region)
-def only_read(model,**kwargs):
-    if model.name!='Scan': raise RuntimeError("Read only")
-db.meta.client.meta.events.register('before-call.dynamodb',only_read)
-active=[]
-prior=defaultdict(list)
-counts=Counter()
-lengths=defaultdict(Counter)
-shapes=defaultdict(Counter)
-def shape(value):
-    out=''
-    for ch in value:
-        if ch.isdecimal():out+='D'
-        elif '가'<=ch<='힣':out+='K'
-        elif ch.isspace():out+='S'
-        elif ch in '*#●○◎•Xx':out+='M'
-        elif ch in '-_':out+='H'
-        elif ch=='\ufffd':out+='R'
-        elif ch.isascii() and ch.isalpha():out+='A'
-        else:out+='P'
-    return out[:22]
-for row in read_pages(db.Table('bcar-prod-cars').scan,ConsistentRead=True,
-        ProjectionExpression='carNumber,detailPageNum,isActive,title,seller,price,#d.modelYear',
-        ExpressionAttributeNames={'#d':'detail'}):
-    key=row.get('carNumber','_')
-    if key.startswith('_'):continue
-    state='active' if row.get('isActive') is True else 'inactive'
-    counts[state]+=1
-    counts[state+'_with_detail']+='detail' in row
-    sid=row.get('detailPageNum') or ''
-    lengths[state][len(sid)]+=1
-    shapes[state][shape(key)]+=1
-    if state=='active':active.append(row)
-    else:prior[sid].append(row)
-def plain(s):return re.sub('[^0-9가-힣]','',unicodedata.normalize("NFKC",s))
-# Reproduce the deployed JVM decoder in a local pipe. Only counts leave the runner.
-values = {old.get(k) for row in active for old in prior.get(row.get("detailPageNum"),[])
-          for k in ("carNumber","title") if old.get(k)}
-encoded = b"".join(base64.b64encode(s.encode()) + b"\n" for s in values)
-decoded = subprocess.run(["java","tools/CheckEncoding.java"], input=encoded, stdout=subprocess.PIPE,
-                         check=True).stdout.splitlines()
-converted = dict(zip(values,(base64.b64decode(v).decode() for v in decoded),strict=True))
-for row in active:
-    counts["replacement"]+="\ufffd" in row["carNumber"]
-    sid=row.get('detailPageNum') or ''
-    matches=prior.get(sid,[])
-    if not matches:continue
-    counts['same_listing_id']+=1
-    counts['same_listing_id_unique']+=len(matches)==1
-    counts['same_title']+=any(old.get('title')==row.get('title') and row.get('title') for old in matches)
-    counts['same_seller']+=any(old.get('seller')==row.get('seller') and row.get('seller') for old in matches)
-    counts['same_price']+=any(old.get('price')==row.get('price') for old in matches)
-    counts['old_has_detail']+=any('detail' in old for old in matches)
-    key=row['carNumber']
-    simulated=[old for old in matches if converted[old["carNumber"]]==key and "\ufffd" not in old["carNumber"]]
-    counts["utf8_as_euckr_matches"]+=bool(simulated)
-    counts["utf8_as_euckr_unique"]+=len(simulated)==1
-    counts["utf8_as_euckr_has_detail"]+=any("detail" in old for old in simulated)
-    counts["utf8_as_euckr_title_too"]+=any(converted.get(old.get("title"))==row.get("title") and bool(row.get("title")) for old in simulated)
-    old_keys=[old['carNumber'] for old in matches]
-    counts['equal_no_space']+=any(''.join(key.split())==''.join(v.split()) for v in old_keys)
-    counts['equal_plain']+=any(plain(key)==plain(v) for v in old_keys)
-    counts['old_key_in_new']+=any(v in key for v in old_keys)
-    counts['new_key_in_old']+=any(key in v for v in old_keys)
-    counts['same_digits']+=any(re.sub(r'\D','',key)==re.sub(r'\D','',v) for v in old_keys)
-    counts['same_last_four']+=any(key[-4:]==v[-4:] for v in old_keys)
-print("COUNTS",dict(counts))
-for state in ['active','inactive']:
-    print('SHAPES',state,shapes[state].most_common(10))
-    print('ID_LENGTHS',state,lengths[state].most_common(6))
+"""Correlate known scheduled draft jobs with AWS image history. Aggregate facts only."""
+from datetime import datetime,timedelta,timezone
+import boto3, hashlib, json, re, time
+from collections import Counter
+zone=timezone(timedelta(hours=9))
+def when(d):
+    if isinstance(d,int): d=datetime.fromtimestamp(d/1000,timezone.utc)
+    return d.astimezone(zone).isoformat(timespec="seconds")
+def fail(kind,x):
+    print("HIST",kind,"unavailable",type(x).__name__)
+def client(name, allowed):
+    item=boto3.client(name,region_name='ap-northeast-2')
+    def read(model,**kw):
+        if model.name not in allowed: raise ValueError('read-only')
+    item.meta.events.register('before-call.*.*',read)
+    return item
+ids=["51877762-3988-49d1-8082-0c03a3ae7d05","02e3592d-b419-4645-aade-a99f4d9cef8c","123bbef4-7ff1-455d-9af5-15a7d350eb9f"]
+batch=client("batch",["DescribeJobs"])
+logs=client("logs",["GetLogEvents"])
+jobs=sorted(batch.describe_jobs(jobs=ids)['jobs'],key=lambda j:j['createdAt'])
+first=None
+for j in jobs:
+    c=j['container']
+    assert j['jobName']=='collect-draft' and j['jobQueue'].endswith('/bcar-prod-queue')
+    conf=(c.get("image"), c.get("command"), c.get("environment"),c.get("secrets"),c.get("resourceRequirements"))
+    if first is None:first=conf
+    print("HIST JOB",when(j["startedAt"]),when(j["stoppedAt"]),j["status"],"revision",j["jobDefinition"].split(":")[-1],"latest",c["image"].endswith(":latest"),"same config",conf==first)
+    try:
+        task=c.get("taskArn","")
+        if task.count('/')>=2:
+            r=client("ecs",["DescribeTasks"]).describe_tasks(cluster=task.split('/')[-2],tasks=[task])
+            digests=[ct.get('imageDigest','')[7:19] for t in r["tasks"] for ct in t["containers"]]
+            print("HIST ECS",when(j["startedAt"]),digests)
+    except Exception as ex:fail('ecs',ex)
+    token=None
+    stats=Counter()
+    for _ in range(12):
+        page=logs.get_log_events(logGroupName='/aws/batch/bcar-prod',logStreamName=c['logStreamName'],startFromHead=True,**({'nextToken':token} if token else {}))
+        for ev in page['events']:
+            m=ev['message']
+            stats['lines']+=1
+            if "Draft scan completed:" in m:
+                stats.update({k:int(n) for k,n in re.findall(r'\b(unique|updated|deactivated|new)=(\d{1,8})\b',m)})
+            for term in ('content-type','charset','utf-8','euc-kr','\ufffd','_inc_carList','WARN','ERROR'):
+                stats[term]+=int(term.lower() in m.lower())
+            for version in re.findall(r'using Java (\d+(?:\.\d+){1,4})',m):stats["JRE "+version]+=1
+        if page.get("nextForwardToken") in (None,token):break
+        token=page["nextForwardToken"]
+    print("HIST LOG",when(j["startedAt"]),dict(stats))
+repo='bcar-prod'
+try:
+    ecr=client("ecr",["DescribeImages","BatchGetImage"])
+    images=ecr.describe_images(repositoryName=repo)["imageDetails"]
+    for im in sorted(images,key=lambda i:i['imagePushedAt']):
+        tags=im.get('imageTags',[])
+        if im['imagePushedAt'].timestamp()<datetime(2026,12,19,tzinfo=timezone.utc).timestamp(): continue
+        print("HIST ECR",when(im['imagePushedAt']),im["imageDigest"][7:19], [v[:7] for v in tags if re.fullmatch("latest|[a-f0-9]{40}",v)])
+except Exception as ex:fail("ECR",ex)
+trail=client('cloudtrail',['LookupEvents'])
+for kind in ['BatchGetImage','PutImage']:
+    try:
+        spans=[(datetime.fromtimestamp(j["createdAt"]/1000,timezone.utc)-timedelta(seconds=5),datetime.fromtimestamp(j["startedAt"]/1000,timezone.utc)+timedelta(seconds=60)) for j in jobs[:2]]
+        if kind=="PutImage":spans=[(spans[0][0]-timedelta(hours=8),spans[1][1])]
+        for a,b in spans:
+            seen=Counter()
+            for page in trail.get_paginator('lookup_events').paginate(LookupAttributes=[{'AttributeKey':'EventName','AttributeValue':kind}],StartTime=a,EndTime=b,PaginationConfig={'MaxItems':250}):
+                for event in page["Events"]:
+                    raw=json.loads(event['CloudTrailEvent'])
+                    req=raw.get('requestParameters') or {}
+                    if req.get('repositoryName')!=repo:continue
+                    if kind=='PutImage' and req.get("imageTag")!="latest":continue
+                    res=raw.get('responseElements') or {}
+                    result=res.get("images") or [res.get("image") or {}]
+                    digests={x["imageId"]["imageDigest"][7:19] for x in result + [{"imageId":id} for id in req.get("imageIds",[])] if (x.get('imageId') or {}).get("imageDigest")}
+                    tags={id.get('imageTag') for id in req.get("imageIds",[])}
+                    seen[(when(event["EventTime"]),tuple(sorted(digests)),"latest" in tags)]+=1
+                time.sleep(.55)
+            print("HIST CLOUDTRAIL",kind,when(a),dict(seen))
+    except Exception as ex:fail("trail",ex)
