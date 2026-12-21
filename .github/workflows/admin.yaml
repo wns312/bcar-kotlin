@@ -1,5 +1,5 @@
 name: Admin
-run-name: Protect BCAR draft inventory before charset recovery
+run-name: One verified draft-only repair with no downstream submission
 on: workflow_dispatch
 permissions:
   contents: read
@@ -7,7 +7,7 @@ concurrency:
   group: bcar-draft-incident-20261221
   cancel-in-progress: false
 jobs:
-  protect:
+  recover:
     if: github.ref == 'refs/heads/ops/draft-repair-20261221'
     environment: prod
     runs-on: ubuntu-latest
