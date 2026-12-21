@@ -251,13 +251,15 @@ def publish_inventory(options, client, bucket):
         }
         rendered_input = release_input(catalog, report_routes, {"cardProfile": CARD_DIR})
         if not dry_run and rendered_input == released_json(client, bucket, previous, RELEASE_INPUT, prefix=PREFIX):
+            count = previous.pointer.get("listingCount")
             if revision and previous.pointer.get("approvalRevision") != revision:
                 # The current files already match, including when a decision
                 # was saved again or all the approved vehicles became inactive.
                 ids = released_json(client, bucket, previous, "_geo-listings.json", prefix=PREFIX)
-                pointer = dict(previous.pointer, approvalRevision=revision, listingCount=len(ids))
+                count = len(ids)
+                pointer = dict(previous.pointer, approvalRevision=revision, listingCount=count)
                 switch_release(client, bucket, PREFIX, previous, pointer, check_approvals)
-            print("BCAR Motors release is current.")
+            print(f"BCAR Motors release is current at {count} approved listings.")
             return
         progress("rendering", count=len(catalog["listings"]))
         source = root / "catalog.json"

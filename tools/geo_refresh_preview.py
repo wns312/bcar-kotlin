@@ -354,18 +354,26 @@ def prepare_release_inventory(options, read_object, assets, salt, previous, cach
     reused_ids = []
     catalog = {"site": {"baseUrl": ORIGIN, "analyticsEnabled": True, "consultationInbox": True}, "listings": []}
 
+    no_photos = object()
+
     def project(key):
         vehicle = vehicles[key]
-        listing = listing_for(vehicle, matching_photos(vehicle, pointers.get(key), photos.get(key, ())), salt)
+        matched = matching_photos(vehicle, pointers.get(key), photos.get(key, ()))
+        if not matched:
+            return no_photos
+        listing = listing_for(vehicle, matched, salt)
         if listing is None:
             return None
         listing["approvalSource"] = listing_source(vehicle)
         choices = reports.get(key, ())
         return listing, *report_view(listing, choices, read_object, assets, renderer_digest, previous, cached)
 
-    rejected = 0
+    rejected = missing_photos = 0
     with ThreadPoolExecutor(max_workers=24) as pool:
         for item in pool.map(project, vehicles):
+            if item is no_photos:
+                missing_photos += 1
+                continue
             if item is None:
                 continue
             listing, archive, fingerprint, reuse, invalid = item
@@ -385,6 +393,8 @@ def prepare_release_inventory(options, read_object, assets, salt, previous, cach
 
     catalog["listings"].sort(key=lambda listing: listing["publicId"])
     catalog["reusedInspectionViews"] = reused_ids
+    print(f"GEO inventory counts: {len(vehicles)} active details, {len(photos)} with photo references, "
+          f"{len(vehicles) - missing_photos} matched, {len(catalog['listings'])} valid", flush=True)
     print(f"GEO ZIP views: {len(cache)} verified, including {len(reused_ids)} reused, {rejected} archive errors.", flush=True)
     return catalog, len(cache), cache, reused_paths
 

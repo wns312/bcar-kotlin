@@ -30,8 +30,8 @@ TOOLS = [
     tool("get_batch_logs", "배치 실행별 오류 유형과 처리량 요약. 실패 시 민감한 값을 제외한 오류 발췌 포함.", {"job_id": ID}, ["job_id"]),
     tool("get_batch_error_logs", "실패한 BCAR 배치의 최근 오류 로그 발췌. 시각·오류 원문 일부·코드 위치를 제공하고 민감한 값은 생략.",
          {"job_id": ID}, ["job_id"]),
-    tool("get_collection_stats", "최근 성공한 차량 목록 수집의 중복 제거·신규·변경·비활성화·재시도 건수."),
-    tool("get_geo_status", "GEO 자동 갱신과 승인 반영 작업 각각의 최신 CodeBuild 실행 상태."),
+    tool("get_collection_stats", "최근 성공한 목록 수집과 그 이후 상세 수집 구간별 처리량·잔여·중단 사유."),
+    tool("get_geo_status", "GEO 자동 갱신과 승인 반영 상태, 공개 후보·게시 건수와 최근 24시간의 0대 전환 기록."),
     tool("run_batch", "사용자가 명시적으로 승인한 경우에만 운영 차량 목록 1회 수집. 매물을 변경하며 상세·업로드는 실행하지 않음. 재시도 시 같은 UUID 사용.",
          {"request_id": ID, "confirm": {"type": "string", "enum": ["collect-draft"]}}, ["request_id", "confirm"]),
 ]
@@ -75,7 +75,7 @@ def rpc(message, operator):
         version = params.get("protocolVersion")
         return send(result={"protocolVersion": version if version in VERSIONS else VERSIONS[0],
                             "capabilities": {"tools": {"listChanged": False}},
-                            "serverInfo": {"name": "bcar-ops", "version": "1.0.0"}})
+                            "serverInfo": {"name": "bcar-ops", "version": "1.1.0"}})
     if method == "ping":
         return send(result={})
     if method in ("resources/list", "resources/templates/list", "prompts/list"):

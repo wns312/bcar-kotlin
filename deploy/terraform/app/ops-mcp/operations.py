@@ -1,5 +1,6 @@
 """Allowlisted BCAR operations. No caller-supplied AWS names or log messages."""
 import os
+import health
 import re
 import time
 from collections import deque
@@ -193,6 +194,8 @@ def log_summary(job):
             page = logs.get_log_events(**args)
             for event in page["events"]:
                 message = event["message"]
+                if job["jobName"].startswith("collect-detail"):
+                    data["metrics"].update(health.detail_signals(message))
                 if job["status"] == "FAILED":
                     for line in message.splitlines():
                         entry = project_line(event, line)
@@ -239,6 +242,12 @@ def geo_status():
                 "status": build["buildStatus"], "phase": build.get("currentPhase"),
                 "number": build["buildNumber"], "started": build["startTime"].astimezone(KST).isoformat(),
             }
+    if os.environ.get("GEO_LOG_GROUP"):
+        try:
+            result["inventory"] = health.geo_counts(client("logs"))
+        except Exception as exc:
+            print("inventory summary unavailable", type(exc).__name__)
+            result["inventory"] = {"unavailable": True}
     return result
 
 
@@ -309,7 +318,15 @@ def call(name, args):
     if name == "get_batch_error_logs":
         return error_logs(describe(batch, args["job_id"]))
     if name == "get_collection_stats":
-        return log_summary(recent(batch, "collect-draft", success_only=True))
+        draft = recent(batch, "collect-draft", success_only=True)
+        result = log_summary(draft)
+        if draft.get("createdAt"):
+            try:
+                result["details"] = health.recent_details(batch, client("logs"), draft, kind_of, log_streams)
+            except Exception as exc:
+                print("detail summary unavailable", type(exc).__name__)
+                result["details"] = {"unavailable": True}
+        return result
     if name == "get_batch_status":
         if "job_id" in args:
             return summary(describe(batch, args["job_id"]))

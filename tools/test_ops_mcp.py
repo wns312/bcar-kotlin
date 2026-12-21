@@ -203,6 +203,7 @@ class OperationTests(unittest.TestCase):
         self.batch.list_jobs.side_effect = [
             {"jobSummaryList": [{"status": "FAILED"}], "nextToken": "cursor"},
             {"jobSummaryList": [JOB]},
+            {"jobSummaryList": []},
         ]
         self.logs.get_log_events.side_effect = [
             {"events": [{"message": "Draft scan completed: scanned=57055, new=8, updated=292, deactivated=62 secret"},
@@ -216,6 +217,75 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(57055, data["metrics"]["scanned"])
         self.assertEqual(362, data["metrics"]["changed"])
         self.assertEqual(1, data["errors"]["checksum_retry"])
+
+    def test_detail_summary_for_success_and_source_unavailable(self):
+        job = dict(JOB, jobName="collect-detail-shard3", jobDefinition=ENV["DEFINITION_PREFIX"]+"detail-job:2",
+                   jobQueue=ENV["DETAIL"])
+        self.logs.get_log_events.return_value = {"events": [
+            {"message": "Blocked after 0 cars: thebestcar detail request failed (AssetSourceHttpException) secret"},
+            {"message": "Job 'collect-detail' completed: shard=3/7 hop=1 done=0 remaining=3596 blocked=true refreshed=0"},
+        ]}
+        row = operations.log_summary(job)["attempt_logs"][0]
+        self.assertEqual(dict(shard=3, shards=7, hop=1, done=0, remaining=3596, blocked=True, refreshed=0,
+                              reason="source_http_exception", source="thebestcar"), row["metrics"])
+        self.assertNotIn("secret", str(row))
+        self.assertNotIn("error_sample", row)
+
+    def test_detail_round_latest_per_shard_not_sum_of_retries(self):
+        jobs = [dict(JOB, jobName="collect-detail-shard0", jobDefinition=ENV["DEFINITION_PREFIX"]+"detail-job:2",
+                     jobQueue=ENV["DETAIL"], createdAt=JOB["createdAt"]+i, jobId=str(i),
+                     container={"logStreamName":str(i)}) for i in range(4)]
+        self.batch.list_jobs.return_value = {"jobSummaryList":jobs+[dict(JOB,createdAt=1)]}
+        self.batch.describe_jobs.return_value = {"jobs":list(reversed(jobs))}
+        def log(**kwargs):
+            i = int(kwargs["logStreamName"])
+            return {"events":[{"message":"Blocked after 0 cars: carmodoo:sample detail response HTTP 403 secret"},
+                              {"message":f"Job 'collect-detail' completed: shard={i%2}/2 hop={i//2} done=0 remaining={20-i} blocked=true refreshed=0"}]}
+        self.logs.get_log_events.side_effect = log
+        data = operations.health.recent_details(self.batch,self.logs,JOB,operations.kind_of,operations.log_streams)
+        self.assertFalse(data["partial"])
+        self.assertEqual(35, data["remaining_in_observed_shards"])
+        self.assertEqual(2,data["blocked_shards"])
+        self.assertTrue(all(v["reason"]=="http_403" for v in data["latest_per_shard"]))
+        self.assertNotIn("secret",str(data))
+        self.batch.describe_jobs.return_value = {"jobs":jobs[:1]}
+        self.assertTrue(operations.health.recent_details(self.batch,self.logs,JOB,operations.kind_of,operations.log_streams)["partial"])
+
+    @patch.dict(os.environ, {"GEO_LOG_GROUP": "builds"})
+    def test_geo_aggregate_paging_timing_and_redaction(self):
+        self.builds.list_builds_for_project.return_value = {"ids":[]}
+        self.logs.filter_log_events.side_effect = [
+            {"events":[{"timestamp":1000,"message":"BCAR Motors release has 20199 approved listings and 20199 ZIP viewers."},
+                       {"timestamp":2000,"message":"Private GEO is current at 22888 listings and 20001 ZIP views."}],
+             "nextToken":"continue"},
+            {"events":[],"nextToken":"continue2"},
+            {"events":[{"timestamp":5000,"message":"BCAR Motors release is current at 0 approved listings."},
+                       {"timestamp":3000,"message":"BCAR Motors release has 0 approved listings and 0 ZIP viewers."},
+                       {"timestamp":5000,"message":"Public approval review has 0 candidates."},
+                       {"timestamp":6000,"message":"GEO inventory counts: 12 active details, 10 with photo references, 9 matched, 8 valid"},
+                       {"timestamp":7000,"message":"Additional exclusions: presentation=1, options=2, liens=3, report year=4."},
+                       {"timestamp":8000,"message":"unrelated secret with number 12345678"}]},
+        ]
+        summary=operations.geo_status()["inventory"]
+        self.assertEqual(0,summary["latest"]["published"]["count"])
+        self.assertEqual(20199, summary["published_zero"]["prior_count"])
+        self.assertEqual(operations.timestamp(3000),summary["published_zero"]["first_zero_in_window"])
+        self.assertNotIn("prior_count",summary["candidates_zero"])
+        self.assertEqual(9,summary["latest"]["matched_photos"]["count"])
+        self.assertEqual(3,summary["latest"]["excluded_liens"]["count"])
+        self.assertFalse(summary["truncated"])
+        self.assertEqual("builds",self.logs.filter_log_events.call_args.kwargs["logGroupName"])
+        self.assertEqual("continue2",self.logs.filter_log_events.call_args.kwargs["nextToken"])
+        self.assertNotIn("secret",str(summary))
+
+    @patch.dict(os.environ, {"GEO_LOG_GROUP":"builds"})
+    def test_missing_or_partial_telemetry_is_not_zero_inventory(self):
+        self.builds.list_builds_for_project.return_value={"ids":[]}
+        self.logs.filter_log_events.return_value={"events":[], "nextToken":"cursor"}
+        self.assertTrue(operations.geo_status()["inventory"]["truncated"])
+        self.logs.filter_log_events.side_effect=RuntimeError("secret")
+        self.assertEqual({"unavailable":True},operations.geo_status()["inventory"])
+        self.assertEqual(-32602, rpc(message("tools/call",name="get_geo_status",arguments={"logGroupName":"other"}))["error"]["code"])
 
     def test_geo_projects_only(self):
         self.builds.list_builds_for_project.side_effect = [{"ids": ["latest"]}, {"ids": []}]

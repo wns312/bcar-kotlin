@@ -159,6 +159,11 @@ resource "aws_iam_role_policy" "ops" {
       },
       {
         Effect   = "Allow"
+        Action   = ["logs:FilterLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.geo_build[0].arn}:*"
+      },
+      {
+        Effect   = "Allow"
         Action   = ["batch:ListJobs", "batch:DescribeJobs"]
         Resource = "*"
       },
@@ -186,7 +191,7 @@ data "archive_file" "ops" {
   type        = "zip"
   output_path = "${path.module}/.terraform/ops-mcp.zip"
   dynamic "source" {
-    for_each = toset(["server.py", "operations.py"])
+    for_each = toset(["server.py", "operations.py", "health.py"])
     content {
       filename = source.value
       content  = file("${path.module}/ops-mcp/${source.value}")
@@ -215,6 +220,7 @@ resource "aws_lambda_function" "ops" {
       DEFINITION_PREFIX = trimsuffix(aws_batch_job_definition.main.arn_prefix, "job")
       DRAFT_DEFINITION  = aws_batch_job_definition.main.arn
       LOG_GROUP         = aws_cloudwatch_log_group.batch.name
+      GEO_LOG_GROUP     = aws_cloudwatch_log_group.geo_build[0].name
       GEO_COLLECTION    = aws_codebuild_project.geo_refresh["collection"].name
       GEO_APPROVAL      = aws_codebuild_project.geo_refresh["approval"].name
       LOCK_TABLE        = aws_dynamodb_table.ops_requests[0].name
