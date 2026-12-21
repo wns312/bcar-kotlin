@@ -121,7 +121,24 @@ def describe(batch, job_id):
 
 def recent(batch, kind, success_only=False):
     queue = os.environ[KINDS[kind][0]]
-    pattern = kind + ("-*" if kind in ("collect-detail", "sync-upload") else "")
+    if kind == "sync-upload":
+        # Wildcard JOB_NAME results group by account. A running job can be on
+        # page five behind days of finished work. Use the dedicated queue's
+        # newest-first status lists, then verify the selected job as usual.
+        states = ("SUCCEEDED",) if success_only else (
+            "SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING", "SUCCEEDED", "FAILED")
+        candidates = []
+        for state in states:
+            page = batch.list_jobs(jobQueue=queue, jobStatus=state, maxResults=100)
+            candidates.extend(j for j in page["jobSummaryList"]
+                              if j["jobName"] == kind or j["jobName"].startswith(kind + "-"))
+        if not candidates:
+            raise Rejected("No matching sync job in recent history.")
+        job = describe(batch, max(candidates, key=lambda j: j["createdAt"])["jobId"])
+        if kind_of(job) != kind:
+            raise Rejected("Unexpected job type.")
+        return job
+    pattern = kind + ("-*" if kind == "collect-detail" else "")
     args = {"jobQueue": queue, "filters": [{"name": "JOB_NAME", "values": [pattern]}], "maxResults": 100}
     # Filtered ListJobs is newest-first. Never scan an unbounded account history.
     for _ in range(5):
@@ -208,7 +225,8 @@ def log_summary(job):
                         data["errors"][label] = data["errors"].get(label, 0) + 1
                         if job["status"] == "FAILED":
                             data.setdefault("matched_markers", {})[label] = marker
-                if job["status"] == "FAILED" and "Job 'sync-upload' failed:" in message:
+                if job["jobName"].startswith("sync-upload") and (
+                        "Job 'sync-upload' failed:" in message or "Job 'sync-upload' completed:" in message):
                     data["metrics"].update({key: int(value) for key, value in re.findall(
                         r"\b(onSite|removed|released|uploaded|failed)=([0-9]{1,6})\b", message)})
                 if any(label in message for label in (

@@ -119,6 +119,31 @@ class OperationTests(unittest.TestCase):
         self.logs.get_log_events.assert_not_called()
         self.assertNotIn("secret", str(operations.summary(JOB)))
 
+    def test_recent_sync_compares_queue_states_and_projects_only_counts(self):
+        active = dict(JOB, status="RUNNING", jobName="sync-upload-userprivate", jobQueue=ENV["UPLOAD"],
+                      jobDefinition=ENV["DEFINITION_PREFIX"] + "sync-upload-job:3")
+        stale = dict(active, status="SUCCEEDED", createdAt=3, jobId="old")
+        ignored = dict(active, jobName="outside", createdAt=99999999, jobId="other")
+
+        def listing(jobQueue, jobStatus, maxResults):
+            self.assertEqual(ENV["UPLOAD"], jobQueue)
+            jobs = {"SUCCEEDED": [stale], "RUNNING": [ignored, active]}
+            return {"jobSummaryList": jobs.get(jobStatus, [])}
+
+        self.batch.list_jobs.side_effect = listing
+        self.batch.describe_jobs.return_value = {"jobs": [active]}
+        result = operations.call("get_batch_status", {"kind": "sync-upload"})
+        self.batch.describe_jobs.assert_called_once_with(jobs=[ID])
+        self.assertEqual("RUNNING", result["status"])
+        self.assertNotIn("private", str(result))
+        finished = dict(active, status="SUCCEEDED")
+        self.logs.get_log_events.return_value = {"events": [{"message": (
+            "Job 'sync-upload' completed: user=private onSite=188 removed=12 released=12 uploaded=12 failed=0")}]}
+        summary = operations.log_summary(finished)
+        self.assertEqual({"onSite": 188, "removed": 12, "released": 12, "uploaded": 12, "failed": 0},
+                         summary["attempt_logs"][0]["metrics"])
+        self.assertNotIn("private", str(summary))
+
     def test_only_failed_jobs(self):
         for status in ("SUCCEEDED", "RUNNING", "SUBMITTED"):
             self.batch.describe_jobs.return_value = {"jobs": [dict(JOB, status=status)]}
