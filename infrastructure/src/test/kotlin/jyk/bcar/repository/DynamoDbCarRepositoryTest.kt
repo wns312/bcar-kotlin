@@ -8,6 +8,7 @@ import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.UploadStatus
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito.CALLS_REAL_METHODS
@@ -17,11 +18,59 @@ import org.springframework.boot.context.properties.bind.Binder
 import org.springframework.core.env.StandardEnvironment
 import org.springframework.core.env.SystemEnvironmentPropertySource
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ScanRequest
+import software.amazon.awssdk.services.dynamodb.model.ScanResponse
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsResponse
 import java.time.Instant
 
 class DynamoDbCarRepositoryTest {
+    @Test
+    fun mapsEachPageBeforeFetchingTheNextAndKeepsAllCarsInOrder() = runTest {
+        val client = mock(DynamoDbClient::class.java, CALLS_REAL_METHODS)
+        val first = Car("first", "t", "현대", "1", "a", "s", "p", 1000)
+        val second = first.copy(carNumber = "second", isActive = false)
+        var firstMapped = false
+        val active = mock(AttributeValue::class.java)
+        doAnswer {
+            firstMapped = true
+            true
+        }.`when`(active).bool()
+        val cursor = mapOf("carNumber" to AttributeValue.fromS("first"))
+        val requests = mutableListOf<ScanRequest>()
+        doAnswer {
+            val request = it.getArgument<ScanRequest>(0)
+            requests += request
+            when (requests.size) {
+                1 ->
+                    ScanResponse
+                        .builder()
+                        .items(
+                            mapOf("carNumber" to AttributeValue.fromS("_control")),
+                            carToItem(first) + ("isActive" to active),
+                        ).lastEvaluatedKey(cursor)
+                        .build()
+                2 -> {
+                    assertTrue(firstMapped, "The first page must be mapped before fetching another page")
+                    assertEquals(cursor, request.exclusiveStartKey())
+                    ScanResponse.builder().items(carToItem(second)).build()
+                }
+                else -> error("Unexpected extra scan")
+            }
+        }.`when`(client).scan(any(ScanRequest::class.java))
+
+        val cars = DynamoDbCarRepository(DynamoDbProperties("cars"), client).findAll(segment = 1, totalSegments = 2)
+
+        assertEquals(listOf(first, second), cars)
+        assertEquals(2, requests.size)
+        requests.forEach {
+            assertEquals("cars", it.tableName())
+            assertEquals(1, it.segment())
+            assertEquals(2, it.totalSegments())
+        }
+    }
+
     @Test
     fun bindsTheBatchEnvironmentVariablesForAssetQueues() {
         val environment = StandardEnvironment().apply {

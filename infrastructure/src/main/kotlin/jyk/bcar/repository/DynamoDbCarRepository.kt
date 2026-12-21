@@ -84,8 +84,10 @@ class DynamoDbCarRepository(
                 it.tableName(properties.carsTable)
                 if (totalSegments > 1) it.segment(segment).totalSegments(totalSegments)
             }.items()
+            .asSequence()
             .filterNot { it.getValue("carNumber").s().startsWith("_") }
             .map(::itemToCar)
+            .toList()
         logger.info("Scanned ${cars.size} cars from ${properties.carsTable} (segment $segment/$totalSegments)")
         cars
     }
