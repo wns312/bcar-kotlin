@@ -33,9 +33,10 @@ const details: Record<string, string[]> = {
   navigation: ["home", "inventory", "saved", ...themeSlugs.flatMap(slug =>
     ["theme_seen:" + slug, "theme_click:" + slug, "pick_seen:" + slug])],
   listing_click: ["card", "feature", ...themeSlugs.map(slug => "pick:" + slug)],
-  consultation_open: ["header", "hero", "summary"],
-  filter_change: ["all", "sedan", "suv", "compact", "electric"],
-  sort_change: ["price", "km", "recent"],
+  consultation_open: ["header", "hero", "summary", "dock"],
+  filter_change: ["all", "sedan", "suv", "compact", "electric", "7", "9", "11", "truck", "special", "gasoline",
+    "diesel", "hybrid", "lpg", "hydrogen", "low-km", "no-van", "budget", "km", "year"],
+  sort_change: ["price", "km", "recent", "best", "newest"],
   search_submit: ["none", "few", "many"],
   consultation_failed: ["unavailable", "unconfirmed"],
 };

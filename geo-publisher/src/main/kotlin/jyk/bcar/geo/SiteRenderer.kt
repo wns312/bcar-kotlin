@@ -62,6 +62,7 @@ internal class SiteRenderer(
             listOf(group.picks.map { group.theme to it }).filter { it.isNotEmpty() }
         }
         if (batches.isEmpty()) return ""
+        val reasonLabel = if (group == null) "✓" else "추천 ·"
         val rounds = batches.mapIndexed { index, batch ->
             val items = batch.joinToString("") { (theme, car) ->
                 val properties = vehicle(car, base, card = true, deferred = index > 0)
@@ -70,7 +71,7 @@ internal class SiteRenderer(
                     base,
                     properties + mapOf(
                         "discovery" to """ data-pick="${theme.slug}"""",
-                        "reason" to """<p class="pick-reason">✓ ${escape(theme.reason(car))}</p>""",
+                        "reason" to """<p class="pick-reason">$reasonLabel ${escape(theme.reason(car))}</p>""",
                     ),
                 )
             }
@@ -83,26 +84,17 @@ internal class SiteRenderer(
                 Theme.FAMILY -> " · 캠핑카 제외"
                 else -> ""
             }
-            "<p><b>${t.title}</b> ${number(t.pricePoint)}만 원 이하 · ${t.yearPoint}년식 이상 · ${t.kmPoint / 10000}만 km 이하$note</p>"
+            "<p><b>${t.title}</b>$note<br>${number(t.pricePoint)}만 원 이하 · ${t.yearPoint}년식 이상 · ${t.kmPoint / 10000}만 km 이하</p>"
         }
         val more = if (rounds.size > 1) {
             """<button type="button" class="btn secondary pick-more" hidden>다른 추천 보기 <span aria-live="polite">1 / ${rounds.size}</span></button>"""
         } else {
             ""
         }
-        val sort = if (group == null) {
-            ""
-        } else {
-            """
-            <label class="pick-sort" hidden>추천 ${group.picks.size}대 정렬
-              <select><option value="best">추천순</option><option value="price">가격 낮은 순</option><option value="km">주행거리 짧은 순</option></select>
-            </label>
-            """.trimIndent()
-        }
         return render(
             "recommendations",
             base,
-            mapOf("rules" to rules, "rounds" to rounds.joinToString(""), "more" to more, "sort" to sort),
+            mapOf("rules" to rules, "rounds" to rounds.joinToString(""), "more" to more),
         )
     }
 
@@ -160,7 +152,11 @@ internal class SiteRenderer(
                 "slug" to theme.slug,
                 "tip" to theme.buyingTip,
                 "query" to escape(theme.query),
-                "recommendations" to recommendations(base, group),
+                "recommendations" to recommendations(base, group).ifEmpty {
+                    val samples = catalog.listings.filter(theme::matches).take(THEME_PICK_COUNT)
+                    """<section class="wrap recommendations"><h2 id="pick-heading">테마 매물</h2>""" +
+                        """<div class="grid pick-grid">${cards(samples, base)}</div></section>"""
+                },
             ),
         )
         return page(
@@ -226,6 +222,11 @@ internal class SiteRenderer(
             "zoomDisabled" to if (listing.photos.isEmpty()) " disabled" else "",
             "photoCaption" to if (catalog.sample) "<p class=\"photo-caption\">디자인 시안용 예시 사진</p>" else "",
             "inspectionReport" to inspectionReport(listing, base),
+            "inspectionLink" to if (listing.inspectionArchive != null || listing.inspectionReportPages.isNotEmpty()) {
+                """<a href="#inspection-report">점검기록부 보기 ›</a>"""
+            } else {
+                ""
+            },
             "seller" to if (publicSite) sellerDetails(listing.seller) else "",
         )
         val url = canonical(listing.path)
@@ -331,7 +332,7 @@ internal class SiteRenderer(
                 }
                 theme?.let { append("""data-theme-page="${it.slug}" """) }
                 detail?.let { append("data-vehicle=\"${it.id}\" ") }
-                if (detail == null && paged) {
+                if (detail == null && (paged || theme != null)) {
                     append("data-inventory-size=\"${catalog.listings.size}\" data-page-size=\"$INVENTORY_PAGE_SIZE\" ")
                 }
                 if (catalog.analyticsEnabled) append("data-geo-events")

@@ -1,4 +1,4 @@
-import { themePath } from "./themes.ts";
+import { themeCatalogPath, themePath } from "./themes.ts";
 import { error, RequestError } from "./http.ts";
 import type { Env } from "./http.ts";
 import { loadMargins, priceResponse } from "./margins.ts";
@@ -63,12 +63,13 @@ async function fromRelease(
     return error(404, "not_found");
   }
   const isTheme = themePath.test(pathname);
-  if (pathname.startsWith("/cars/themes/") && !isTheme) return error(404, "not_found");
+  const themeResource = isTheme || themeCatalogPath.test(pathname);
+  if (pathname.startsWith("/cars/themes/") && !themeResource) return error(404, "not_found");
   const urlWithoutSlash = (isTheme && !pathname.endsWith("/")) ||
     /^(?:cars|reports)(?:\/[a-z][a-z0-9]{5,23})?$/.test(path) || path === "admin";
   const file = urlWithoutSlash ? path + "/index.html" : path;
-  // Public theme HTML must only be served through the customer price transform.
-  const key = isTheme && prefix === publicPrefix ? file.replace("cars/themes/", "_geo-themes/") : file;
+  // Public theme HTML and catalogs must only be served through the customer price transform.
+  const key = themeResource && prefix === publicPrefix ? file.replace("cars/themes/", "_geo-themes/") : file;
   let objectKey: unknown;
   if (isRecord(data.entrypoints) && Object.hasOwn(data.entrypoints, key)) {
     objectKey = data.entrypoints[key];
@@ -90,7 +91,7 @@ async function fromRelease(
   // Only the viewer pinned in this release is shared. Never follow the preview's current index.
   const viewer = /^reports\/v[a-f0-9]{21}\/index\.html$/.test(key);
   const priced = !head && prefix === publicPrefix && (
-    isTheme || /^(?:cars\/(?:[a-z][a-z0-9]{5,23}\/)?)?index\.html$/.test(key) ||
+    themeResource || /^(?:cars\/(?:[a-z][a-z0-9]{5,23}\/)?)?index\.html$/.test(key) ||
     /^cars\/(?:catalog|pages\/\d+)\.json$/.test(key)
   );
   const [object, margins] = await Promise.all([

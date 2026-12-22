@@ -5,6 +5,24 @@
     <p class="theme-filter">{{criteria}} <a data-price-bound href="{{base}}cars/?{{query}}#inventory">전체 {{count}}대 보기 ›</a></p>
     <p>{{tip}}</p>
   </div>
-  {{recommendations}}
+  <div id="inventory" data-price-bound>
+    <div class="wrap theme-tools" hidden>
+      <div class="chips theme-chips" role="group" aria-label="테마별 빠른 필터"></div>
+      <div class="theme-selects">
+        <select name="budget" aria-label="차량 가격"><option value="">가격 전체</option></select>
+        <select name="km" aria-label="주행거리"><option value="">주행거리 전체</option></select>
+        <select name="year" aria-label="최소 연식"><option value="">연식 전체</option></select>
+        <select name="sort" aria-label="테마 매물 정렬">
+          <option value="">추천 먼저</option><option value="price">가격 낮은 순</option>
+          <option value="km">주행거리 짧은 순</option><option value="newest">최신 연식순</option>
+        </select>
+      </div>
+      <p class="theme-note" hidden>인승은 차량명과 트림 표기 기준이에요.</p>
+      <button type="button" class="theme-reset" hidden>조건 초기화</button>
+    </div>
+    <p class="wrap" id="inventory-feedback" role="status" hidden></p>
+    {{recommendations}}
+    <nav class="wrap" id="pagination" aria-label="테마 매물 페이지" hidden></nav>
+  </div>
   <div class="wrap all-stock"><a class="btn primary" data-all-theme="{{slug}}" href="{{base}}cars/?{{query}}#inventory">이 조건으로 전체 매물 보기</a></div>
 </main>

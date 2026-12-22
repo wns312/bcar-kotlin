@@ -8,7 +8,7 @@
   const statuses = {new: '신규', in_progress: '상담 중', complete: '완료'};
   const events = {
     agent_view: 'AI·봇 요청', page_view: '홈·목록 조회', listing_view: '매물 상세 조회', listing_click: '매물 선택',
-    navigation: '화면 이동', filter_change: '차종 필터', filter_reset: '조건 초기화', sort_change: '정렬 변경',
+    navigation: '화면 이동', filter_change: '매물 필터', filter_reset: '조건 초기화', sort_change: '정렬 변경',
     favorite_add: '관심 매물 추가', favorite_remove: '관심 매물 삭제',
     photo_change: '사진 넘기기', gallery_close: '사진 닫기', inspection_open: '기록부 열기',
     consultation_select: '상담 차량 선택', consultation_close: '상담창 닫기', consultation_failed: '접수 미확인',
@@ -38,7 +38,10 @@
     home: '홈', inventory: '전체 매물', saved: '관심 매물', card: '목록 카드', feature: '추천 매물',
     header: '상단 메뉴', hero: '홈 배너', summary: '매물 정보',
     all: '전체', sedan: '세단', suv: 'SUV', compact: '경차', electric: '전기차',
-    price: '낮은 가격순', km: '낮은 주행거리순', recent: '최근 등록순',
+    price: '낮은 가격순', km: '주행거리', recent: '기본순', best: '추천 먼저', newest: '최신 연식순',
+    dock: '하단 고정 문의', '7': '7인승', '9': '9인승', '11': '11인승', truck: '화물차', special: '특장차',
+    gasoline: '휘발유', diesel: '경유', hybrid: '하이브리드', lpg: 'LPG', hydrogen: '수소',
+    'low-km': '5만 km 이하', 'no-van': '밴 제외', budget: '가격', year: '연식',
     none: '결과 없음', few: '결과 1~9대', many: '결과 10대 이상',
     unavailable: '매물 없음', unconfirmed: '응답 미확인'};
   const themes = {'first-car': '경차', 'weekend-suv': 'SUV', 'family-carnival': '카니발', 'work-porter': '포터'};

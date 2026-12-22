@@ -213,6 +213,11 @@
   document.addEventListener('click', event => {
     const link = event.target.closest('a[href]:not(.skip)');
     if (!link) return;
+    if (link.matches('a[href="#inspection-report"]') && inspection) {
+      if (inspection.open) recordEvent('inspection_open');
+      inspection.open = true;
+      return;
+    }
     if (link.closest('[data-inspection-available]')) {
       recordEvent('inspection_open');
       return;
@@ -334,6 +339,138 @@
     card.querySelector('.card-photo').replaceChildren(photo);
     Object.assign(card.querySelector('[data-save]').dataset, {save: car.car, label: fullName(car)});
     return card;
+  }
+
+  // Use the immutable link written by the publisher for the theme's outer limits.
+  // URL options may only narrow these limits, even when someone edits a shared link.
+  function themeFacets() {
+    const seats = n => {
+      const pattern = new RegExp('(?:^|[^0-9])' + n + '\\s*인승');
+      return car => pattern.test(fullName(car));
+    };
+    switch (themePage) {
+      case 'family-carnival':
+        return [7, 9, 11].map(n => [String(n), n + '인승', seats(n)]);
+      case 'weekend-suv':
+        return [
+          ['gasoline', '휘발유', car => car.fuel === '휘발유'],
+          ['diesel', '경유', car => car.fuel === '경유'],
+          ['hybrid', '하이브리드', car => car.fuel === '하이브리드'],
+          ['electric', '전기', car => car.fuel === '전기'],
+          ['lpg', 'LPG', car => car.fuel === 'LPG'],
+          ['hydrogen', '수소', car => car.fuel === '수소']
+        ];
+      case 'first-car':
+        return [
+          ['low-km', '5만 km 이하', car => car.km <= 50000],
+          ['no-van', '밴 제외', car => !fullName(car).includes('밴')]
+        ];
+      case 'work-porter':
+        return [['truck', '화물차', car => car.body === '화물차'], ['special', '특장차', car => car.body === '특장차']];
+      default:
+        return [];
+    }
+  }
+
+  const themeTools = select('.theme-tools');
+  let themeRows;
+  const featured = new Map(initialCards.filter(card => card.dataset.pick).map(card => [card.dataset.car, card]));
+  if (themeTools && template) {
+    delete template.dataset.pick;
+    template.querySelector('.pick-reason')?.remove();
+  }
+
+  function setupTheme(rows) {
+    const link = select('[data-all-theme]');
+    const limits = new URL(link.href).searchParams;
+    const budget = Number(limits.get('budget'));
+    const distance = Number(limits.get('km'));
+    const kind = limits.get('kind');
+    const keyword = normalize(limits.get('q') || '');
+    const cars = rows.filter(car => car.price <= budget && (!distance || car.km <= distance)
+      && (kind ? car.body === kind : matchesSearch(car, keyword)));
+    for (const car of cars) {
+      const card = featured.get(car.car);
+      if (card && (Number(card.dataset.price) !== car.price || Number(card.dataset.km) !== car.km ||
+          Number(card.dataset.year) !== (car.year ?? 0))) featured.delete(car.car);
+    }
+    const ranks = new Map([...featured.keys()].map((key, index) => [key, index]));
+    cars.sort((a, b) => (ranks.get(a.car) ?? ranks.size) - (ranks.get(b.car) ?? ranks.size));
+    const facets = [['', '전체', () => true], ...themeFacets()];
+    for (const [key, label] of facets) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.facet = key;
+      button.append(label, document.createElement('span'));
+      button.addEventListener('click', () => {
+        updateQuery({facet: key});
+        recordEvent('filter_change', undefined, key || 'all');
+      });
+      select('.theme-chips').append(button);
+    }
+    const options = (name, values, label) => {
+      const field = themeTools.querySelector('[name=' + name + ']');
+      for (const value of values) field.add(new Option(label(value), String(value)));
+    };
+    options('budget', [500, 750, 1000, 1250, 1500, 2000, 2500].filter(n => n < budget),
+      n => n.toLocaleString('ko-KR') + '만 원 이하');
+    options('km', [30000, 50000, 70000, 100000, 150000].filter(n => !distance || n < distance),
+      n => n / 10000 + '만 km 이하');
+    options('year', [...new Set(cars.map(car => car.year).filter(Boolean))].sort((a, b) => b - a), n => n + '년식부터');
+    const sort = select('.theme-selects [name=sort]');
+    if (!featured.size) sort.options[0].textContent = '기본순';
+    for (const field of selectAll('.theme-selects select')) {
+      field.addEventListener('change', () => {
+        updateQuery({[field.name]: field.value});
+        if (field === sort) recordEvent('sort_change', undefined, field.value || (featured.size ? 'best' : 'recent'));
+        else recordEvent('filter_change', undefined, field.name);
+      });
+    }
+    select('.theme-reset').addEventListener('click', () => {
+      updateQuery({facet: '', budget: '', km: '', year: '', sort: ''});
+      recordEvent('filter_reset');
+    });
+    select('.theme-note').hidden = themePage !== 'family-carnival';
+    select('.theme-filter a').hidden = true;
+    link.textContent = '전체 매물에서 다시 찾기';
+    link.className = 'btn secondary';
+    select('#pick-heading').setAttribute('aria-live', 'polite');
+    themeTools.hidden = false;
+    return {cars, facets};
+  }
+
+  function renderTheme(query) {
+    const {cars, facets} = themeRows;
+    const values = {};
+    for (const field of selectAll('.theme-selects select')) {
+      field.value = query.get(field.name) || '';
+      if (field.selectedIndex < 0) field.selectedIndex = 0;
+      values[field.name] = field.value;
+    }
+    const {budget, km, year, sort} = values;
+    const rows = cars.filter(car => (!budget || car.price <= Number(budget)) && (!km || car.km <= Number(km))
+      && (!year || car.year >= Number(year)));
+    const selected = facets.find(([key]) => key === query.get('facet')) ?? facets[0];
+    for (const [index, facet] of facets.entries()) {
+      const button = select('.theme-chips').children[index];
+      button.setAttribute('aria-pressed', String(facet === selected));
+      button.querySelector('span').textContent = rows.filter(facet[2]).length.toLocaleString('ko-KR');
+    }
+    const matching = rows.filter(selected[2]);
+    if (sort) matching.sort((a, b) => (sort === 'newest' ? (b.year ?? 0) - (a.year ?? 0) : a[sort] - b[sort]) || a.car.localeCompare(b.car));
+    const pages = Math.ceil(matching.length / pageSize);
+    const current = Math.max(1, Math.min(pages, Math.floor(Number(query.get('page'))) || 1));
+    const items = matching.slice((current - 1) * pageSize, current * pageSize);
+    const grid = select('.pick-grid');
+    grid.replaceChildren(...items.map(car => featured.get(car.car) || carCard(car)));
+    grid.hidden = !matching.length;
+    select('#pick-heading').textContent = '매물 ' + inventoryCount(matching.length);
+    select('.theme-reset').hidden = !(selected[0] || budget || km || year || sort);
+    const feedback = select('#inventory-feedback');
+    feedback.hidden = matching.length > 0;
+    feedback.textContent = matching.length ? '' : '조건에 맞는 매물이 없어요. 다른 조건을 선택해 보세요.';
+    paginate(current, pages);
+    paintSavedButtons();
   }
 
   function paginate(current, pages) {
@@ -495,7 +632,8 @@
     }
     if (scrollToResults) url.hash = 'inventory';
     if (url.href !== location.href) history.pushState({}, '', url);
-    const count = await renderInventory();
+    if (themeRows) renderTheme(url.searchParams);
+    const count = themeRows ? undefined : await renderInventory();
     if (scrollToResults) select('#inventory').scrollIntoView({block: 'start'});
     return count;
   }
@@ -547,6 +685,29 @@
       recordEvent('sort_change', undefined, value);
     });
     window.addEventListener('popstate', () => { renderInventory(); recordView(); });
+  }
+  if (themeTools && template) {
+    const feedback = select('#inventory-feedback');
+    async function loadTheme() {
+      feedback.hidden = true;
+      try {
+        const rows = await fetchRows('themes/' + themePage + '/catalog.json');
+        themeRows = setupTheme(rows);
+        renderTheme(params());
+      } catch {
+        feedback.hidden = false;
+        feedback.textContent = '테마 필터를 불러오지 못했어요. ';
+        const retry = document.createElement('button');
+        retry.textContent = '다시 시도';
+        retry.addEventListener('click', loadTheme);
+        feedback.append(retry);
+      }
+    }
+    loadTheme();
+    window.addEventListener('popstate', () => {
+      if (themeRows) renderTheme(params());
+      recordView();
+    });
   }
   const sync = () => {
     readSaved();
@@ -670,6 +831,33 @@
   if (inbox) consultMessage.maxLength = 1500;
   consultContact?.addEventListener('input', () => consultContact.setCustomValidity(''));
   consultMessage.addEventListener('input', () => consultMessage.setCustomValidity(''));
+  if (currentListing) {
+    const questions = select('.question-chips');
+    questions.hidden = false;
+    questions.addEventListener('click', event => {
+      const question = event.target.dataset.question;
+      if (!question || submitting || consultMessage.readOnly) return;
+      if (!consultMessage.value.includes(question)) {
+        const text = [consultMessage.value.trimEnd(), question].filter(Boolean).join('\n');
+        if (consultMessage.maxLength < 0 || text.length <= consultMessage.maxLength) {
+          consultMessage.value = text;
+          consultMessage.dispatchEvent(new Event('input', {bubbles: true}));
+        }
+      }
+      consultMessage.focus();
+    });
+    if ('IntersectionObserver' in window) {
+      const primary = select('.detail-consult');
+      const dock = document.createElement('div');
+      dock.className = 'detail-dock';
+      dock.hidden = true;
+      dock.append(select('.summary .favorite').cloneNode(true), primary.cloneNode(true));
+      select('main').append(dock);
+      new IntersectionObserver(([entry]) => {
+        dock.hidden = entry.isIntersecting || entry.boundingClientRect.bottom > 0;
+      }).observe(primary);
+    }
+  }
   selectAll('[data-consult]').forEach((button) => {
     button.addEventListener('click', () => {
       if (!lastAttempt && !submitting) {
@@ -686,7 +874,7 @@
       }
       consult.showModal();
       findConsultVehicles();
-      const placement = button.matches('.header-contact') ? 'header' : currentListing ? 'summary' : 'hero';
+      const placement = button.closest('.detail-dock') ? 'dock' : button.matches('.header-contact') ? 'header' : currentListing ? 'summary' : 'hero';
       recordEvent('consultation_open', currentListing, placement);
     });
   });
@@ -921,22 +1109,12 @@
       if (rounds[index].getBoundingClientRect().top < 0) select('#picks').scrollIntoView();
     });
   }
-  const sort = select('.pick-sort');
-  if (sort && rounds.length) {
-    const ranked = [...rounds[0].children];
-    sort.hidden = false;
-    sort.querySelector('select').addEventListener('change', event => {
-      const key = event.target.value;
-      const ordered = [...ranked];
-      if (key === 'price' || key === 'km') {
-        ordered.sort((a, b) => Number(a.dataset[key]) - Number(b.dataset[key]) || a.dataset.car.localeCompare(b.dataset.car));
-        recordEvent('sort_change', undefined, key);
-      }
-      rounds[0].append(...ordered);
-    });
-  }
   const explanation = select('.pick-explanation');
   if (explanation) {
+    explanation.addEventListener('toggle', () => {
+      const rules = explanation.querySelector('details');
+      if (!explanation.open && rules) rules.open = false;
+    });
     document.addEventListener('click', event => {
       if (!explanation.contains(event.target)) explanation.open = false;
     });

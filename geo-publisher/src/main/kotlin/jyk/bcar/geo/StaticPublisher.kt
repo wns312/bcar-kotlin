@@ -98,7 +98,9 @@ internal class StaticPublisher(
                 writeText(stage, group.theme.path + "index.html", renderer.themePage(group))
             }
             writeText(stage, "cars/index.html", renderer.inventory("../"))
-            if (catalog.listings.size > INVENTORY_PAGE_SIZE) writeInventoryIndex(stage, catalog)
+            if (catalog.listings.size > INVENTORY_PAGE_SIZE || renderer.themes.isNotEmpty()) {
+                writeInventoryIndex(stage, catalog, renderer.themes)
+            }
             val writeListing = { entry: PublicListing ->
                 val listing = if (publicR2) entry else renderReport(entry)
                 val inspectionPages = if (listing.inspectionArchive == null) listing.inspectionReportPages else emptyList()
@@ -163,7 +165,7 @@ internal class StaticPublisher(
     }
 
     // Page navigation fetches only the current slice. Filters need the full searchable projection.
-    private fun writeInventoryIndex(stage: Path, catalog: PublicCatalog) {
+    private fun writeInventoryIndex(stage: Path, catalog: PublicCatalog, themes: List<ThemeSelection>) {
         val rows = catalog.listings.map { car ->
             mapOf(
                 "car" to car.id,
@@ -178,6 +180,11 @@ internal class StaticPublisher(
                 "photo" to car.photos.firstOrNull()?.cardFile(publicR2),
             )
         }
+        for ((theme) in themes) {
+            val subset = rows.filterIndexed { index, _ -> theme.matches(catalog.listings[index]) }
+            writeText(stage, theme.path + "catalog.json", json.writeValueAsString(subset))
+        }
+        if (rows.size <= INVENTORY_PAGE_SIZE) return
         writeText(stage, "cars/catalog.json", json.writeValueAsString(rows))
         rows.chunked(INVENTORY_PAGE_SIZE).forEachIndexed { index, page ->
             if (index > 0) writeText(stage, "cars/pages/${index + 1}.json", json.writeValueAsString(page))

@@ -1034,6 +1034,7 @@ test("saving margins changes existing HTML, offers, search and pagination withou
     const cards = rows.slice(0, 2).map(row => card.replace("{{discovery}}", "").replace("{{reason}}", "").replace("{{keywords}}", row.name)
       .replace("{{priceRaw}}", String(row.price)).replace("{{price}}", "2,000")).join("");
     const files = {
+      "_geo-themes/first-car/catalog.json": JSON.stringify(rows),
       "_geo-themes/first-car/index.html": '<body data-margin-version="default"><h1>경차</h1><span data-price-bound>2대</span>' +
         '<section data-price-bound>' + cards + '</section></body>',
       "index.html": cards, "cars/index.html": cards, "cars/test001/index.html": detailPage(),
@@ -1072,7 +1073,7 @@ test("saving margins changes existing HTML, offers, search and pagination withou
         assert.ok(html.includes('"price":' + prices[1] * 10000 + ','));
         assert.ok(!html.includes("20000000") && !html.includes("<예시>"));
       }
-      for (const page of ["/cars/catalog.json", "/cars/pages/2.json"]) {
+      for (const page of ["/cars/catalog.json", "/cars/pages/2.json", "/cars/themes/first-car/catalog.json"]) {
         const result = await app.dispatchFetch(host + page);
         assert.equal(result.headers.get("Cache-Control"), "private, no-store");
         assert.deepEqual(await result.json(), rows.map((row, i) => ({...row, price: prices[i]})));
@@ -1083,6 +1084,9 @@ test("saving margins changes existing HTML, offers, search and pagination withou
     const { bands, editVersion } = await read();
     assert.equal(editVersion, null);
     const theme = host + "/cars/themes/first-car/";
+    assert.equal((await app.dispatchFetch(host + "/_geo-themes/first-car/catalog.json")).status, 404);
+    assert.equal((await app.dispatchFetch(host + "/cars/themes/unknown/catalog.json")).status, 404);
+    assert.equal((await app.dispatchFetch(theme + "catalog.json")).headers.get("X-Robots-Tag"), "noindex, nofollow");
     const canonical = await app.dispatchFetch(theme);
     assert.equal(canonical.status, 200);
     assert.equal(canonical.headers.get("X-Robots-Tag"), null);

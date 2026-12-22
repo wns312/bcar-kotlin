@@ -16,7 +16,11 @@
   <small></small>
 </div>
 {{consultContact}}
-<label for="consult-message">문의 내용</label><textarea id="consult-message" name="message" rows="3" required placeholder="예) 이 차 아직 판매 중인가요? 토요일 오후에 볼 수 있을까요?"></textarea>
+<label for="consult-message">문의 내용</label><div class="question-chips" hidden>
+  <button type="button" data-question="이 차 아직 구매할 수 있나요?">판매 여부</button>
+  <button type="button" data-question="이전비를 포함한 견적을 받을 수 있을까요?">이전비 포함 견적</button>
+  <button type="button" data-question="언제 방문해서 이 차를 볼 수 있을까요?">방문 일정</button>
+</div><textarea id="consult-message" name="message" rows="3" required placeholder="예) 이 차 아직 판매 중인가요? 토요일 오후에 볼 수 있을까요?"></textarea>
 {{consultHint}}<p id="consult-feedback" role="status" hidden></p>
 <button class="btn primary wide" type="submit">{{consultSubmit}} <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></button></form>
 <div id="consult-result" hidden><div class="consult-summary"></div><button class="btn primary wide" type="button" data-close>확인</button></div></dialog><div class="toast sr-only" role="status" aria-live="polite"></div></body></html>
