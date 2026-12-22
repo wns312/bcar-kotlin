@@ -42,8 +42,15 @@ jobs:
             --job-definition bcar-prod-upload-r2-preview-job \
             --container-overrides "$overrides" --query 'jobId' --output text)
           printf 'Batch job ID: %s\n' "$job_id"
-          result=0
-          aws batch wait job-complete --jobs "$job_id" || result=$?
-          aws batch describe-jobs --jobs "$job_id" \
-            --query 'jobs[0].{status:status,statusReason:statusReason,logStream:container.logStreamName}'
-          exit "$result"
+          for (( attempt=1; attempt<=75; attempt++ )); do
+            job=$(aws batch describe-jobs --jobs "$job_id" \
+              --query 'jobs[0].{status:status,statusReason:statusReason,logStream:container.logStreamName}')
+            status=$(jq -r '.status' <<< "$job")
+            case "$status" in
+              SUCCEEDED) printf '%s\n' "$job"; exit 0 ;;
+              FAILED) printf '%s\n' "$job"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          printf 'Batch job %s was still in state %s after polling.\n' "$job_id" "$status" >&2
+          exit 1
