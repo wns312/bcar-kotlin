@@ -3,7 +3,7 @@ import type { Env } from "./http.ts";
 
 // These are self-reported product tokens, not authenticated identities.
 const products = [
-  "ChatGPT-User", "GPTBot", "OAI-SearchBot", "Perplexity-User", "PerplexityBot",
+  "ChatGPT-User", "ChatGPT-Agent", "GPTBot", "OAI-SearchBot", "Perplexity-User", "PerplexityBot",
   "Claude-User", "Claude-SearchBot", "ClaudeBot", "Gemini-Deep-Research", "Gemini",
   "Google-CloudVertexBot", "GoogleOther", "Googlebot", "Bingbot", "Yeti",
   "Pickle-User", "PickleBot", "facebookexternalhit", "meta-externalagent", "Applebot", "Bytespider",
@@ -11,10 +11,19 @@ const products = [
 const known = new Map(products.map(product => [product.toLowerCase(), product]));
 const productToken = new RegExp("\\b(" + products.join("|") + ")\\b", "i");
 
+// https://developers.openai.com/commerce/agent-access
+// Cloud browsers can use a regular browser UA. The header fallback is a
+// self-declared analytics hint only. It never grants access or verifies a signature.
+const chatGptDetectionId = 129220581;
+
 export function agentName(request: Request): string | undefined {
+  const cf = request.cf as IncomingRequestCfProperties | undefined;
+  if (cf?.botManagement?.detectionIds?.includes(chatGptDetectionId)) return "ChatGPT-Agent";
   const ua = request.headers.get("User-Agent") ?? "";
   const token = productToken.exec(ua)?.[1];
   if (token) return known.get(token.toLowerCase());
+  if (request.headers.get("Signature-Agent") === '"https://chatgpt.com"' &&
+      request.headers.get("Signature-Input") && request.headers.get("Signature")) return "ChatGPT-Agent";
   if (/bot\b|crawler|spider|slurp/i.test(ua)) return "other-bot";
 }
 

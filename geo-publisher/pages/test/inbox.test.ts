@@ -108,6 +108,55 @@ function productionRuntime() {
   }));
 }
 
+test("ChatGPT reads include cloud browsers, exclude crawlers and never start a direct visit", async t => {
+  const app = productionRuntime();
+  t.after(() => app.dispose());
+  const db = (await app.getBindings<{ GEO_DB: D1Database }>()).GEO_DB;
+  await migrate(db);
+  const bucket = await app.getR2Bucket("GEO_PUBLIC_BUCKET");
+  const prefix = "geo-public/inventory/";
+  const html = '<body data-geo-events data-other="kept">BCAR</body>';
+  const hash = createHash("sha256").update(html).digest("hex");
+  await bucket.put(prefix + "objects/" + hash, html, { httpMetadata: { contentType: "text/html" } });
+  await bucket.put(prefix + "current.json", JSON.stringify({ version: 1, routes: {}, entrypoints: { "index.html": hash } }));
+
+  const cloud = {
+    "User-Agent": "Mozilla/5.0 Chrome/130.0", "Signature-Agent": '"https://chatgpt.com"',
+    "Signature-Input": 'sig1=("@authority");keyid="private-key-id"', Signature: "sig1=:YWJj:",
+  };
+  const read = async (headers: Record<string, string>, cf = {}) => {
+    const response = await app.dispatchFetch(host + "/?utm_source=chatgpt.com", { headers, cf });
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  for (const headers of [
+    { "User-Agent": "Mozilla/5.0 Chrome/130.0", Referer: "https://chatgpt.com/" },
+    { ...cloud, "Signature-Agent": '"https://chatgpt.com.example.org"' },
+    { ...cloud, "Signature-Agent": "https://chatgpt.com" },
+    { ...cloud, Signature: "" }, { ...cloud, "Signature-Input": "" },
+  ]) assert.equal(await read(headers), html);
+  for (const headers of [cloud, { "User-Agent": "ChatGPT-User/1.0" },
+    { "User-Agent": "GPTBot/1.0" }, { "User-Agent": "OAI-SearchBot/1.0" }]) {
+    assert.equal(await read(headers), '<body data-other="kept">BCAR</body>');
+  }
+  assert.doesNotMatch(await read({}, { botManagement: { detectionIds: [129220581] } }), /data-geo-events/);
+  const posted = await app.dispatchFetch(host + "/api/events", {
+    method: "POST", headers: { ...cloud, Origin: host, "Content-Type": "application/json" },
+    body: JSON.stringify({ id: crypto.randomUUID(), version: 2, name: "page_view", page: "home",
+      visit: { id: crypto.randomUUID(), step: 1, entryPage: "home", channel: "direct", medium: "unknown" } }),
+  });
+  assert.equal(posted.status, 202);
+  const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const reports = host + "/api/admin/events";
+  const summary = await (await app.dispatchFetch(reports, { headers })).json();
+  assert.equal(summary.status.visits, 0);
+  assert.deepEqual(summary.totals, [{ name: "agent_view", count: 5 }]);
+  const log = await (await app.dispatchFetch(reports + "?view=log&name=chatgpt_view", { headers })).json();
+  assert.deepEqual(log.events.map(e => e.detail).sort(), ["ChatGPT-Agent", "ChatGPT-Agent", "ChatGPT-User"]);
+  assert.ok(log.events.every(e => e.name === "agent_view" && !e.visitId));
+  assert.doesNotMatch(JSON.stringify(log), /private-key-id|YWJj|Chrome|utm_source/);
+});
+
 test("production routes use only the approved release and restrict admin access", async () => {
   const production = productionRuntime();
   const prefix = "geo-public/inventory";

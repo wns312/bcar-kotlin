@@ -19,7 +19,7 @@
     x: 'X', threads: 'Threads', linkedin: 'LinkedIn', tiktok: '틱톡', reddit: 'Reddit', band: '밴드',
     duckduckgo: 'DuckDuckGo', yahoo: '야후', nate: '네이트', zum: '줌', grok: 'Grok', deepseek: 'DeepSeek',
     direct: '직접·미확인', naver: '네이버', google: '구글', daum: '다음', bing: '빙', kakao: '카카오',
-    instagram: '인스타그램', facebook: '페이스북', youtube: '유튜브', chatgpt: 'ChatGPT',
+    instagram: '인스타그램', facebook: '페이스북', youtube: '유튜브', chatgpt: 'ChatGPT 링크',
     gemini: 'Gemini', claude: 'Claude', copilot: 'Copilot', pickle: '피클', perplexity: 'Perplexity', external: '기타 외부 사이트', other: '기타 캠페인'
   };
   const media = {unknown: '미확인', search: '검색', social: '소셜', referral: '외부 링크', ai: 'AI',
@@ -237,7 +237,18 @@
   const visitorLabels = ['마지막 활동 (KST)', '방문자', '최근 유입', '방문 · 행동', '마지막 행동', '매물번호'];
   let nextLog;
 
-  const agentLabel = agent => agent === 'other-bot' ? '기타 봇' : agent;
+  const chatGptRead = agent => agent === 'ChatGPT-User' || agent === 'ChatGPT-Agent';
+  const agentLabels = {
+    'ChatGPT-User': 'ChatGPT 사용자 요청', 'ChatGPT-Agent': 'ChatGPT 에이전트',
+    'OAI-SearchBot': 'OpenAI 검색 봇', GPTBot: 'OpenAI 수집 봇'
+  };
+
+  function agentCell(tag, agent) {
+    if (!Object.hasOwn(agentLabels, agent)) return element(tag, agent === 'other-bot' ? '기타 봇' : agent);
+    const cell = element(tag, agentLabels[agent]);
+    cell.append(element('small', agent));
+    return cell;
+  }
 
   function visitorRow(item) {
     const line = document.createElement('tr');
@@ -284,8 +295,8 @@
     }
     if (item.internal) visit.append(element('small', '관리자'));
     const agent = item.name === 'agent_view';
-    const origin = agent ? element('td', agentLabel(item.detail)) : originCell(item);
-    const action = element('td', events[item.name] ?? item.name);
+    const origin = agent ? agentCell('td', item.detail) : originCell(item);
+    const action = element('td', agent && chatGptRead(item.detail) ? 'ChatGPT 열람' : events[item.name] ?? item.name);
     if (!agent && item.detail) action.append(element('small', details[item.detail]));
     line.append(element('td', logTime.format(item.receivedAt)), visit, origin,
       element('td', pages[item.page]), action, listingCell(item));
@@ -320,9 +331,13 @@
     } else {
       for (const [key, value] of logFilters) query.set(key, value);
       if (query.has('listing')) scope.push('매물 ' + labelNumber(query.get('listing')));
-      scope.push(grouped
-        ? '같은 브라우저의 30일간 활동을 익명 ID로 묶습니다. ID가 없는 방문은 따로 표시합니다.'
-        : '방문 ID를 선택하면 해당 기간의 방문 전체 행동을 볼 수 있습니다.');
+      if (logFilters.get('name') === 'chatgpt_view') {
+        scope.push('사용자 요청으로 추정되는 ChatGPT 열람입니다. 검색·수집 봇과 답변 링크를 누른 방문은 제외합니다.');
+      } else {
+        scope.push(grouped
+          ? '같은 브라우저의 30일간 활동을 익명 ID로 묶습니다. ID가 없는 방문은 따로 표시합니다.'
+          : '방문 ID를 선택하면 해당 기간의 방문 전체 행동을 볼 수 있습니다.');
+      }
     }
     if ($('#include-internal').checked) query.set('includeInternal', '1');
     $('#log-scope').textContent = scope.join(' · ');
@@ -350,21 +365,25 @@
     }
   }
 
-  for (const [selector, labels] of [['#channel', channels], ['#event-name', events]]) {
+  for (const [selector, labels] of [['#channel', channels], ['#event-name', {chatgpt_view: 'ChatGPT 열람', ...events}]]) {
     for (const [value, label] of Object.entries(labels)) $(selector).add(new Option(label, value));
   }
   $('#include-internal').addEventListener('change', () => {
     selectedVisitor = selectedVisit = null;
     loadLog();
   });
+  const agentFilter = () => ['chatgpt_view', 'agent_view'].includes($('#event-name').value);
   $('#log-view').addEventListener('change', () => {
-    if ($('#log-view').value === 'visitors' && $('#event-name').value === 'agent_view') $('#event-name').value = '';
+    if ($('#log-view').value === 'visitors' && agentFilter()) $('#event-name').value = '';
     logForm.requestSubmit();
   });
   logForm.addEventListener('submit', event => {
     event.preventDefault();
     if (!validNumber($('#log-listing'))) return;
-    if ($('#event-name').value === 'agent_view') $('#log-view').value = 'log';
+    if (agentFilter()) {
+      $('#log-view').value = 'log';
+      $('#channel').value = '';
+    }
     logFilters = filterQuery(logForm);
     loadLog();
   });
@@ -620,14 +639,16 @@
     table.tBodies[0].replaceChildren();
     for (const item of agents) {
       const line = document.createElement('tr');
-      line.append(element('th', agentLabel(item.agent)));
+      line.append(agentCell('th', item.agent));
       for (const value of [item.count - item.listings, item.listings, item.count]) line.append(element('td', format(value)));
       table.tBodies[0].append(line);
     }
     labelCells(table);
     table.hidden = !agents.length;
     $('#agents-empty').hidden = !table.hidden;
-    $('#agent-count').textContent = format(agents.reduce((sum, row) => sum + row.count, 0)) + '건';
+    const reads = agents.filter(row => chatGptRead(row.agent)).reduce((sum, row) => sum + row.count, 0);
+    const total = agents.reduce((sum, row) => sum + row.count, 0);
+    $('#agent-count').textContent = (reads ? 'ChatGPT 열람 ' + format(reads) + '건 / ' : '') + format(total) + '건';
   }
 
   async function loadTraffic() {

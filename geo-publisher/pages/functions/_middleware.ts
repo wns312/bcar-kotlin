@@ -61,7 +61,14 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
       asset.headers.set("Cache-Control", "private, max-age=86400");
     }
     const write = recordAgent(request, env, path);
-    if (write) waitUntil(write.catch(() => console.error("GEO agent event failed")));
+    if (write) {
+      waitUntil(write.catch(() => console.error("GEO agent event failed")));
+      // A cloud browser may sign the document GET but omit those headers on
+      // analytics POSTs. Don't let app.js create a second, anonymous visit.
+      return new HTMLRewriter().on("body[data-geo-events]", {
+        element(body) { body.removeAttribute("data-geo-events"); },
+      }).transform(asset);
+    }
   }
   return adminPage ? protectAdminPage(asset) : asset;
 }

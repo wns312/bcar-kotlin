@@ -191,7 +191,8 @@
     </section>
     <details class="surface agent-report">
       <summary>자동 요청 <span>AI·봇</span><strong id="agent-count"></strong></summary>
-      <p class="hint">선택 기간의 전체 자동 요청입니다. 브라우저 유입 필터와 방문 수에서 제외하며, 요청 주체는 User-Agent로 추정합니다.</p>
+      <p class="hint">ChatGPT 열람은 사용자가 요청한 페이지 조회로 추정되는 건수입니다. 행동 로그에서 ‘ChatGPT 열람’을 선택하면 시각과 매물을 볼 수 있습니다. 검색·수집 봇은 따로 표시합니다.</p>
+      <p class="hint">요청 헤더와 Cloudflare 탐지 정보로 분류합니다. 자동 요청에는 브라우저 유입 필터를 적용하지 않으며 방문 수에서도 제외합니다.</p>
       <div class="report-table">
         <table id="agents" hidden aria-label="AI와 봇의 요청">
           <thead><tr><th scope="col">요청 주체</th><th scope="col">홈·목록</th><th scope="col">매물 상세</th><th scope="col">전체 요청</th></tr></thead>

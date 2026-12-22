@@ -138,7 +138,9 @@ async function activityLog(db: D1Database, query: URLSearchParams, bounds: numbe
   const visit = query.get("visit");
   const visitor = query.get("visitor");
   const grouped = query.get("view") === "visitors";
-  const name = query.get("name");
+  // User-directed ChatGPT reads are a subset of agent_view, including historical rows.
+  const chatGptReads = query.get("name") === "chatgpt_view";
+  const name = chatGptReads ? "agent_view" : query.get("name");
   const channel = query.get("channel");
   const cursor = query.get("before");
   if ((visitor !== null && !uuidPattern.test(visitor)) || (grouped && (visit || visitor)) ||
@@ -150,6 +152,7 @@ async function activityLog(db: D1Database, query: URLSearchParams, bounds: numbe
   }
 
   const conditions = ["e.received_at >= ?", "e.received_at < ?"];
+  if (chatGptReads) conditions.push("e.detail IN ('ChatGPT-User', 'ChatGPT-Agent')");
   // Raw history is an explicit activity-log option, never an aggregate-report option.
   if (query.get("includeInternal") !== "1") conditions.push("e.is_internal = 0");
   const bindings: (string | number)[] = [...bounds];

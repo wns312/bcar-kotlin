@@ -26,7 +26,11 @@
 
 ### AI와 봇 분류
 
-AI 검색·대화 서비스에서 링크를 따라온 브라우저 방문은 일반 방문으로 집계한다. `gemini.google.com`은 Google 검색과 따로 분류한다. `utm_source=chatgpt.com`은 ChatGPT로, `utm_source=pickle`은 피클로 표시한다. 서비스가 단서를 제공하지 않으면 해당 서비스로 추정하지 않는다.
+AI 검색·대화 서비스에서 링크를 따라온 브라우저 방문은 일반 방문으로 집계한다. `gemini.google.com`은 Google 검색과 따로 분류한다. `utm_source=chatgpt.com`은 ChatGPT 링크로, `utm_source=pickle`은 피클로 표시한다. 서비스가 단서를 제공하지 않으면 해당 서비스로 추정하지 않는다.
+
+**행동 로그 → 행동 → ChatGPT 열람 → 조회**에서 사용자가 ChatGPT에 요청한 것으로 추정되는 페이지 열람을 확인한다. 기존 `ChatGPT-User` 기록과 `ChatGPT-Agent`를 함께 조회한다. **유입 경로 → 자동 요청**에서는 두 종류의 요청 수와 매물 상세 열람 수를 각각 확인한다. 검색 봇(`OAI-SearchBot`)과 수집 봇(`GPTBot`)은 ChatGPT 열람에 포함하지 않는다. 과거 직접·미확인 방문은 그대로 둔다.
+
+일반 브라우저와 같은 User-Agent를 보내는 [ChatGPT 클라우드 브라우저](https://developers.openai.com/commerce/agent-access)는 Cloudflare 탐지 ID `129220581` 또는 `Signature-Agent`가 따옴표를 포함한 `"https://chatgpt.com"`이고 `Signature`와 `Signature-Input`이 모두 있는 요청으로 분류한다. 헤더는 통계용 단서로만 사용하며 원문을 저장하거나 접근 권한을 부여하지 않는다. 자동 요청으로 집계한 문서는 브라우저 이벤트 전송을 끄므로 후속 요청에 식별 정보가 없어도 일반 방문에 중복 집계되지 않는다.
 
 Pages가 정상 응답한 홈·테마·목록·상세 GET 중 식별 가능한 자동 요청은 자바스크립트 실행과 무관하게 `agent_view`로 기록한다. ChatGPT-User, GPTBot, OAI-SearchBot, PerplexityBot, Googlebot 등 User-Agent에 표시된 제품 토큰을 분리한다. 알려지지 않은 봇 토큰은 기타 봇으로 표시한다. 원본 User-Agent는 저장하지 않는다. 토큰은 요청자가 선언한 값이므로 실제 운영 주체를 보증하지 않는다. 차단된 요청, 정적 자산, 리다이렉트와 오류 응답은 집계하지 않는다. 관리자 화면의 **유입 경로 → 자동 요청** 표와 행동 로그에서 확인할 수 있다.
 
