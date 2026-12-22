@@ -2628,7 +2628,9 @@ body:has(.photo-dialog[open],#compare-dialog[open]) {
 .seller dl div { display: flex; gap: 7px; min-width: 0; }
 .seller dt { white-space: nowrap; }
 .seller dd { margin: 0; color: #465565; overflow-wrap: anywhere; word-break: keep-all; }
-.seller .trade-info { display: block; width: 100%; height: 5.5em; border: 0; margin-top: 4px; }
+.seller .trade-info,.inspection-sheet .notifier-info { display: block; width: 100%; height: 5.5em; border: 0; }
+.seller .trade-info { margin-top: 4px; }
+body.inspection-sheet.disclosure { max-width: none; word-break: keep-all; }
 body.seller.disclosure { min-width: 0; margin: 0; padding: 0; border: 0; }
 .disclosure dl { margin: 0; }
 @media (max-width: 740px) {

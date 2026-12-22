@@ -61,6 +61,16 @@ internal class StaticPublisher(
             // retaining every report in memory while determining the final public inventory.
             val details = SiteRenderer(input, json, hideUnavailableReports = privateR2 || publicR2, publicSite = publicR2)
 
+            fun writeDisclosure(html: String): String {
+                // Match geo_preview_release.fingerprint so staff can retrieve the exact
+                // document pinned by an archived detail, even after a dealer changes.
+                val bytes = "text/html; charset=utf-8\u0000$html".encodeToByteArray()
+                val key = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+                val path = "cars/disclosures/$key.html"
+                if (!Files.exists(stage.resolve(path))) writeText(stage, path, html)
+                return path
+            }
+
             fun writeListing(entry: PublicListing): Boolean {
                 val body = renderReport(entry)
                 if (publicR2 && body == null) return false
@@ -72,19 +82,14 @@ internal class StaticPublisher(
                         require(HexFormat.of().formatHex(digest.digest()) == page.sha256) { "Inspection page integrity check failed" }
                     }
                 }
-                val disclosurePath = if (publicR2) {
-                    val html = details.tradeDisclosure(listing.seller)
-                    // Match geo_preview_release.fingerprint so staff can retrieve the exact
-                    // document pinned by an archived detail, even after a dealer changes.
-                    val bytes = "text/html; charset=utf-8\u0000$html".encodeToByteArray()
-                    val key = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
-                    val path = "cars/disclosures/$key.html"
-                    if (!Files.exists(stage.resolve(path))) writeText(stage, path, html)
-                    path
+                val html = if (publicR2) {
+                    val trade = writeDisclosure(details.tradeDisclosure(listing.seller))
+                    val report = details.separateNotifier(checkNotNull(body), ::writeDisclosure)
+                    details.detail(listing, report, trade)
                 } else {
-                    null
+                    details.detail(listing, body)
                 }
-                writeText(stage, "${listing.path}index.html", details.detail(listing, body, disclosurePath))
+                writeText(stage, "${listing.path}index.html", html)
                 return true
             }
 

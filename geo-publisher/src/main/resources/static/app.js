@@ -243,19 +243,18 @@
     else if (link.pathname === '/cars/') recordEvent('navigation', currentListing, link.matches('.nav-saved') ? 'saved' : 'inventory');
     else if (link.pathname === '/' && !link.hash) recordEvent('navigation', currentListing, 'home');
   });
-  const tradeInfo = select('.seller iframe.trade-info');
-  if (tradeInfo) {
+  for (const frame of selectAll('iframe.trade-info, iframe.notifier-info')) {
     // The frame loads without JavaScript. Fit wrapped dealer names after both documents load.
     window.addEventListener('load', () => {
-      const rows = tradeInfo.contentDocument?.querySelector('.disclosure dl');
+      const rows = frame.contentDocument?.querySelector('body.disclosure');
       if (!rows) {
         const retry = document.createElement('a');
         retry.href = location.href;
-        retry.textContent = '매매 정보를 불러오지 못했습니다. 페이지 다시 불러오기';
-        tradeInfo.replaceWith(retry);
+        retry.textContent = frame.title + ' 내용을 불러오지 못했습니다. 페이지 다시 불러오기';
+        frame.replaceWith(retry);
         return;
       }
-      const fit = () => { tradeInfo.style.height = Math.ceil(rows.getBoundingClientRect().height) + 'px'; };
+      const fit = () => { frame.style.height = Math.ceil(rows.getBoundingClientRect().height) + 'px'; };
       fit();
       if ('ResizeObserver' in window) new ResizeObserver(fit).observe(rows);
     }, { once: true });

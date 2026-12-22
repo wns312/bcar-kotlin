@@ -1,6 +1,8 @@
 package jyk.bcar.geo
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
 import java.security.MessageDigest
 import java.text.NumberFormat
 import java.time.ZoneId
@@ -564,14 +566,41 @@ internal class SiteRenderer(
         val trade = seller.getValue("trade")
         val dealer = seller["ownerDealer"]?.takeIf { trade == "매매알선" }
         val rows = sellerGroup(listOf("매매유형" to trade, "판매상사" to dealer))
-        return """
-            <!doctype html>
-            <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-            <meta name="robots" content="noindex,nofollow,nosnippet"><title>매매 정보</title>
-            <link rel="stylesheet" href="../../styles.css"></head>
-            <body class="seller disclosure">$rows</body></html>
-            """.trimIndent()
+        return disclosurePage("매매 정보", "seller", rows)
     }
+
+    // The verified form also names the dealer in the notifier line. Split only the
+    // sanitized public copy, leaving the archived viewer and reusable preview intact.
+    fun separateNotifier(body: String, write: (String) -> String): String {
+        if (!notifier.containsMatchIn(body)) return body
+        val report = Jsoup.parseBodyFragment(body)
+        report.outputSettings().prettyPrint(false)
+        for (cell in report.select("td, p")) {
+            if (!notifier.containsMatchIn(cell.text()) || cell.selectFirst("iframe") != null) continue
+            val nodes = cell.childNodes().toList()
+            val lastLine = nodes.drop(nodes.indexOfLast { it.nodeName() == "br" } + 1)
+            val line = Element("div")
+            line.appendChildren(lastLine)
+            // Some forms wrap the signature in inline markup or add another line after it.
+            if (!notifier.containsMatchIn(line.text())) {
+                line.empty().appendChildren(nodes)
+            }
+            val path = write(disclosurePage("성능·상태 고지자", "inspection-sheet", line.outerHtml()))
+            cell.append(
+                """<div data-nosnippet><iframe class="notifier-info" title="성능·상태 고지자" src="../../$path" sandbox="allow-same-origin"></iframe></div>""",
+            )
+        }
+        return report.body().html()
+    }
+
+    private fun disclosurePage(title: String, style: String, rows: String): String =
+        """
+        <!doctype html>
+        <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="robots" content="noindex,nofollow,nosnippet"><title>$title</title>
+        <link rel="stylesheet" href="../../styles.css"></head>
+        <body class="$style disclosure">$rows</body></html>
+        """.trimIndent()
 
     private fun sellerDetails(disclosurePath: String): String {
         val shared = catalog.business
@@ -657,6 +686,7 @@ internal class SiteRenderer(
             <input id="consult-contact" name="contact" type="text" maxlength="180" required placeholder="전화번호 또는 이메일">
             <p class="dialog-note">입력하신 전화번호나 이메일로 답변드립니다.</p>
             """.trimIndent()
+        val notifier = Regex("""고\s*지\s*자""")
         val placeholder = Regex("\\{\\{([a-zA-Z]+)}}")
 
         fun escape(value: String): String = buildString(value.length) {

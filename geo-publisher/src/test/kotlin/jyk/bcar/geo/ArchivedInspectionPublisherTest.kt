@@ -202,7 +202,12 @@ class ArchivedInspectionPublisherTest {
 
     @Test
     fun publicGeoShowsFreshAndPinnedZipViewsAndSkipsBrokenReports() {
-        val zip = snapshot(original)
+        val signature =
+            """
+            <table><tr><th>서명</th></tr><tr><td>2026년 10월 07일<br>점검자 김점검 (인)<br>
+            중고자동차 성능ㆍ상태 고지자 소유상사 &lt;본점&gt; &amp; 지점 박고지 (인)</td></tr></table>
+            """.trimIndent()
+        val zip = snapshot(original, "<h1>보관된 점검 결과</h1>$signature")
         val broken = snapshot(original, "")
         val paired = InspectionArchiveInput(
             sourceListingId,
@@ -248,20 +253,28 @@ class ArchivedInspectionPublisherTest {
         val files = mapOf("inspection.html" to original, "inspection.zip" to zip, "bad.zip" to broken)
         val publisher = StaticPublisher(jacksonObjectMapper(), publicR2 = true) { file ->
             if (file.startsWith("preview-")) {
-                previewDetail(file.removePrefix("preview-").removeSuffix(".html")).byteInputStream()
+                previewDetail(file.removePrefix("preview-").removeSuffix(".html"))
+                    .replace("</article>", "$signature</article>")
+                    .byteInputStream()
             } else {
                 files.getValue(file).inputStream()
             }
         }
         assertEquals(2, publisher.write(catalog, output, setOf("car101")))
-        assertEquals(2, output.resolve("cars/disclosures").listDirectoryEntries().size)
+        assertEquals(3, output.resolve("cars/disclosures").listDirectoryEntries().size)
         assertContains(output.resolve("robots.txt").readText(), "Disallow: /cars/disclosures/")
         assertFalse("disclosures/" in output.resolve("sitemap.xml").readText())
         for (index in 0..1) {
             val html = output.resolve("cars/car10$index/index.html").readText()
             assertTrue(listOf("매매유형", "직접매도", "매매알선", "소유상사", "판매상사").none { it in html })
             val detail = Jsoup.parse(html)
-            assertEquals("보관된 점검 결과", detail.select("#inspection-report article").text())
+            assertEquals("보관된 점검 결과", detail.select("#inspection-report article h3").text())
+            assertContains(detail.select("#inspection-report td").text(), "2026년 10월 07일 점검자 김점검 (인)")
+            assertFalse("박고지" in html || "고지자 소유상사" in html)
+            val notifier = detail.select("#inspection-report td [data-nosnippet] iframe.notifier-info").single()
+            val notice = Jsoup.parse(output.resolve("cars/car10$index").resolve(notifier.attr("src")).readText())
+            assertEquals("중고자동차 성능ㆍ상태 고지자 소유상사 <본점> & 지점 박고지 (인)", notice.body().text())
+            assertEquals("noindex,nofollow,nosnippet", notice.select("meta[name=robots]").attr("content"))
             assertEquals(index == 0, output.resolve("reports/car10$index/index.html").exists())
             assertContains(detail.select("footer").text(), "test@example.org")
             val seller = detail.select(".seller").text()
@@ -322,7 +335,7 @@ class ArchivedInspectionPublisherTest {
         val expanded = catalog.copy(listings = catalog.listings + additional)
         val pinned = additional.map { it.id }.toSet() + "car101"
         assertEquals(INVENTORY_PAGE_SIZE + 2, publisher.write(expanded, paged, pinned))
-        assertEquals(2, paged.resolve("cars/disclosures").listDirectoryEntries().size)
+        assertEquals(3, paged.resolve("cars/disclosures").listDirectoryEntries().size)
         for (path in listOf("cars/catalog.json", "cars/pages/2.json")) {
             val rows = paged.resolve(path).readText()
             assertContains(rows, "extra$INVENTORY_PAGE_SIZE")
