@@ -187,10 +187,27 @@ class PublicLaunchTest(unittest.TestCase):
         }
         rows[3]["detail"].pop("sourceKey")
         counts = dealer_source_counts(rows, "자사")
-        self.assertEqual({"active": 3, "direct": 1, "own_direct": 0, "own_brokered": 1, "name_variants": 1},
+        self.assertEqual({"active": 3, "direct": 1, "own_direct": 0, "own_brokered": 1, "name_variants": 1, "collected_own": 0},
                          counts["carmodoo:jym"])
         self.assertEqual(1, counts["unattributed"]["own_direct"])
         self.assertEqual({}, trade_details(rows[1]["detail"], "자사"))
+
+    def test_collector_match_is_revalidated_against_the_current_listing(self):
+        vehicle = dict(
+            carNumber="12가3456", isActive=True, agency="더베스트 자동차", detailPageNum="12345678",
+            detail=dict(tradeType="매매알선", sellingDealer="더베스트자동차", registerNumber="12345678",
+                        presentationNumber="등록-123", ownDealer="더베스트자동차"),
+        )
+
+        def count(current):
+            return dealer_source_counts({1: current}, "더베스트자동차").get("unattributed", {}).get("collected_own", 0)
+
+        self.assertEqual(1, count(vehicle))
+        for change in (dict(isActive=False), dict(agency="더베스트자동차2"), dict(detailPageNum="98765432")):
+            self.assertEqual(0, count(dict(vehicle, **change)))
+        for change in (dict(tradeType=None), dict(presentationNumber="-"), dict(ownDealer=None), dict(sellingDealer="타사")):
+            self.assertEqual(0, count(dict(vehicle, detail=dict(vehicle["detail"], **change))))
+        self.assertEqual({}, trade_details(vehicle["detail"], "더베스트자동차"))
 
     def test_missing_business_details_stop_publication(self):
         for key in ("name", "address", "phone", "association", "associationAddress", "associationPhone", "agent", "card"):

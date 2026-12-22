@@ -15,7 +15,7 @@ interface CarRepository {
 
     suspend fun saveAll(cars: List<Car>)
 
-    /** Only update the options and liens of the same, still active listing. */
+    /** Refresh options, liens and dealer attribution for the same, still active listing. */
     suspend fun refreshDisclosures(car: Car, observed: CarDetail): Boolean
 
     suspend fun saveCollectedDetails(cars: List<Car>) = saveAll(cars)

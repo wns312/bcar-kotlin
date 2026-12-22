@@ -189,7 +189,7 @@ internal class DynamoDbDraftReconciler(
     private fun update(before: DraftItem, next: Car, keepDetail: Boolean = false) {
         val fields = if (next.isActive) draftFields else draftFields + assignmentFields
         val values = mutableMapOf<String, AttributeValue>()
-        val condition = fields.joinToString(" AND ") { field ->
+        var condition = fields.joinToString(" AND ") { field ->
             val old = before[field]
             if (old == null) {
                 "attribute_not_exists(#$field)"
@@ -218,6 +218,26 @@ internal class DynamoDbDraftReconciler(
         if (clearDetail) {
             remove += "#detail"
             names["#detail"] = "detail"
+        } else if (before["agency"] != after["agency"]) {
+            // DynamoDB rejects a nested REMOVE when no detail exists. Only read the marker on transfers.
+            val marked = client
+                .getItem {
+                    it
+                        .tableName(table)
+                        .key(mapOf("carNumber" to before.getValue("carNumber")))
+                        .consistentRead(true)
+                        .projectionExpression("#detail.ownDealer")
+                        .expressionAttributeNames(mapOf("#detail" to "detail"))
+                }.item()["detail"]
+                ?.m()
+                ?.containsKey("ownDealer") == true
+            names["#detail"] = "detail"
+            if (marked) {
+                condition += " AND attribute_exists(#detail.ownDealer)"
+                remove += "#detail.ownDealer"
+            } else {
+                condition += " AND attribute_not_exists(#detail.ownDealer)"
+            }
         }
         val expression = "SET " + set.joinToString() + if (remove.isEmpty()) "" else " REMOVE " + remove.joinToString()
         client.updateItem {

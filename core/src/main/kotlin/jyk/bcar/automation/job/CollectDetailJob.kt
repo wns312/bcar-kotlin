@@ -4,6 +4,7 @@ import jyk.bcar.automation.job.result.CollectDetailResult
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.hasLeasePrice
+import jyk.bcar.domain.withDealerMatch
 import jyk.bcar.policy.DetailCollectionPolicy
 import jyk.bcar.port.DetailCarSource
 import jyk.bcar.port.DetailFallbackPaused
@@ -29,6 +30,7 @@ class CollectDetailJob(
     private val options: DetailCollectionOptions,
     private val policy: DetailCollectionPolicy,
     private val source: DetailCarSource,
+    private val ownDealer: String? = null,
 ) : AutomationJob<CollectDetailResult> {
     private val logger = LoggerFactory.getLogger(this::class.java)
 
@@ -145,7 +147,7 @@ class CollectDetailJob(
                 logger.info("월납입금 가격 제외: ${car.carNumber} ${car.price}만원 ${detail.modelYear} ${car.title}")
                 ParsedDetail.Excluded("리스 월납입금으로 보이는 가격")
             } else {
-                ParsedDetail.Ok(detail)
+                ParsedDetail.Ok(detail.withDealerMatch(car, ownDealer))
             }
         } catch (e: CancellationException) {
             throw e

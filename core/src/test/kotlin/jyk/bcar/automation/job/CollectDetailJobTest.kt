@@ -19,6 +19,50 @@ import kotlin.test.assertFailsWith
 
 class CollectDetailJobTest {
     @Test
+    fun attributesOnlyMatchingListingsOnCollectionAndRefreshWithoutRewritingTheMirror() = runTest {
+        val stock = draftCar("12가3456").copy(agency = "더베스트 자동차", detailPageNum = "12345678")
+        val mirror = carDetail().copy(
+            sourceKey = "carmodoo:jym",
+            registerNumber = stock.detailPageNum,
+            tradeType = "매매알선",
+            sellingDealer = "더베스트자동차",
+            disclosureCheckedAt = Instant.now(),
+        )
+        val old = stock.copy(
+            carNumber = "34나5678",
+            detailPageNum = "98765432",
+            detail = mirror.copy(
+                registerNumber = "98765432",
+                disclosureCheckedAt = null,
+            ),
+        )
+        val other = listOf("agency", "dealer", "registration", "presentation", "trade").map {
+            stock.copy(carNumber = it, agency = if (it == "agency") "더베스트자동차2" else stock.agency)
+        }
+        val cars = RecordingCars(listOf(stock, old) + other)
+        val source = DetailCarSource {
+            when (it.carNumber) {
+                "dealer" -> mirror.copy(sellingDealer = "(주)더베스트자동차")
+                "registration" -> mirror.copy(registerNumber = "00000000")
+                "presentation" -> mirror.copy(presentationNumber = "미확인")
+                "trade" -> mirror.copy(tradeType = null)
+                old.carNumber -> mirror.copy(registerNumber = it.detailPageNum, sourceKey = null)
+                else -> mirror
+            }
+        }
+        val options = DetailCollectionOptions(disclosureLimit = 1)
+        CollectDetailJob(cars, RecordingControl(), options, DetailCollectionPolicy(), source, "더베스트자동차").execute()
+        assertEquals(mirror.copy(ownDealer = "더베스트자동차"), cars.saved.first().detail)
+        assertEquals(5, cars.saved.count { it.detail?.ownDealer == null })
+        assertEquals(
+            "더베스트자동차",
+            cars.refreshed
+                .single()
+                .second.ownDealer,
+        )
+    }
+
+    @Test
     fun pausedFallbackLeavesUnresolvedListingsUntouchedAndContinuesOnAssignedSource() = runTest {
         val cars = RecordingCars(
             listOf(

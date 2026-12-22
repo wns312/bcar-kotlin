@@ -71,6 +71,27 @@ class DynamoDbDraftLocalTest {
     }
 
     @Test
+    fun dealerMatchRequiresTheSameDraftAndIsClearedOnConflictingEvidence() = withLocalTable { _, _, repository ->
+        val base = detail.copy(registerNumber = "12345678", presentationNumber = "2026-1")
+        val car = sampleDraft("12가3456").copy(agency = "예시상사", detailPageNum = base.registerNumber, detail = base)
+        val found = base.copy(ownDealer = car.agency, disclosureCheckedAt = Instant.now())
+        repository.saveAll(listOf(car))
+        assertEquals(false, repository.refreshDisclosures(car.copy(agency = "다른상사"), found))
+        assertEquals(true, repository.refreshDisclosures(car, found))
+        val matched = car.copy(detail = found)
+        assertEquals(matched, repository.findAll().single())
+        assertEquals(true, repository.refreshDisclosures(matched, found.copy(ownDealer = null, sellingDealer = "다른상사")))
+        assertEquals(found.copy(ownDealer = null), repository.findAll().single().detail)
+        repository.saveAll(listOf(matched))
+        val moved = car.copy(agency = "다른상사", detail = null)
+        repository.reconcileDrafts(mapOf(moved.carNumber to moved))
+        assertEquals(moved.copy(detail = found.copy(ownDealer = null)), repository.findAll().single())
+        repository.saveAll(listOf(car.copy(detail = null)))
+        repository.reconcileDrafts(mapOf(moved.carNumber to moved))
+        assertEquals(moved, repository.findAll().single())
+    }
+
+    @Test
     fun updatesOnlyCurrentDisclosuresAndRejectsStaleWrites() = withLocalTable { _, _, repository ->
         val saved = sampleDraft("vehicle").copy(detail = detail, assignedUserId = "owner", price = 1234)
         repository.saveAll(listOf(saved))

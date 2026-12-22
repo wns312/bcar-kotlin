@@ -90,6 +90,7 @@ class JobConfiguration {
             options,
             DetailCollectionPolicy(properties.detailMaxHops, properties.detailMaxIdleHops),
             CarmodooDetailCarSource.forShard(options.shard, options.shards, properties.detailSourceGateTable, source),
+            ownDealer = properties.ownDealer,
         )
     }
 

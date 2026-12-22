@@ -134,7 +134,8 @@ data class Car(
         fun reconcileDraft(old: Car?, fresh: Car?): Car? {
             if (fresh == null) return old?.takeIf { it.isActive }?.deactivate()
             val keptDetail = old?.detail?.takeIf { old.isActive && old.detailPageNum == fresh.detailPageNum }
-            return (old?.withDraftOf(fresh) ?: fresh).copy(isActive = true, detail = keptDetail).takeIf { it != old }
+            val detail = if (keptDetail?.ownDealer != null && old.agency != fresh.agency) keptDetail.copy(ownDealer = null) else keptDetail
+            return (old?.withDraftOf(fresh) ?: fresh).copy(isActive = true, detail = detail).takeIf { it != old }
         }
     }
 }
@@ -187,4 +188,21 @@ data class CarDetail(
     val options: List<String> = emptyList(),
     // Older rows may have defaulted unreadable lien values to false.
     val disclosureCheckedAt: Instant? = null,
+    // 원본 목록과 판매상사에서 동시에 확인한 자사 상호. 수집처의 매매유형은 별도 보존한다.
+    val ownDealer: String? = null,
 )
+
+fun CarDetail.withDealerMatch(car: Car, dealer: String?): CarDetail {
+    val name = dealer.orEmpty().filterNot(Char::isWhitespace)
+    val matched = name.isNotEmpty() &&
+        car.isActive &&
+        car.carNumber.isNotBlank() &&
+        car.detailPageNum.isNotEmpty() &&
+        car.detailPageNum.all { it in '0'..'9' } &&
+        registerNumber.trim() == car.detailPageNum &&
+        presentationNumber.any { it in '0'..'9' } &&
+        (tradeType == "매매알선" || tradeType == "직접매도") &&
+        car.agency.filterNot(Char::isWhitespace) == name &&
+        sellingDealer?.filterNot(Char::isWhitespace) == name
+    return copy(ownDealer = name.takeIf { matched })
+}

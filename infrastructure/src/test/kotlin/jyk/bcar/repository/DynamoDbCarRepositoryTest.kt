@@ -146,7 +146,11 @@ class DynamoDbCarRepositoryTest {
         val update = items[0].update()
         assertEquals("cars", update.tableName())
         assertEquals(car.detailPageNum, update.expressionAttributeValues().getValue(":listing").s())
-        assertEquals("isActive = :active AND detailPageNum = :listing AND attribute_not_exists(#detail)", update.conditionExpression())
+        assertEquals(car.agency, update.expressionAttributeValues().getValue(":agency").s())
+        assertEquals(
+            "isActive = :active AND detailPageNum = :listing AND agency = :agency AND attribute_not_exists(#detail)",
+            update.conditionExpression(),
+        )
         val queued = items[1].put()
         assertEquals("references", queued.tableName())
         assertEquals("asset-photo-queue:thebestcar", queued.item().getValue("listingId").s())

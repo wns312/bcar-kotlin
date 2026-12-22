@@ -14,7 +14,7 @@ import time
 from botocore.exceptions import BotoCoreError, ClientError
 
 from geo_attach_inspection_archives import connect_storage, object_reader
-from geo_disclosures import checked_liens, vehicle_options
+from geo_disclosures import checked_liens, own_dealer_match, vehicle_options
 from geo_thumbnails import CARD_DIR, approved_covers, card_routes, prepare_home
 from geo_approval_candidates import SOURCE, approved_group_members, listing_source
 from geo_preview_release import (
@@ -282,10 +282,13 @@ def dealer_source_counts(vehicles, business):
         source = listing_source(vehicle) if detail.get("sourceKey") else None
         row = totals.setdefault(source or "unattributed", {
             "active": 0, "direct": 0, "own_direct": 0, "own_brokered": 0, "name_variants": 0,
+            "collected_own": 0,
         })
         row["active"] += 1
         dealer = "".join(str(detail.get("sellingDealer") or "").split())
         matches = bool(name) and dealer == name
+        if detail.get("ownDealer") == name and own_dealer_match(vehicle, business):
+            row["collected_own"] += 1
         if detail.get("tradeType") == "직접매도":
             row["direct"] += 1
             row["own_direct"] += int(matches)

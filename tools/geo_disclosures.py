@@ -81,3 +81,19 @@ def checked_liens(detail, now):
         "hasSeizure": detail["hasSeizure"], "hasMortgage": detail["hasMortgage"],
         "disclosureCheckedAt": at.astimezone(timezone.utc).isoformat(),
     }
+
+
+def own_dealer_match(vehicle, business):
+    """Revalidate the collector's dealer match without inferring a public trade type."""
+    detail = vehicle.get("detail") or {}
+    name = "".join(business.split())
+    number = vehicle.get("detailPageNum")
+    return bool(
+        name and vehicle.get("isActive") is True and str(vehicle.get("carNumber") or "").strip()
+        and isinstance(number, str) and re.fullmatch("[0-9]+", number)
+        and (detail.get("registerNumber") or "").strip() == number
+        and re.search("[0-9]", detail.get("presentationNumber") or "")
+        and detail.get("tradeType") in ("직접매도", "매매알선")
+        and "".join((vehicle.get("agency") or "").split()) == name
+        and "".join((detail.get("sellingDealer") or "").split()) == name
+    )

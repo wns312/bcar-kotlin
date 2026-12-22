@@ -15,6 +15,7 @@ import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.CategoryTree
 import jyk.bcar.domain.UploadStatus
+import jyk.bcar.domain.withDealerMatch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -117,11 +118,20 @@ class DynamoDbCarRepository(
             ":active" to AttributeValue.fromBool(true),
             ":listing" to s(car.detailPageNum),
             ":old" to AttributeValue.fromM(detailToItem(old)),
+            ":agency" to s(car.agency),
             ":checked" to s(checked.toString()),
             ":options" to AttributeValue.fromL(observed.options.map(::s)),
         )
         val set = mutableListOf("#d.disclosureCheckedAt = :checked", "#d.#options = :options")
         val remove = mutableListOf<String>()
+        // A different mirror may have supplied the photos. Keep their source and the original trade fields.
+        val dealer = observed.ownDealer
+        if (dealer != null && old.withDealerMatch(car, dealer).ownDealer != null) {
+            set += "#d.ownDealer = :dealer"
+            values[":dealer"] = s(dealer)
+        } else if (old.ownDealer != null) {
+            remove += "#d.ownDealer"
+        }
         for ((field, flag) in listOf("hasSeizure" to observed.hasSeizure, "hasMortgage" to observed.hasMortgage)) {
             if (flag == null) {
                 remove.add("#d.$field")
@@ -137,7 +147,7 @@ class DynamoDbCarRepository(
                     .tableName(properties.carsTable)
                     .key(mapOf("carNumber" to s(car.carNumber)))
                     .updateExpression(update)
-                    .conditionExpression("isActive = :active AND detailPageNum = :listing AND #d = :old")
+                    .conditionExpression("isActive = :active AND detailPageNum = :listing AND agency = :agency AND #d = :old")
                     .expressionAttributeNames(mapOf("#d" to "detail", "#options" to "options"))
                     .expressionAttributeValues(values)
             }
@@ -213,12 +223,14 @@ class DynamoDbCarRepository(
                             .tableName(properties.carsTable)
                             .key(mapOf("carNumber" to s(car.carNumber)))
                             .updateExpression("SET #detail = :detail REMOVE detailError")
-                            .conditionExpression("isActive = :active AND detailPageNum = :listing AND attribute_not_exists(#detail)")
-                            .expressionAttributeNames(mapOf("#detail" to "detail"))
+                            .conditionExpression(
+                                "isActive = :active AND detailPageNum = :listing AND agency = :agency AND attribute_not_exists(#detail)",
+                            ).expressionAttributeNames(mapOf("#detail" to "detail"))
                             .expressionAttributeValues(
                                 mapOf(
                                     ":active" to AttributeValue.fromBool(true),
                                     ":listing" to s(car.detailPageNum),
+                                    ":agency" to s(car.agency),
                                     ":detail" to AttributeValue.fromM(detailToItem(detail)),
                                 ),
                             )
@@ -372,6 +384,7 @@ private fun detailToItem(detail: CarDetail): Map<String, AttributeValue> = build
     detail.sourceKey?.let { put("sourceKey", s(it)) }
     detail.tradeType?.let { put("tradeType", s(it)) }
     detail.sellingDealer?.let { put("sellingDealer", s(it)) }
+    detail.ownDealer?.let { put("ownDealer", s(it)) }
 }
 
 private fun itemToDetail(item: Map<String, AttributeValue>): CarDetail =
@@ -396,6 +409,7 @@ private fun itemToDetail(item: Map<String, AttributeValue>): CarDetail =
         sourceKey = item["sourceKey"]?.s(),
         tradeType = item["tradeType"]?.s(),
         sellingDealer = item["sellingDealer"]?.s(),
+        ownDealer = item["ownDealer"]?.s(),
     )
 
 private fun s(value: String): AttributeValue = AttributeValue.fromS(value)

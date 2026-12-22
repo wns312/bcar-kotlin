@@ -32,7 +32,7 @@ ORIGIN = "https://inventory.bcar-geo-inventory-review.pages.dev/"
 PHOTO_TYPES = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
 HASH = re.compile(r"[0-9a-f]{64}")
 SOURCE_ID = re.compile(r"[0-9]+")
-VEHICLE_FIELDS = "carNumber,detailPageNum,isActive,company,title,price,#d"
+VEHICLE_FIELDS = "carNumber,detailPageNum,isActive,agency,company,title,price,#d"
 REPORT_CACHE = "_geo-report-views.json"
 RELEASE_INPUT = "_geo-release-input.json"
 
