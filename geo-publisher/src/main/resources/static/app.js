@@ -218,6 +218,7 @@
     const savedView = isSavedView();
     const home = document.body.classList.contains('home-page');
     document.body.classList.toggle('saved', savedView);
+    if (searchForm) select('.saved-help').hidden = !savedView;
     for (const link of selectAll('.header-inner nav a')) {
       const active = !home && savedView === link.classList.contains('nav-saved');
       link.classList.toggle('current', active);
@@ -251,7 +252,7 @@
   function carCard(car) {
     const card = template.cloneNode(true);
     const keywords = [car.name, car.trim, car.body, car.fuel].join(' ');
-    Object.assign(card.dataset, {car: car.car, body: car.body, fuel: car.fuel, price: car.price, km: car.km, keywords});
+    Object.assign(card.dataset, {car: car.car, body: car.body, fuel: car.fuel, price: car.price, km: car.km, year: car.year ?? '', keywords});
     const link = card.querySelector('.card-link');
     link.href = new URL(car.car + '/', inventoryBase);
     link.setAttribute('aria-label', car.name + ' 상세 보기');
@@ -304,9 +305,7 @@
   }
 
   function inventoryCount(count) {
-    if (count >= 10000) return Math.floor(count / 10000) + '만+대';
-    if (count >= 1000) return Math.floor(count / 1000) + '천+대';
-    return count + '대';
+    return count.toLocaleString('ko-KR') + '대';
   }
 
   async function renderInventory() {
@@ -318,10 +317,12 @@
     const kind = query.get('kind') || '';
     const budget = query.get('budget') || '';
     const km = query.get('km') || '';
+    const year = query.get('year') || '';
     const sort = query.get('sort') || 'recent';
     select('#keyword').value = keyword;
     select('#budget').value = budget;
     select('#distance').value = km;
+    select('#year').value = year;
     select('#sort').value = sort;
     for (const chip of selectAll('[data-kind]')) {
       chip.setAttribute('aria-pressed', String(chip.dataset.kind === kind));
@@ -332,6 +333,7 @@
       && (!kind || kind === car.body || kind === car.fuel)
       && (!normalizedKeyword || normalize(car.keywords ?? [car.name, car.trim, car.body, car.fuel].join(' ')).includes(normalizedKeyword))
       && (!budget || Number(car.price) <= Number(budget))
+      && (!year || Number(car.year) >= Number(year))
       && (!km || Number(car.km) <= Number(km));
     const grid = select('#cards');
     const feedback = select('#inventory-feedback');
@@ -339,12 +341,13 @@
     const requested = Math.max(1, Math.floor(Number(query.get('page'))) || 1);
     let found;
     let current = 1;
-    const title = savedView ? '관심 매물' : '전체 매물';
+    const hasConditions = Boolean(keyword || kind || budget || km || year);
+    const title = savedView ? '관심 매물' : hasConditions ? '검색 결과' : '전체 매물';
     select('#list-title').textContent = title;
     feedback.hidden = true;
     try {
       if (pageSize) {
-        const filtered = keyword || kind || budget || km || savedView || sorted;
+        const filtered = hasConditions || savedView || sorted;
         if (filtered || requested > 1) {
           grid.hidden = true;
           select('#pagination').hidden = true;
@@ -390,13 +393,15 @@
     }
     feedback.hidden = true;
     grid.hidden = false;
-    const label = savedView ? found + '대' : inventoryCount(found);
+    const label = inventoryCount(found);
     select('#count').textContent = label;
-    resultsStatus.textContent = title + ' ' + label.replace('+대', ' 대 이상');
+    resultsStatus.textContent = title + ' ' + label;
     const criteria = [];
     if (keyword) criteria.push('검색어 “' + keyword + '”');
     if (budget) criteria.push(Number(budget).toLocaleString('ko-KR') + '만 원 이하');
     if (km) criteria.push(Number(km).toLocaleString('ko-KR') + 'km 이하');
+    if (year) criteria.push(year + '년식부터');
+    if (kind) criteria.push(kind === '전기' ? '전기차' : kind);
     const criteriaRow = select('#criteria');
     criteriaRow.hidden = !criteria.length;
     criteriaRow.replaceChildren();
@@ -407,15 +412,19 @@
       reset.type = 'button';
       reset.textContent = '조건 초기화';
       reset.addEventListener('click', () => {
-        updateQuery({q: '', budget: '', km: '', kind: ''});
+        updateQuery({q: '', budget: '', km: '', kind: '', year: ''});
         recordEvent('filter_reset');
       });
       criteriaRow.append(summary, reset);
     }
     select('#empty').hidden = found > 0;
     const noSaved = savedView && !saved.size;
-    select('#empty-title').textContent = noSaved ? '아직 저장한 매물이 없어요' : '조건에 맞는 매물이 없어요';
-    select('#empty-desc').textContent = noSaved ? '매물 사진의 하트를 누르면 여기에 모아 볼 수 있어요.' : '차종이나 검색 조건을 바꿔 다시 확인해 보세요.';
+    const withdrawn = savedView && saved.size && !hasConditions;
+    select('#empty-title').textContent = noSaved ? '아직 저장한 매물이 없습니다.'
+      : withdrawn ? '저장한 차 중 지금 볼 수 있는 매물이 없습니다.' : '조건에 맞는 매물이 없습니다.';
+    select('#empty-desc').textContent = noSaved ? '사진의 하트를 누르면 관심 매물에 저장됩니다.'
+      : withdrawn ? '' : '검색어나 조건을 바꿔 보세요.';
+    select('#empty-reset').textContent = withdrawn ? '다른 매물 보기' : '전체 매물 보기';
     paintNav();
     return found;
   }
@@ -462,7 +471,8 @@
       const found = await updateQuery({
         q: select('#keyword').value.trim(),
         budget: select('#budget').value,
-        km: select('#distance').value
+        km: select('#distance').value,
+        year: select('#year').value
       }, true);
       if (found === undefined) return;
       recordEvent('search_submit', undefined, found === 0 ? 'none' : found < 10 ? 'few' : 'many');
@@ -504,22 +514,55 @@
   let submitting = false;
 
   const consultSearch = select('#consult-search');
+  const selection = select('#consult-selection');
+  // Use the same retail prices as the cards, detail and public catalog. Never embed source prices in options.
+  function optionLabel(option) {
+    const {name, year, km, price} = option.dataset;
+    option.textContent = [year, price, name, km].filter(Boolean).join(' · ');
+  }
+
+  const detailPrice = select('.detail-price')?.textContent.trim();
+  const description = select('meta[name="description"]');
+  if (detailPrice && description) description.content = '판매가 ' + detailPrice + '. ' + description.content;
+  const cardPrices = new Map(initialCards.map(card => [card.dataset.car, card.querySelector('.price').textContent]));
+  for (const option of consultVehicle.options) {
+    if (!option.value) continue;
+    const price = currentListing ? detailPrice : cardPrices.get(option.value);
+    if (price) option.dataset.price = price;
+    optionLabel(option);
+  }
+
+  function showSelection() {
+    const option = consultVehicle.selectedOptions[0];
+    selection.hidden = !option?.value;
+    if (selection.hidden) return;
+    const {name, year, km, price} = option.dataset;
+    selection.querySelector('strong').textContent = name;
+    selection.querySelector('span').textContent = [year, price, km].filter(Boolean).join(' · ');
+    selection.querySelector('small').textContent = '매물번호 ' + option.value;
+  }
+
   function populateOptions(rows) {
     const text = normalize(consultSearch.value);
     let count = 0;
-    const options = [new Option('상담할 매물을 선택해 주세요', '')];
+    const options = [new Option('문의할 차를 선택해 주세요', '')];
     for (const car of rows) {
       if (text && !normalize(car.name + ' ' + car.car).includes(text)) continue;
       if (++count > 50) continue;
-      const option = new Option(car.name + ' · 매물번호 ' + car.car, car.car);
-      option.dataset.name = car.name;
+      const option = new Option('', car.car);
+      Object.assign(option.dataset, {
+        name: car.name, year: car.year ? car.year + '년식' : '연식 미확인',
+        price: car.price.toLocaleString('ko-KR') + '만 원', km: car.km.toLocaleString('ko-KR') + 'km'
+      });
+      optionLabel(option);
       options.push(option);
     }
     const selected = consultVehicle.value;
     consultVehicle.replaceChildren(...options);
     if (options.some(o => o.value === selected)) consultVehicle.value = selected;
+    showSelection();
     select('#consult-matches').textContent = count > 50
-      ? '검색 결과 ' + inventoryCount(count) + ' 중 50대 표시 · 매물번호로 좁혀 보세요.'
+      ? '검색 결과 ' + inventoryCount(count) + ' 중 50대만 표시됩니다. 차 이름을 더 입력해 주세요.'
       : '검색 결과 ' + inventoryCount(count);
   }
 
@@ -538,6 +581,7 @@
 
   consult.addEventListener('close', () => recordEvent('consultation_close'));
   consultVehicle.addEventListener('change', () => {
+    showSelection();
     if (consultVehicle.value) recordEvent('consultation_select', consultVehicle.value);
   });
   if (inbox) consultMessage.maxLength = 1500;
@@ -551,8 +595,9 @@
         consultContact?.setCustomValidity('');
         setConsultFeedback('');
         if (currentListing) consultVehicle.value = currentListing;
-        select('#consult-heading').textContent = '구매 상담';
-        select('.dialog-description').textContent = '상담할 매물을 고르고 궁금한 점을 적어 주세요.';
+        showSelection();
+        select('#consult-heading').textContent = currentListing ? '이 차 문의하기' : '구매 상담';
+        select('.dialog-description').hidden = true;
         consultForm.hidden = false;
         consultResult.hidden = true;
       }
@@ -616,6 +661,7 @@
     }
     select('#consult-heading').textContent = title;
     select('.dialog-description').textContent = description;
+    select('.dialog-description').hidden = false;
     consultForm.hidden = true;
     consultResult.hidden = false;
     if (consult.open) consultResult.querySelector('button').focus();
@@ -645,17 +691,22 @@
       if (!response.ok || !/^BCAR-[0-9A-F]{16}$/.test(result.receipt)) {
         if (result.error === 'unknown_listing') {
           recordEvent('consultation_failed', listingId, 'unavailable');
-          setConsultFeedback('현재 매물에 문의할 수 없습니다. 매물 목록에서 다시 선택해 주세요.');
+          lastAttempt = undefined;
+          setConsultFeedback('이 매물은 지금 문의할 수 없습니다. ');
+          const other = document.createElement('a');
+          other.href = select('.nav-inventory').href;
+          other.textContent = '다른 매물 보기';
+          consultFeedback.append(other);
           return;
         }
         throw new Error('Consultation receipt unavailable');
       }
       lastAttempt = undefined;
       consultForm.reset();
-      showConsultResult('상담이 접수되었습니다', 'BCAR가 남겨주신 연락처로 답변드립니다.', [['접수번호', result.receipt]]);
+      showConsultResult('문의가 접수됐습니다.', '입력하신 연락처로 답변드립니다.', [['접수번호', result.receipt]]);
     } catch {
       recordEvent('consultation_failed', listingId, 'unconfirmed');
-      setConsultFeedback('접수 결과를 확인하지 못했습니다. 같은 내용으로 다시 눌러 확인해 주세요.');
+      setConsultFeedback('접수 여부를 확인하지 못했습니다. 내용을 바꾸지 말고 ‘문의 보내기’를 다시 눌러 주세요.');
     } finally {
       submitting = consultSubmit.disabled = consultVehicle.disabled = consultMessage.readOnly = consultContact.readOnly = false;
     }

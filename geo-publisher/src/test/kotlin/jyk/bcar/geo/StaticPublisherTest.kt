@@ -132,21 +132,57 @@ class StaticPublisherTest {
     }
 
     @Test
-    fun `home and inventory round down large display counts but keep exact pagination and structured data`() {
+    fun `home and inventory display exact counts matching pagination and structured data`() {
         val catalog = CatalogProjector().project(CatalogInput(site, listOf(approved)))
         val json = jacksonObjectMapper()
-        val cases = mapOf(0 to "0", 999 to "999", 1_000 to "1천+", 9_999 to "9천+", 10_000 to "1만+", 20_045 to "2만+")
+        val cases = mapOf(0 to "0", 999 to "999", 1_000 to "1,000", 9_999 to "9,999", 10_000 to "10,000", 20_045 to "20,045")
         for ((count, label) in cases) {
             val listings = List(count) { catalog.listings.first().copy(id = "car${it.toString().padStart(5, '0')}") }
             val renderer = SiteRenderer(catalog.copy(listings = listings), json)
             val home = renderer.home()
             val inventory = renderer.inventory("../")
             assertTrue("전체 ${label}대</span>" in home)
-            if (count > 12) assertTrue("전체 ${label}대 보기" in home)
+            if (count > 12) assertTrue("전체 매물 보기" in home)
             assertTrue("""id="count">${label}대</span>""" in inventory)
             if (count > 24) assertTrue("""data-inventory-size="$count"""" in inventory)
             assertTrue(""""numberOfItems":$count,""" in inventory)
         }
+    }
+
+    @Test
+    fun `search uses model year rather than registration and never emits a source price in the description`() {
+        val one = approved.copy(modelYear = 2023)
+        val two = approved.copy(publicId = "car43x", modelYear = 2021, mileageKm = 41000)
+        val catalog = CatalogProjector().project(CatalogInput(site, listOf(one, two)))
+        val renderer = SiteRenderer(catalog, jacksonObjectMapper())
+        val pages = catalog.listings.map { Jsoup.parse(renderer.detail(it)) }
+        assertEquals(2, pages.map { it.title() }.distinct().size)
+        assertEquals("2023년식 현대 아반떼 · 38,200km | BCAR", pages.first().title())
+        val description = pages.first().select("meta[name=description]").attr("content")
+        assertTrue("2023년식 현대 아반떼" in description && "38,200km" in description && "2022년 7월" in description)
+        assertFalse("1,790" in description || "1790" in description || "점검기록부" in description)
+        val missing = Jsoup.parse(renderer.detail(catalog.listings.first().copy(modelYear = null)))
+        assertFalse("년식" in missing.title())
+        val detail = pages.first()
+        assertTrue(detail.select(".consult-picker[hidden] #consult-vehicle option").single().attr("value") == one.publicId)
+        assertTrue(detail.select("#consult-selection").isNotEmpty())
+        assertFalse("상담할 매물을 고르고" in detail.text())
+    }
+
+    @Test
+    fun `the search target includes the expanded finder and a public dealer heading is escaped`() {
+        val business = mapOf("name" to "더베스트자동차 <수원>")
+        val catalog = CatalogProjector().project(CatalogInput(site.copy(business = business), listOf(approved.copy(modelYear = 2023))))
+        val renderer = SiteRenderer(catalog, jacksonObjectMapper(), publicSite = true)
+        assertEquals(business["name"], Jsoup.parse(renderer.home()).select("#home-title").text())
+        val inventory = Jsoup.parse(renderer.inventory("../"))
+        assertTrue(inventory.select("#inventory #search-form #keyword").isNotEmpty())
+        assertEquals(listOf("1000", "1500", "2000", "3000"), inventory.select("#budget option").eachAttr("value").drop(1))
+        assertEquals(listOf("30000", "50000", "100000", "150000"), inventory.select("#distance option").eachAttr("value").drop(1))
+        assertEquals("2023", inventory.select("#year option").last()!!.attr("value"))
+        assertEquals("2023", inventory.select(".card").attr("data-year"))
+        assertFalse(inventory.select(".consult-picker").hasAttr("hidden"))
+        assertEquals("기본순", inventory.select("#sort option").first()!!.text())
     }
 
     @Test
@@ -208,7 +244,7 @@ class StaticPublisherTest {
         assertEquals(12, ids.distinct().size)
         assertEquals("car006", ids.first())
         assertFalse("car001" in ids || "최근 확인한 매물" in home)
-        assertTrue("매물 둘러보기" in home && "전체 32대 보기" in home)
+        assertTrue("매물 둘러보기" in home && "전체 32대</span>" in home)
         assertEquals(9, Regex("data-src=").findAll(home).count())
         assertTrue("<style>" in home && "pretendard.woff2" !in home)
         val first = listings
@@ -261,7 +297,7 @@ class StaticPublisherTest {
         assertTrue("차량 사진 준비 중" in output.resolve("cars/index.html").readText())
         assertTrue("차량 사진 준비 중" in detail)
         assertTrue("전체화면으로 보기\" disabled" in detail)
-        assertTrue("이 차량 구매 상담" in detail)
+        assertTrue("이 차 문의하기" in detail)
         assertFalse("data-photo-step" in detail || "\"image\":" in detail || "front.webp" in detail)
     }
 
@@ -295,10 +331,11 @@ class StaticPublisherTest {
 
         assertEquals(listOf("front.webp") + pages, files)
         val html = output.resolve("cars/car42x/index.html").readText()
-        assertTrue("성능·상태점검기록부" in html)
-        assertTrue(html.indexOf("차량 기본 정보") in 0 until html.indexOf("차량 옵션"))
-        assertTrue(html.indexOf("차량 옵션") in 0 until html.indexOf("성능·상태점검기록부"))
-        val reportSection = checkNotNull(Jsoup.parse(html).selectFirst("details#inspection-report[open][data-inspection-available]"))
+        val page = Jsoup.parse(html)
+        assertTrue("성능·상태점검기록부" in page.select("meta[name=description]").attr("content"))
+        val headings = page.select("main h2").map { it.ownText() }
+        assertEquals(listOf("차량 기본 정보", "차량 옵션", "성능·상태점검기록부"), headings.take(3))
+        val reportSection = checkNotNull(page.selectFirst("details#inspection-report[open][data-inspection-available]"))
         assertEquals(1, reportSection.select("summary").size)
         assertEquals(pages.size, reportSection.select(".inspection-pages img").size)
         assertTrue(reportSection.select("a, button, details details").isEmpty())
@@ -366,8 +403,8 @@ class StaticPublisherTest {
         main(arrayOf(catalogFile.toString(), photoDir.toString(), output.toString()))
 
         val detail = output.resolve("cars/car42x/index.html").readText()
-        assertTrue("현대 아반떼" in detail && "이 차량 구매 상담" in detail)
-        assertTrue("수원에서." in output.resolve("cars/index.html").readText())
+        assertTrue("현대 아반떼" in detail && "이 차 문의하기" in detail)
+        assertTrue("수원 중고차 찾기" in output.resolve("cars/index.html").readText())
         assertFalse("차량 소재지" in detail || "상담 가능 지역" in detail)
         for (file in listOf("index.html", "cars/index.html", "cars/car42x/index.html", "sitemap.xml")) {
             val content = output.resolve(file).readText()
@@ -393,7 +430,7 @@ class StaticPublisherTest {
             assertTrue(destinationAttribute in detail)
             assertTrue("value=\"${listing.id}\" data-name=" in detail)
             assertTrue("매물번호 ${listing.id}</option>" in detail)
-            assertTrue("name=\"message\"" in detail && "문의 남기기" in detail)
+            assertTrue("name=\"message\"" in detail && "문의 보내기" in detail)
             assertFalse("name=\"topic\"" in detail)
         }
 

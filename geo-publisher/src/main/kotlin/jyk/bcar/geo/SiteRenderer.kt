@@ -15,7 +15,7 @@ internal class SiteRenderer(
     private val publicSite: Boolean = false,
 ) {
     private val checkedTime = DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm").withZone(ZoneId.of("Asia/Seoul"))
-    private val templateNames = listOf("page", "home", "inventory", "card", "feature", "detail", "inspection-report")
+    private val templateNames = listOf("page", "home", "inventory", "card", "detail", "inspection-report")
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
     private val assetVersion = MessageDigest.getInstance("SHA-256").run {
         for (file in listOf("app.js", "styles.css")) resource("static/$file").use { update(it.readBytes()) }
@@ -32,11 +32,8 @@ internal class SiteRenderer(
         catalog.listings.firstOrNull { it.photos.isNotEmpty() }
     }
     private val paged = catalog.listings.size > INVENTORY_PAGE_SIZE
-    private val inventoryCount = when (val count = catalog.listings.size) {
-        in 0..999 -> count.toString()
-        in 1_000..9_999 -> "${count / 1_000}천+"
-        else -> "${count / 10_000}만+"
-    }
+    private val inventoryCount = number(catalog.listings.size)
+    private val dealer = if (publicSite) catalog.business["name"]?.takeIf { it.isNotBlank() } ?: "BCAR" else "BCAR"
     private val consultDisabled = if (catalog.listings.isEmpty()) " disabled" else ""
 
     // Keep the hero separate. Prefer a mix of models, then fill any remaining places in catalog order.
@@ -54,17 +51,18 @@ internal class SiteRenderer(
 
     fun home(): String {
         val base = "./"
-        val description = "BCAR에서 $SITE_LOCALITY 중고차의 가격, 차량 사진과 점검 정보를 확인하고 구매 상담을 남겨 보세요."
+        val description = "$SITE_LOCALITY $dealer 중고차 매물. 차량별 판매가, 연식, 주행거리와 점검 정보를 제공합니다."
         val contents = render(
             "home",
             base,
             mapOf(
                 "locality" to SITE_LOCALITY,
+                "dealer" to escape(dealer),
                 "homeFeature" to homeFeature(base),
                 "cards" to cards(homeListings(), base, home = true),
                 "total" to inventoryCount,
                 "allListings" to if (catalog.listings.size > HOME_CARD_COUNT) {
-                    """<a class="btn secondary home-all" href="${base}cars/#inventory">전체 ${inventoryCount}대 보기</a>"""
+                    """<a class="btn secondary home-all" href="${base}cars/#inventory">전체 매물 보기</a>"""
                 } else {
                     ""
                 },
@@ -75,7 +73,7 @@ internal class SiteRenderer(
         )
         return page(
             base,
-            "$SITE_LOCALITY 중고차 구매 상담",
+            "$dealer · $SITE_LOCALITY 중고차 매매",
             description,
             "",
             contents,
@@ -84,7 +82,10 @@ internal class SiteRenderer(
     }
 
     fun inventory(base: String): String {
-        val hero = if (catalog.sample) "assets/hero.webp" else featured?.photos?.firstOrNull()?.path
+        val years = catalog.listings
+            .mapNotNull { it.modelYear }
+            .distinct()
+            .sortedDescending()
         val contents = render(
             "inventory",
             base,
@@ -93,8 +94,9 @@ internal class SiteRenderer(
                 "count" to inventoryCount,
                 "locality" to SITE_LOCALITY,
                 "catalogLabel" to escapedCatalogLabel,
-                "heroArt" to heroArt(base, hero),
-                "featureLink" to (featured?.let { render("feature", base, vehicle(it, base)) } ?: ""),
+                "yearOptions" to years.joinToString("") { """<option value="$it">${it}년식부터</option>""" },
+                "sedanHidden" to if (catalog.listings.any { it.body == "세단" }) "" else " hidden",
+                "yearDisabled" to if (years.isEmpty()) " disabled" else "",
                 "initialEmpty" to if (catalog.listings.isEmpty()) "" else " hidden",
             ),
         )
@@ -105,7 +107,7 @@ internal class SiteRenderer(
         return page(
             base,
             title,
-            "${title}의 차량 사진, 가격과 주행거리를 비교해 보세요.",
+            "${dealer}의 $title ${inventoryCount}대. 차량명, 가격, 연식, 주행거리로 검색할 수 있습니다.",
             "cars/",
             contents,
             mapOf(
@@ -151,10 +153,21 @@ internal class SiteRenderer(
             )
             if (!catalog.sample && listing.photos.isNotEmpty()) put("image", listing.photos.map { canonical(it.path) })
         }
+        val year = listing.modelYear?.let { "${it}년식 " }.orEmpty()
+        val mileage = "${number(listing.mileageKm)}km"
+        val registered = listing.firstRegistration
+        val documents = if (listing.inspectionArchive != null || listing.inspectionReportPages.isNotEmpty()) {
+            "차량 사진과 성능·상태점검기록부"
+        } else {
+            "차량 사진과 기본 정보"
+        }
+        // Only the serving layer knows the selling price after the current margin is applied.
+        val description = "$SITE_LOCALITY 중고차 · $year${listing.name}, 주행거리 $mileage, " +
+            "최초 등록 ${registered.year}년 ${registered.monthValue}월. $documents."
         return page(
             base,
-            "${listing.name} 중고차",
-            "${listing.name}의 사진, 가격과 차량 제원을 확인하세요.",
+            "$year${listing.name} · $mileage",
+            description,
             listing.path,
             render("detail", base, values),
             product,
@@ -220,6 +233,7 @@ internal class SiteRenderer(
             }.trim(),
             "homeCurrent" to if (path.isEmpty()) " aria-current=\"page\"" else "",
             "consultSearch" to if (paged && detail == null) consultSearch else "",
+            "consultLocked" to if (detail != null) " hidden" else "",
             "consultOptions" to consultOptions(detail),
             "consultDisabled" to consultDisabled,
             "consultFormAttributes" to (
@@ -235,7 +249,7 @@ internal class SiteRenderer(
             } else {
                 ""
             },
-            "consultSubmit" to if (catalog.consultationInbox || catalog.consultationUrl != null) "문의 남기기" else "상담 내용 미리보기",
+            "consultSubmit" to if (catalog.consultationInbox || catalog.consultationUrl != null) "문의 보내기" else "상담 내용 미리보기",
             "business" to if (publicSite) businessDetails() else "",
             "footerNotice" to when {
                 catalog.sample -> "디자인 시안 · 차량 사진과 가격은 예시입니다."
@@ -269,16 +283,14 @@ internal class SiteRenderer(
     }
 
     private fun consultOptions(detail: PublicListing?): String = buildString {
-        if (detail == null) append("<option value=\"\">상담할 매물을 선택해 주세요</option>")
+        if (detail == null) append("<option value=\"\">문의할 차를 선택해 주세요</option>")
         for (listing in detail?.let(::listOf) ?: catalog.listings.take(INVENTORY_PAGE_SIZE)) {
             val name = escape(listing.name)
-            append("<option value=\"${listing.id}\" data-name=\"$name\">$name · 매물번호 ${listing.id}</option>")
+            val year = listing.modelYear?.let { "${it}년식" } ?: "연식 미확인"
+            val mileage = "${number(listing.mileageKm)}km"
+            append("""<option value="${listing.id}" data-name="$name" data-year="$year" data-km="$mileage">""")
+            append("$year · $mileage · $name · 매물번호 ${listing.id}</option>")
         }
-    }
-
-    private fun heroArt(base: String, path: String?): String {
-        val style = if (path == null) "" else " style=\"background-image:url('$base$path')\""
-        return "<div class=\"hero-art\" aria-hidden=\"true\"$style></div>"
     }
 
     private fun vehicle(
@@ -292,6 +304,7 @@ internal class SiteRenderer(
         "trim" to escape(listing.trim),
         "keywords" to escape("${listing.name} ${listing.trim} ${listing.body} ${listing.fuel}"),
         "priceRaw" to listing.priceManwon.toString(),
+        "modelYear" to listing.modelYear?.toString().orEmpty(),
         "price" to number(listing.priceManwon),
         "mileageRaw" to listing.mileageKm.toString(),
         "mileage" to number(listing.mileageKm),
@@ -450,7 +463,7 @@ internal class SiteRenderer(
             "제시신고번호" to listing.presentationNumber.orEmpty(),
             "압류" to listing.hasSeizure?.let { if (it) "있음" else "없음" }.orEmpty(),
             "저당" to listing.hasMortgage?.let { if (it) "있음" else "없음" }.orEmpty(),
-            "압류·저당 정보 기준" to listing.disclosureCheckedAt?.let { "매물 정보 ${checkedTime.format(it)}" }.orEmpty(),
+            "압류·저당 기준 시각" to listing.disclosureCheckedAt?.let { "${checkedTime.format(it)} (매물 정보 기준)" }.orEmpty(),
         ).filter { it.second.isNotBlank() }.joinToString("") { (name, value) -> "<div><dt>$name</dt><dd>${escape(value)}</dd></div>" }
     }
 
@@ -482,7 +495,7 @@ internal class SiteRenderer(
             """
             <label for="consult-contact">연락처</label>
             <input id="consult-contact" name="contact" type="text" maxlength="180" required placeholder="전화번호 또는 이메일">
-            <p class="dialog-note">BCAR는 입력한 연락처로 구매 상담에 답변드립니다.</p>
+            <p class="dialog-note">입력하신 전화번호나 이메일로 답변드립니다.</p>
             """.trimIndent()
         val placeholder = Regex("\\{\\{([a-zA-Z]+)}}")
 
