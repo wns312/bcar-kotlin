@@ -239,8 +239,14 @@ internal class CatalogProjector(
     private fun projectListing(input: ListingInput): PublicListing? {
         if (!input.active || !input.approvedForPublicDisplay) return null
         val id = input.publicId?.takeIf(publicIdPattern::matches) ?: return null
-        val manufacturer = input.manufacturer.nonBlank() ?: return null
-        val title = input.model.nonBlank() ?: return null
+        val sourceMake = input.manufacturer.nonBlank() ?: return null
+        val sourceTitle = input.model.nonBlank() ?: return null
+        // The feed sometimes splits this manufacturer at the space inside its alias.
+        val (manufacturer, title) = if (sourceMake == "신위안(제이스" && sourceTitle.startsWith("모빌리티) ")) {
+            "신위안(제이스 모빌리티)" to sourceTitle.substringAfter(' ').trimStart()
+        } else {
+            sourceMake to sourceTitle
+        }
         val (model, trim) = modelAndTrim(manufacturer, title, input.trim)
         val fuel = input.fuel.nonBlank() ?: return null
         val body = input.body.nonBlank() ?: return null

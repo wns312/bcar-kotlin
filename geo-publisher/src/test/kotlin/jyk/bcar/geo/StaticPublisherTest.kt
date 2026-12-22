@@ -230,6 +230,23 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `split manufacturer aliases keep the complete title and imported filter group`() {
+        val title = "이티밴 EV 밴 프로 2인승"
+        val make = "신위안(제이스 모빌리티)"
+        val rows = listOf(
+            approved.copy(manufacturer = "신위안(제이스", model = "모빌리티) $title"),
+            approved.copy(publicId = "car002", manufacturer = make, model = title),
+        )
+        val catalog = CatalogProjector().project(CatalogInput(site, rows))
+        for (car in catalog.listings) {
+            assertEquals(make, car.manufacturer)
+            assertEquals("imported", vehicleOrigin(car.manufacturer))
+            assertEquals(title, car.model)
+            assertEquals("$make $title", car.fullName)
+        }
+    }
+
+    @Test
     fun `inventory groups public makes and keeps exact model and trim on small catalogs`() {
         val rows = listOf(
             approved.copy(trim = "1.6 A & B"),
