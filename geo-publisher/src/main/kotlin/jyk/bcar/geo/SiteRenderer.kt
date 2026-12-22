@@ -242,7 +242,7 @@ internal class SiteRenderer(
         )
     }
 
-    fun detail(listing: PublicListing, inspectionBody: String? = null): String {
+    fun detail(listing: PublicListing, inspectionBody: String? = null, disclosurePath: String? = null): String {
         val base = "../../"
         val values = vehicle(listing, base) + mapOf(
             "specs" to specs(listing),
@@ -260,7 +260,7 @@ internal class SiteRenderer(
             } else {
                 ""
             },
-            "seller" to if (publicSite) sellerDetails(listing.seller) else "",
+            "seller" to if (publicSite) sellerDetails(checkNotNull(disclosurePath)) else "",
         )
         val url = canonical(listing.path)
         val product = buildMap<String, Any> {
@@ -311,7 +311,7 @@ internal class SiteRenderer(
     fun robots(): String = buildString {
         appendLine("User-agent: *")
         // Some crawlers stop at the first match. Put specific rules first.
-        for (path in listOf("/admin", "/staff", "/api/", "/reports/", "/_geo-")) {
+        for (path in listOf("/admin", "/staff", "/api/", "/reports/", "/cars/disclosures/", "/_geo-")) {
             appendLine("Disallow: $path")
         }
         appendLine("Allow: /")
@@ -553,9 +553,28 @@ internal class SiteRenderer(
             }.joinToString("", "<dl class=\"business-info\">", "</dl>")
     }
 
-    private fun sellerDetails(listingFields: Map<String, String>): String {
+    private fun sellerGroup(fields: List<Pair<String, String?>>): String {
+        val items = fields.joinToString("") { (label, value) ->
+            if (value.isNullOrBlank()) "" else "<div><dt>$label</dt><dd>${escape(value)}</dd></div>"
+        }
+        return if (items.isEmpty()) "" else "<dl>$items</dl>"
+    }
+
+    fun tradeDisclosure(seller: Map<String, String>): String {
+        val trade = seller.getValue("trade")
+        val dealer = seller["ownerDealer"]?.takeIf { trade == "매매알선" }
+        val rows = sellerGroup(listOf("매매유형" to trade, "판매상사" to dealer))
+        return """
+            <!doctype html>
+            <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta name="robots" content="noindex,nofollow,nosnippet"><title>매매 정보</title>
+            <link rel="stylesheet" href="../../styles.css"></head>
+            <body class="seller disclosure">$rows</body></html>
+            """.trimIndent()
+    }
+
+    private fun sellerDetails(disclosurePath: String): String {
         val shared = catalog.business
-        val trade = listingFields["trade"]
         val groups = listOf(
             listOf("매매종사원" to shared["agent"], "사원증번호" to shared["card"]),
             listOf("소속 상사" to shared["name"], "상사 전화" to shared["phone"], "상사 주소" to shared["address"]),
@@ -564,18 +583,13 @@ internal class SiteRenderer(
                 "조합 전화" to shared["associationPhone"],
                 "조합 주소" to shared["associationAddress"],
             ),
-            listOf("매매유형" to trade, "판매상사" to listingFields["ownerDealer"]?.takeIf { trade == "매매알선" }),
         )
-        val rows = groups.joinToString("") { fields ->
-            val items = fields.joinToString("") { (label, value) ->
-                if (value.isNullOrBlank()) "" else "<div><dt>$label</dt><dd>${escape(value)}</dd></div>"
-            }
-            if (items.isEmpty()) "" else "<dl>$items</dl>"
-        }
-        if (rows.isEmpty()) return ""
+        val rows = groups.joinToString("", transform = ::sellerGroup)
         return """
             <section class="seller" aria-labelledby="seller-title"><h2 id="seller-title">판매자 정보</h2>
-            $rows</section>
+            $rows<div data-nosnippet>
+              <iframe class="trade-info" title="매매 정보" src="../../$disclosurePath" sandbox="allow-same-origin"></iframe>
+            </div></section>
             """.trimIndent()
     }
 

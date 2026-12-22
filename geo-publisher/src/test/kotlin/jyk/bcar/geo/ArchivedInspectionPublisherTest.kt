@@ -12,6 +12,7 @@ import java.util.HexFormat
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.io.path.exists
+import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.readText
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -232,7 +233,8 @@ class ArchivedInspectionPublisherTest {
                     hasSeizure = true,
                     hasMortgage = false,
                     seller = when (index) {
-                        0 -> mapOf("trade" to "매매알선", "ownerDealer" to "소유상사", "agent" to "이전 담당자")
+                        0 -> mapOf("trade" to "매매알선", "ownerDealer" to "소유상사 <본점> & 지점", "agent" to "이전 담당자")
+                        3 -> mapOf("trade" to "매매알선", "ownerDealer" to "보류상사")
                         4 -> emptyMap()
                         5 -> mapOf("trade" to "매매알선", "ownerDealer" to " ")
                         else -> mapOf("trade" to "직접매도")
@@ -252,22 +254,33 @@ class ArchivedInspectionPublisherTest {
             }
         }
         assertEquals(2, publisher.write(catalog, output, setOf("car101")))
+        assertEquals(2, output.resolve("cars/disclosures").listDirectoryEntries().size)
+        assertContains(output.resolve("robots.txt").readText(), "Disallow: /cars/disclosures/")
+        assertFalse("disclosures/" in output.resolve("sitemap.xml").readText())
         for (index in 0..1) {
-            val detail = Jsoup.parse(output.resolve("cars/car10$index/index.html").readText())
+            val html = output.resolve("cars/car10$index/index.html").readText()
+            assertTrue(listOf("매매유형", "직접매도", "매매알선", "소유상사", "판매상사").none { it in html })
+            val detail = Jsoup.parse(html)
             assertEquals("보관된 점검 결과", detail.select("#inspection-report article").text())
             assertEquals(index == 0, output.resolve("reports/car10$index/index.html").exists())
             assertContains(detail.select("footer").text(), "test@example.org")
             val seller = detail.select(".seller").text()
             for (shared in listOf("가상 상사", "예시조합", "공통담당자", "A-0001")) assertContains(seller, shared)
             assertFalse("이전 담당자" in seller)
-            assertEquals(index == 0, "매매알선" in seller)
-            assertEquals(index == 0, "소유상사" in seller)
             assertContains(seller, "소속 상사 가상 상사")
             assertTrue(detail.select("#inspection-report + .seller").isNotEmpty())
             assertTrue(detail.select(".seller details, .seller [hidden], .seller [aria-hidden], .seller button").isEmpty())
-            val trade = detail.select(".seller dl:has(dt:containsOwn(매매유형))")
-            assertEquals(if (index == 0) "매매유형 매매알선 판매상사 소유상사" else "매매유형 직접매도", trade.text())
-            assertFalse("판매상사 가상 상사" in seller)
+            val frame = detail.select(".seller [data-nosnippet] iframe").single()
+            assertEquals("allow-same-origin", frame.attr("sandbox"))
+            assertEquals("매매 정보", frame.attr("title"))
+            val document = output.resolve("cars/car10$index").resolve(frame.attr("src")).readText()
+            val key = hash("text/html; charset=utf-8\u0000$document".encodeToByteArray())
+            assertEquals("../../cars/disclosures/$key.html", frame.attr("src"))
+            val sale = Jsoup.parse(document)
+            assertEquals("noindex,nofollow,nosnippet", sale.select("meta[name=robots]").attr("content"))
+            val expected = if (index == 0) "매매유형 매매알선 판매상사 소유상사 <본점> & 지점" else "매매유형 직접매도"
+            assertEquals(expected, sale.select(".disclosure dl").text())
+            assertTrue(sale.select("script, iframe, [hidden]").isEmpty())
             assertTrue(detail.select(".seller script").isEmpty())
             assertContains(detail.select(".spec-table").text(), "제시-1234")
             assertContains(detail.select(".spec-table").text(), "12가3456")
@@ -302,16 +315,19 @@ class ArchivedInspectionPublisherTest {
         )
         val held = directory.resolve("held")
         assertEquals(0, publisher.write(catalog.copy(listings = missing), held))
+        assertFalse(held.resolve("cars/disclosures").exists())
         assertEquals("[]", held.resolve("_geo-listings.json").readText())
         val paged = directory.resolve("paged")
         val additional = (1..INVENTORY_PAGE_SIZE).map { catalog.listings.first().copy(id = "extra$it") }
         val expanded = catalog.copy(listings = catalog.listings + additional)
         val pinned = additional.map { it.id }.toSet() + "car101"
         assertEquals(INVENTORY_PAGE_SIZE + 2, publisher.write(expanded, paged, pinned))
+        assertEquals(2, paged.resolve("cars/disclosures").listDirectoryEntries().size)
         for (path in listOf("cars/catalog.json", "cars/pages/2.json")) {
             val rows = paged.resolve(path).readText()
             assertContains(rows, "extra$INVENTORY_PAGE_SIZE")
             assertContains(rows, "\"year\":2022")
+            assertFalse("직접매도" in rows || "매매알선" in rows || "소유상사" in rows)
             for (index in 2..5) assertFalse("car10$index" in rows)
         }
         assertFalse(output.resolve("reports/car100/inspection.html").exists())

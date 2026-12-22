@@ -243,6 +243,24 @@
     else if (link.pathname === '/cars/') recordEvent('navigation', currentListing, link.matches('.nav-saved') ? 'saved' : 'inventory');
     else if (link.pathname === '/' && !link.hash) recordEvent('navigation', currentListing, 'home');
   });
+  const tradeInfo = select('.seller iframe.trade-info');
+  if (tradeInfo) {
+    // The frame loads without JavaScript. Fit wrapped dealer names after both documents load.
+    window.addEventListener('load', () => {
+      const rows = tradeInfo.contentDocument?.querySelector('.disclosure dl');
+      if (!rows) {
+        const retry = document.createElement('a');
+        retry.href = location.href;
+        retry.textContent = '매매 정보를 불러오지 못했습니다. 페이지 다시 불러오기';
+        tradeInfo.replaceWith(retry);
+        return;
+      }
+      const fit = () => { tradeInfo.style.height = Math.ceil(rows.getBoundingClientRect().height) + 'px'; };
+      fit();
+      if ('ResizeObserver' in window) new ResizeObserver(fit).observe(rows);
+    }, { once: true });
+  }
+
   const inspection = select('[data-inspection-available]');
   let wasOpen = inspection?.open;
   inspection?.addEventListener('toggle', () => {

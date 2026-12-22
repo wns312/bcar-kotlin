@@ -194,6 +194,7 @@ test("production routes use only the approved release and restrict admin access"
   const path = `/photos/${approved}.jpg`;
   const report = "reports/v" + "a".repeat(21) + "/index.html";
   const viewer = digest("verified ZIP viewer");
+  const disclosure = "cars/disclosures/" + digest("seller") + ".html";
   try {
     const bucket = await production.getR2Bucket("GEO_PUBLIC_BUCKET");
     const database = (await production.getBindings<{ GEO_DB: D1Database }>()).GEO_DB;
@@ -220,7 +221,7 @@ test("production routes use only the approved release and restrict admin access"
         ["cars/v" + "a".repeat(21) + "/index.html"]: await upload("vehicle"),
         "admin/index.html": await upload("consultation inbox"),
         "_geo-listings.json": await upload(JSON.stringify([listing])),
-        ...(showPhoto ? { [path.slice(1)]: approved, [report]: viewer } : {}),
+        ...(showPhoto ? { [path.slice(1)]: approved, [report]: viewer, [disclosure]: await upload("seller") } : {}),
       });
       const grouped = Map.groupBy(entries, ([name]) => digest(name).slice(0, 2));
       const routes = Object.fromEntries(await Promise.all([...grouped].map(async ([key, group]) =>
@@ -263,6 +264,10 @@ test("production routes use only the approved release and restrict admin access"
     assert.equal(view.headers.get("X-Robots-Tag"), "noindex, nofollow");
     assert.match(view.headers.get("Content-Type")!, /text\/html/);
     assert.equal(view.headers.get("Cache-Control"), "private, no-store");
+    const disclosureResponse = await production.dispatchFetch(host + "/" + disclosure);
+    assert.equal(await disclosureResponse.text(), "seller");
+    assert.equal(disclosureResponse.headers.get("X-Robots-Tag"), "noindex, nofollow");
+    assert.equal(disclosureResponse.headers.get("Cache-Control"), "private, no-store");
     for (const file of ["original.html", "view.html", "inspection.zip"]) {
       assert.equal((await production.dispatchFetch(host + "/" + report.replace("index.html", file))).status, 404);
     }
@@ -431,6 +436,7 @@ test("production routes use only the approved release and restrict admin access"
     const inbox = await production.dispatchFetch(host + "/api/admin/consultations", { headers: adminHeaders });
     assert.equal((await inbox.json() as { consultations: unknown[] }).consultations.length, 1);
     await switchRelease(false);
+    assert.equal((await production.dispatchFetch(host + "/" + disclosure)).status, 404);
     assert.equal((await production.dispatchFetch(host + path)).status, 404);
     assert.equal((await production.dispatchFetch(host + "/" + report)).status, 404);
   } finally {
@@ -1144,7 +1150,9 @@ test("admin detail uses time-specific private history and only that listing's ph
     '<body><header class="site-header"></header><main><h1>' + title + '</h1>' + detailPage() +
     '<div class="detail-visual"><img class="vehicle-image" src="../../photos/' + file + '.jpg"></div>' +
     '<button data-consult>구매 상담</button><dialog>신청</dialog></main></body></html>';
-  const first = await store(page("초기 정보",photo));
+  const sale = await store('<body class="seller disclosure"><dl><div><dt>판매상사</dt><dd>이전 상사</dd></div></dl></body>');
+  const frame = '<iframe class="trade-info" src="../../cars/disclosures/' + sale + '.html"></iframe>';
+  const first = await store(page("초기 정보" + frame,photo));
   const second = await store(page("수정 정보",photo2));
   const archive = await store(JSON.stringify({[id]: [[2000,first],[4000,second]]}));
   const history = {since:1000, partitions:{[part]:archive}};
@@ -1170,6 +1178,9 @@ test("admin detail uses time-specific private history and only that listing's ph
   assert.match(response.headers.get("Cache-Control")!, /no-store/);
   const html = await response.text();
   assert.match(html,/초기 정보/);
+  assert.match(html,/판매상사.*이전 상사/);
+  assert.doesNotMatch(html,/<iframe/);
+  assert.doesNotMatch(await (await read(endpoint)).text(),/이전 상사/);
   assert.match(html,/공개 종료/);
   assert.match(html,/2,060/);
   assert.match(html,/photo=0/);

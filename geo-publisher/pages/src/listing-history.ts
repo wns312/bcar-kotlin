@@ -108,6 +108,14 @@ export async function listingHistory(request: Request, bucket: R2Bucket) {
     .on("link[rel=stylesheet]", {element(el) { el.setAttribute("href", "/styles.css"); }})
     .on('meta[name="robots"]', {element(el) { el.setAttribute("content","noindex,nofollow"); }})
     .on(".site-header", {element(el) { el.replace(banner, {html:true}); }})
+    // Archive CSP blocks frames. Use only the immutable disclosure pinned in this detail.
+    .on("iframe.trade-info", {async element(el) {
+      const key = /^\.\.\/\.\.\/cars\/disclosures\/([a-f0-9]{64})\.html$/.exec(el.getAttribute("src") ?? "")?.[1];
+      const document = key ? await (await object(bucket, key)).text() : "";
+      const rows = document.match(/<dl>.*?<\/dl>/s)?.[0];
+      if (rows) el.replace(rows, {html:true});
+      else el.replace("보관된 매매 정보를 확인할 수 없습니다.");
+    }})
     .on(".detail-visual", {element(el) { el.setInnerContent(gallery, {html:true}); }})
     .transform(priced);
 }

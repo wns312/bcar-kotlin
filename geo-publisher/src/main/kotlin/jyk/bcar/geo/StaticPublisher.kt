@@ -72,7 +72,19 @@ internal class StaticPublisher(
                         require(HexFormat.of().formatHex(digest.digest()) == page.sha256) { "Inspection page integrity check failed" }
                     }
                 }
-                writeText(stage, "${listing.path}index.html", details.detail(listing, body))
+                val disclosurePath = if (publicR2) {
+                    val html = details.tradeDisclosure(listing.seller)
+                    // Match geo_preview_release.fingerprint so staff can retrieve the exact
+                    // document pinned by an archived detail, even after a dealer changes.
+                    val bytes = "text/html; charset=utf-8\u0000$html".encodeToByteArray()
+                    val key = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+                    val path = "cars/disclosures/$key.html"
+                    if (!Files.exists(stage.resolve(path))) writeText(stage, path, html)
+                    path
+                } else {
+                    null
+                }
+                writeText(stage, "${listing.path}index.html", details.detail(listing, body, disclosurePath))
                 return true
             }
 
