@@ -234,16 +234,8 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
   letter-spacing: -.06em;
 }
 
-.home-copy p {
-  max-width: 340px;
-  margin: 10px 0 24px;
-  color: var(--muted);
-  font-size: clamp(15px,1.4vw,18px);
-  line-height: 1.62;
-  word-break: keep-all;
-}
-
 .home-actions {
+  margin-top: 24px;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -1138,6 +1130,24 @@ footer p span {
 .listing-reference strong {
   margin-left: 3px;
   color: var(--ink);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  user-select: all;
+}
+
+.copy-number {
+  margin-left: 4px;
+  padding: 5px 10px;
+  background: #f4f6f8;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--navy);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.copy-number:hover {
+  background: #e9edf1;
 }
 
 .detail-price {

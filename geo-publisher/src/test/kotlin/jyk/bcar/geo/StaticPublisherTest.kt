@@ -170,11 +170,14 @@ class StaticPublisherTest {
     }
 
     @Test
-    fun `the search target includes the expanded finder and a public dealer heading is escaped`() {
+    fun `the search target includes the expanded finder and the dealer is retained in SEO`() {
         val business = mapOf("name" to "더베스트자동차 <수원>")
         val catalog = CatalogProjector().project(CatalogInput(site.copy(business = business), listOf(approved.copy(modelYear = 2023))))
         val renderer = SiteRenderer(catalog, jacksonObjectMapper(), publicSite = true)
-        assertEquals(business["name"], Jsoup.parse(renderer.home()).select("#home-title").text())
+        val home = Jsoup.parse(renderer.home())
+        assertEquals("BCar 중고차", home.select("#home-title").text())
+        assertFalse("수원" in home.select(".home-copy").text())
+        assertEquals("BCar 중고차 매매 | 수원 더베스트자동차 <수원>", home.title())
         val inventory = Jsoup.parse(renderer.inventory("../"))
         assertTrue(inventory.select("#inventory #search-form #keyword").isNotEmpty())
         assertEquals(listOf("1000", "1500", "2000", "3000"), inventory.select("#budget option").eachAttr("value").drop(1))
@@ -186,10 +189,34 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `listing numbers keep original routes and consultation IDs and hide archived listings from public pages`() {
+        val projector = CatalogProjector()
+        val input = CatalogInput(
+            site.copy(baseUrl = "https://example.test/", consultationInbox = true),
+            listOf(approved),
+            listingNumbers = mapOf("car42x" to "4827316", "hidden1" to "1234567"),
+        )
+        val output = directory.resolve("numbered")
+        StaticPublisher(jacksonObjectMapper()) { byteArrayOf(1).inputStream() }.write(projector.project(input), output)
+        val page = output.resolve("cars/car42x/index.html").readText()
+        val detail = Jsoup.parse(page)
+        assertEquals("482-7316", detail.select(".listing-reference strong").text())
+        assertEquals("4827316", detail.select(".copy-number").attr("data-number"))
+        assertEquals("car42x", detail.select("#consult-vehicle option").attr("value"))
+        assertEquals("4827316", detail.select("#consult-vehicle option").attr("data-number"))
+        assertFalse("hidden1" in page || "1234567" in page)
+        assertTrue("1234567" in output.resolve("admin/index.html").readText())
+        for (bad in listOf(mapOf("hidden1" to "1234567"), input.listingNumbers + ("hidden1" to "4827316"))) {
+            assertFailsWith<IllegalArgumentException> { projector.project(input.copy(listingNumbers = bad)) }
+        }
+    }
+
+    @Test
     fun `inventory embeds only first page and limits the searchable file to public fields`() {
         val candidates = (1..49).map { approved.copy(publicId = "car" + it.toString().padStart(3, '0')) } +
             approved.copy(publicId = "hidden1", active = false)
-        val catalog = CatalogProjector().project(CatalogInput(site, candidates))
+        val numbers = candidates.mapIndexed { index, car -> car.publicId!! to (1000000 + index).toString() }.toMap()
+        val catalog = CatalogProjector().project(CatalogInput(site, candidates, listingNumbers = numbers))
         val output = directory.resolve("paged")
         val json = jacksonObjectMapper()
         StaticPublisher(json) { byteArrayOf(1).inputStream() }.write(catalog, output)
@@ -201,7 +228,9 @@ class StaticPublisherTest {
         assertTrue("loading=\"lazy\"" in inventory && "consult-search" in home)
         val rows = json.readTree(output.resolve("cars/catalog.json").readText())
         assertEquals(49, rows.size())
-        val publicFields = setOf("car", "name", "trim", "body", "fuel", "year", "price", "km", "photo")
+        assertEquals("1000048", rows[48]["number"].asText())
+        assertFalse("hidden1" in rows.toString())
+        val publicFields = setOf("car", "number", "name", "trim", "body", "fuel", "year", "price", "km", "photo")
         assertEquals(publicFields, rows[0].fieldNames().asSequence().toSet())
         assertEquals(24, json.readTree(output.resolve("cars/pages/2.json").readText()).size())
         assertEquals("car049", json.readTree(output.resolve("cars/pages/3.json").readText())[0]["car"].asText())
@@ -404,7 +433,7 @@ class StaticPublisherTest {
 
         val detail = output.resolve("cars/car42x/index.html").readText()
         assertTrue("현대 아반떼" in detail && "이 차 문의하기" in detail)
-        assertTrue("수원 중고차 찾기" in output.resolve("cars/index.html").readText())
+        assertEquals("중고차 찾기", Jsoup.parse(output.resolve("cars/index.html").readText()).select(".finder-title").text())
         assertFalse("차량 소재지" in detail || "상담 가능 지역" in detail)
         for (file in listOf("index.html", "cars/index.html", "cars/car42x/index.html", "sitemap.xml")) {
             val content = output.resolve(file).readText()

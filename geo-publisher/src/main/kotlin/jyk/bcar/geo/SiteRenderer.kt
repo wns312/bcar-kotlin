@@ -23,7 +23,7 @@ internal class SiteRenderer(
     }
     private val escapedCatalogLabel = when {
         catalog.sample -> "디자인 시안 · 예시 매물"
-        publicSite -> "BCAR MOTORS"
+        publicSite -> SITE_NAME
         else -> "공개 검토본"
     }
     private val featured = if (catalog.sample) {
@@ -56,8 +56,7 @@ internal class SiteRenderer(
             "home",
             base,
             mapOf(
-                "locality" to SITE_LOCALITY,
-                "dealer" to escape(dealer),
+                "siteName" to SITE_NAME,
                 "homeFeature" to homeFeature(base),
                 "cards" to cards(homeListings(), base, home = true),
                 "total" to inventoryCount,
@@ -73,11 +72,11 @@ internal class SiteRenderer(
         )
         return page(
             base,
-            "$dealer · $SITE_LOCALITY 중고차 매매",
+            "$SITE_NAME 매매 | $SITE_LOCALITY $dealer",
             description,
             "",
             contents,
-            mapOf("@type" to "WebSite", "name" to "BCAR", "url" to canonical(""), "description" to description),
+            mapOf("@type" to "WebSite", "name" to SITE_NAME, "url" to canonical(""), "description" to description),
         )
     }
 
@@ -92,7 +91,6 @@ internal class SiteRenderer(
             mapOf(
                 "cards" to cards(catalog.listings.take(INVENTORY_PAGE_SIZE), base),
                 "count" to inventoryCount,
-                "locality" to SITE_LOCALITY,
                 "catalogLabel" to escapedCatalogLabel,
                 "yearOptions" to years.joinToString("") { """<option value="$it">${it}년식부터</option>""" },
                 "sedanHidden" to if (catalog.listings.any { it.body == "세단" }) "" else " hidden",
@@ -215,7 +213,7 @@ internal class SiteRenderer(
             } else {
                 """<link rel="stylesheet" href="${base}styles.css?v=$assetVersion">"""
             },
-            "pageTitle" to "${escape(title)} | BCAR",
+            "pageTitle" to if (path.isEmpty()) escape(title) else "${escape(title)} | BCAR",
             "description" to escape(description),
             "canonical" to escape(canonical(path)),
             "structuredData" to json.writeValueAsString(mapOf("@context" to "https://schema.org") + schema).replace("<", "\\u003c"),
@@ -282,14 +280,18 @@ internal class SiteRenderer(
             """.trimIndent()
     }
 
+    private fun displayNumber(listing: PublicListing): String =
+        catalog.listingNumbers[listing.id]?.let { it.take(3) + "-" + it.drop(3) } ?: listing.id
+
     private fun consultOptions(detail: PublicListing?): String = buildString {
         if (detail == null) append("<option value=\"\">문의할 차를 선택해 주세요</option>")
         for (listing in detail?.let(::listOf) ?: catalog.listings.take(INVENTORY_PAGE_SIZE)) {
             val name = escape(listing.name)
             val year = listing.modelYear?.let { "${it}년식" } ?: "연식 미확인"
             val mileage = "${number(listing.mileageKm)}km"
-            append("""<option value="${listing.id}" data-name="$name" data-year="$year" data-km="$mileage">""")
-            append("$year · $mileage · $name · 매물번호 ${listing.id}</option>")
+            val number = catalog.listingNumbers[listing.id].orEmpty()
+            append("""<option value="${listing.id}" data-name="$name" data-number="$number" data-year="$year" data-km="$mileage">""")
+            append("$year · $mileage · $name · 매물번호 ${displayNumber(listing)}</option>")
         }
     }
 
@@ -300,6 +302,8 @@ internal class SiteRenderer(
         deferred: Boolean = false,
     ): Map<String, String> = mapOf(
         "id" to listing.id,
+        "listingNumber" to catalog.listingNumbers[listing.id].orEmpty(),
+        "displayNumber" to displayNumber(listing),
         "name" to escape(listing.name),
         "trim" to escape(listing.trim),
         "keywords" to escape("${listing.name} ${listing.trim} ${listing.body} ${listing.fuel}"),
@@ -484,6 +488,7 @@ internal class SiteRenderer(
 
     private companion object {
         const val HOME_CARD_COUNT = 12
+        const val SITE_NAME = "BCar 중고차"
         const val SITE_LOCALITY = "수원"
         val consultSearch =
             """

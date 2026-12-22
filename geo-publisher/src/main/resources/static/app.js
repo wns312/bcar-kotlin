@@ -249,10 +249,17 @@
     });
   }
 
+  function matchesSearch(car, text) {
+    if (!text) return true;
+    if (/^[1-9]\d{2}-?\d{4}$/.test(text)) return car.number === text.replace('-', '');
+    if (text === car.car) return true;
+    return normalize(car.keywords ?? [car.name, car.trim, car.body, car.fuel].join(' ')).includes(text);
+  }
+
   function carCard(car) {
     const card = template.cloneNode(true);
     const keywords = [car.name, car.trim, car.body, car.fuel].join(' ');
-    Object.assign(card.dataset, {car: car.car, body: car.body, fuel: car.fuel, price: car.price, km: car.km, year: car.year ?? '', keywords});
+    Object.assign(card.dataset, {car: car.car, number: car.number || '', body: car.body, fuel: car.fuel, price: car.price, km: car.km, year: car.year ?? '', keywords});
     const link = card.querySelector('.card-link');
     link.href = new URL(car.car + '/', inventoryBase);
     link.setAttribute('aria-label', car.name + ' 상세 보기');
@@ -331,7 +338,7 @@
     const normalizedKeyword = normalize(keyword);
     const matches = car => (!savedView || saved.has(car.car))
       && (!kind || kind === car.body || kind === car.fuel)
-      && (!normalizedKeyword || normalize(car.keywords ?? [car.name, car.trim, car.body, car.fuel].join(' ')).includes(normalizedKeyword))
+      && matchesSearch(car, normalizedKeyword)
       && (!budget || Number(car.price) <= Number(budget))
       && (!year || Number(car.year) >= Number(year))
       && (!km || Number(car.km) <= Number(km));
@@ -516,9 +523,35 @@
   const consultSearch = select('#consult-search');
   const selection = select('#consult-selection');
   // Use the same retail prices as the cards, detail and public catalog. Never embed source prices in options.
+  function optionNumber(option) {
+    const digits = option.dataset.number;
+    return digits ? digits.slice(0, 3) + '-' + digits.slice(3) : option.value;
+  }
+
   function optionLabel(option) {
     const {name, year, km, price} = option.dataset;
-    option.textContent = [year, price, name, km].filter(Boolean).join(' · ');
+    option.textContent = [year, price, name, km, optionNumber(option)].filter(Boolean).join(' · ');
+  }
+
+  const copyNumber = select('.copy-number');
+  if (copyNumber?.dataset.number) {
+    copyNumber.hidden = false;
+    let resetCopy;
+    copyNumber.addEventListener('click', async () => {
+      clearTimeout(resetCopy);
+      try {
+        await navigator.clipboard.writeText(copyNumber.dataset.number);
+        copyNumber.textContent = '복사됨';
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(select('.listing-reference strong'));
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        copyNumber.textContent = '선택한 번호를 복사해 주세요';
+      }
+      resetCopy = setTimeout(() => { copyNumber.textContent = '복사'; }, 2800);
+    });
   }
 
   const detailPrice = select('.detail-price')?.textContent.trim();
@@ -539,7 +572,7 @@
     const {name, year, km, price} = option.dataset;
     selection.querySelector('strong').textContent = name;
     selection.querySelector('span').textContent = [year, price, km].filter(Boolean).join(' · ');
-    selection.querySelector('small').textContent = '매물번호 ' + option.value;
+    selection.querySelector('small').textContent = '매물번호 ' + optionNumber(option);
   }
 
   function populateOptions(rows) {
@@ -547,11 +580,11 @@
     let count = 0;
     const options = [new Option('문의할 차를 선택해 주세요', '')];
     for (const car of rows) {
-      if (text && !normalize(car.name + ' ' + car.car).includes(text)) continue;
+      if (!matchesSearch(car, text)) continue;
       if (++count > 50) continue;
       const option = new Option('', car.car);
       Object.assign(option.dataset, {
-        name: car.name, year: car.year ? car.year + '년식' : '연식 미확인',
+        number: car.number || '', name: car.name, year: car.year ? car.year + '년식' : '연식 미확인',
         price: car.price.toLocaleString('ko-KR') + '만 원', km: car.km.toLocaleString('ko-KR') + 'km'
       });
       optionLabel(option);
@@ -638,7 +671,7 @@
     }
     recordEvent('consultation_submit', listing.value);
     showConsultResult('상담 내용 미리보기', '검토용 상담 내용입니다.', [
-      ['상담 차량', listing.dataset.name], ['매물번호', listing.value], ['문의 내용', message]
+      ['상담 차량', listing.dataset.name], ['매물번호', optionNumber(listing)], ['문의 내용', message]
     ]);
   });
 

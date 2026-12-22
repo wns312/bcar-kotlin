@@ -98,7 +98,7 @@ internal class StaticPublisher(
             }
             writeText(stage, "index.html", renderer.home())
             writeText(stage, "cars/index.html", renderer.inventory("../"))
-            if (catalog.listings.size > INVENTORY_PAGE_SIZE) writeInventoryIndex(stage, catalog.listings)
+            if (catalog.listings.size > INVENTORY_PAGE_SIZE) writeInventoryIndex(stage, catalog)
             val writeListing = { entry: PublicListing ->
                 val listing = if (publicR2) entry else renderReport(entry)
                 val inspectionPages = if (listing.inspectionArchive == null) listing.inspectionReportPages else emptyList()
@@ -132,6 +132,7 @@ internal class StaticPublisher(
                     .bufferedReader()
                     .use { it.readText() }
                     .replace("{{inventoryMode}}", mode)
+                    .replace("{{listingNumbers}}", json.writeValueAsString(catalog.listingNumbers).replace("<", "\\u003c"))
                 writeText(stage, "admin/index.html", admin.replace("{{portal}}", "admin").replace("{{files}}", "/"))
                 if (publicR2) {
                     writeText(stage, "staff/dashboard.html", admin.replace("{{portal}}", "staff").replace("{{files}}", "/staff/"))
@@ -162,10 +163,11 @@ internal class StaticPublisher(
     }
 
     // Page navigation fetches only the current slice. Filters need the full searchable projection.
-    private fun writeInventoryIndex(stage: Path, listings: List<PublicListing>) {
-        val rows = listings.map { car ->
+    private fun writeInventoryIndex(stage: Path, catalog: PublicCatalog) {
+        val rows = catalog.listings.map { car ->
             mapOf(
                 "car" to car.id,
+                "number" to catalog.listingNumbers[car.id],
                 "name" to car.name,
                 "trim" to car.trim,
                 "body" to car.body,

@@ -83,6 +83,10 @@ input::placeholder { color: #77838d; }
 #listing { padding-left: 36px; width: 230px; }
 #refresh { display: grid; place-items: center; width: 40px; padding: 0; }
 #refresh .icon { width: 18px; height: 18px; }
+#lookup-form { margin: -4px 0 20px; flex-wrap: nowrap; font-size: 14px; gap: 8px; }
+#lookup-number { width: 155px; flex-shrink: 1; }
+#lookup-form :is(label, button) { flex: none; }
+#lookup-form button { color: var(--action); }
 form { flex-wrap: wrap; }
 form label { font-weight: 620; }
 .surface, .metrics > div {

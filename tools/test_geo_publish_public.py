@@ -16,7 +16,9 @@ from geo_disclosures import checked_liens, report_registration, vehicle_options
 from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
 from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, publish, switch_release
-from geo_publish_public import APPROVALS, PREFIX, prepare_catalog, publish_inventory, read_approvals, trade_details
+from geo_publish_public import (
+    APPROVALS, NUMBER_FILE, PREFIX, listing_numbers, prepare_catalog, publish_inventory, read_approvals, trade_details,
+)
 from geo_refresh_preview import public_listing_id, report_renderer_digest, report_view
 from test_geo_refresh_preview import Bucket, car
 
@@ -43,6 +45,37 @@ FORM = """<table>
 
 
 class PublicLaunchTest(unittest.TestCase):
+    def test_listing_numbers_reserve_live_and_historical_ids_across_collisions_and_relisting(self):
+        storage = Bucket()
+        live, sold, new, later = [f"v{n * 9_000_000 - 1:021x}" for n in range(1, 5)]
+        history = json.dumps({sold: [[123, "a" * 64]]}).encode()
+        storage.objects[f"{PREFIX}/objects/{digest(history)}"] = history
+        previous = Release({"history": {"partitions": {"ae": digest(history)}}}, "old", {
+            f"cars/{live}/index.html": "b" * 64,
+        })
+        numbers = listing_numbers(storage, "private", previous, [new, live], {})
+        self.assertEqual({live: "9999999", sold: "1000000", new: "1000001"}, numbers)
+        self.assertEqual(numbers, listing_numbers(storage, "private", previous, [live, new], {}))
+
+        encoded = json.dumps(numbers, sort_keys=True, separators=(",", ":")).encode()
+        storage.objects[f"{PREFIX}/objects/{digest(encoded)}"] = encoded
+        previous = Release({}, "new", {NUMBER_FILE: digest(encoded)})
+        prior = {"listingNumbers": digest(encoded)}
+        for ids in ([later], [sold, new, later], []):
+            self.assertEqual({**numbers, **({later: "1000002"} if later in ids else {})},
+                             listing_numbers(storage, "private", previous, ids, prior))
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            listing_numbers(storage, "private", Release({}, "new", {}), [live], prior)
+
+    def test_invalid_listing_number_registry_blocks_publication(self):
+        storage = Bucket()
+        first, second = ["v" + letter * 21 for letter in "ab"]
+        for numbers in ({first: "0123456"}, {first: "1234567", second: "1234567"}, {first: 1234567}):
+            encoded = json.dumps(numbers).encode()
+            storage.objects[f"{PREFIX}/objects/{digest(encoded)}"] = encoded
+            with self.assertRaisesRegex(ValueError, "Invalid|Duplicate"):
+                listing_numbers(storage, "private", Release({}, "old", {NUMBER_FILE: digest(encoded)}), [], {})
+
     def test_only_previous_public_detail_hashes_are_retained_off_route(self):
         bucket = Bucket()
         listing = "v" + "a" * 21
@@ -441,6 +474,7 @@ class PublicLaunchTest(unittest.TestCase):
             publish_inventory(None, storage, "private")
         release = current_release(storage, "private", prefix=PREFIX)
         self.assertEqual(1, release.pointer["listingCount"])
+        self.assertIn(NUMBER_FILE, release.routes)
         self.assertIn("photos/" + photos[0], release.routes)
         self.assertNotIn("photos/" + photos[1], release.routes)
         self.assertIn(f"photos/cards-v1/{fingerprint}.webp", release.routes)

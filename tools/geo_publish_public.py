@@ -18,7 +18,7 @@ from geo_disclosures import checked_liens, vehicle_options
 from geo_thumbnails import CARD_DIR, approved_covers, card_routes, prepare_home
 from geo_approval_candidates import SOURCE, approved_group_members, listing_source
 from geo_preview_release import (
-    POINTER, current_release, get_optional, id_key, json_bytes, publish, read_body, released_json, retry_connection, switch_release,
+    POINTER, current_release, digest, get_optional, id_key, json_bytes, publish, read_body, released_json, retry_connection, switch_release,
 )
 from geo_refresh_preview import (
     HASH, RELEASE_INPUT, REPORT_CACHE, listing_for, matching_photos, public_listing_id, release_input,
@@ -30,6 +30,54 @@ BUSINESS_DEFAULTS = Path(__file__).resolve().parents[1] / "geo-publisher/pages/s
 PREFIX = "geo-public/inventory"
 APPROVALS = "geo-public/approvals.json"
 PUBLIC_ID = re.compile(r"v[a-f0-9]{21}")
+NUMBER_FILE = "_geo-listing-numbers.json"
+
+
+def listing_numbers(client, bucket, previous, ids, prior_input):
+    """Reserve numbers with the same atomic release as the listings, including withdrawn IDs."""
+    existing = released_json(client, bucket, previous, NUMBER_FILE, prefix=PREFIX)
+    if not isinstance(existing, dict) or any(
+        not PUBLIC_ID.fullmatch(key) or not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{6}", value)
+        for key, value in existing.items()
+    ):
+        raise ValueError("Invalid listing number registry")
+    used = set(existing.values())
+    if len(used) != len(existing):
+        raise ValueError("Duplicate listing number")
+    required = set(ids)
+    if "listingNumbers" in prior_input or NUMBER_FILE in previous.routes:
+        if NUMBER_FILE not in previous.routes or prior_input.get("listingNumbers") != digest(json_bytes(existing)):
+            raise ValueError("Missing or inconsistent listing number registry")
+    else:
+        # On migration, also cover old consultation and traffic links, even for sold cars.
+        required.update(match[1] for path in previous.routes if (match := re.fullmatch(r"cars/(v[a-f0-9]{21})/index\.html", path)))
+        history = (previous.pointer or {}).get("history") or {}
+
+        def history_ids(value):
+            if not is_hash(value):
+                raise ValueError("Invalid history partition")
+            key = f"{PREFIX}/objects/{value}"
+            index = retry_connection(lambda: json.loads(read_body(client.get_object(Bucket=bucket, Key=key))))
+            if not isinstance(index, dict):
+                raise ValueError("Invalid listing history")
+            return index.keys()
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            for archived in pool.map(history_ids, history.get("partitions", {}).values()):
+                required.update(archived)
+
+    missing = required.difference(existing)
+    if len(used) + len(missing) > 9_000_000:
+        raise ValueError("No seven-digit listing numbers available")
+    for key in sorted(missing):
+        if not PUBLIC_ID.fullmatch(key):
+            raise ValueError("Invalid public listing ID")
+        offset = int(key[1:], 16) % 9_000_000
+        while str(1_000_000 + offset) in used:
+            offset = (offset + 1) % 9_000_000
+        existing[key] = str(1_000_000 + offset)
+        used.add(existing[key])
+    return existing
 
 
 def is_hash(value):
@@ -243,6 +291,11 @@ def publish_inventory(options, client, bucket):
             inventory, approvals, read_object, assets, id_key(client, bucket, read_only=dry_run), group_members,
             preview=preview, cached=cached, sellers=sellers, business=business,
         )
+        prior_input = released_json(client, bucket, previous, RELEASE_INPUT, prefix=PREFIX)
+        catalog["listingNumbers"] = listing_numbers(
+            client, bucket, previous, (row["publicId"] for row in catalog["listings"]), prior_input,
+        )
+        registry = json_bytes(catalog["listingNumbers"])
         # Pin only the viewer hashes selected above. Never follow a moving preview pointer at request time.
         report_routes = {
             path: preview.routes[path]
@@ -250,7 +303,8 @@ def publish_inventory(options, client, bucket):
             for path in [f"reports/{public_id}/index.html"]
         }
         rendered_input = release_input(catalog, report_routes, {"cardProfile": CARD_DIR})
-        if not dry_run and rendered_input == released_json(client, bucket, previous, RELEASE_INPUT, prefix=PREFIX):
+        rendered_input["listingNumbers"] = digest(registry)
+        if not dry_run and rendered_input == prior_input:
             count = previous.pointer.get("listingCount")
             if revision and previous.pointer.get("approvalRevision") != revision:
                 # The current files already match, including when a decision
@@ -281,6 +335,7 @@ def publish_inventory(options, client, bucket):
         covers = approved_covers(catalog["listings"], published)
         hot_paths = prepare_home(output, covers, read_object, client, bucket)
         progress("publishing", count=listing_count)
+        (output / NUMBER_FILE).write_bytes(registry)
         (output / RELEASE_INPUT).write_bytes(json_bytes(rendered_input))
         photo_routes = {
             f"photos/{photo['file']}": photo["file"].split(".", 1)[0]

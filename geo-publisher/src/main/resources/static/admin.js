@@ -70,9 +70,41 @@
     return response.json();
   }
 
+  // URLs and API records retain the original ID. Only the authenticated dashboard has the history index.
+  const listingNumbers = JSON.parse($('#listing-numbers').textContent);
+  const numberIndex = new Map(Object.entries(listingNumbers).map(([id, digits]) => [digits, id]));
+
+  function labelNumber(id) {
+    const digits = listingNumbers[id];
+    return digits ? digits.slice(0, 3) + '-' + digits.slice(3) : id;
+  }
+
+  function listingId(raw) {
+    const value = raw.trim();
+    if (/^[a-z][a-z0-9]{5,23}$/.test(value)) return value;
+    if (/^[1-9]\d{2}[- ]?\d{4}$/.test(value)) return numberIndex.get(value.replace(/[- ]/, ''));
+  }
+
+  function validNumber(input) {
+    input.setCustomValidity(input.value && !listingId(input.value) ? '등록된 매물번호 7자리를 확인해 주세요.' : '');
+    return input.reportValidity();
+  }
+
+  for (const input of [$('#lookup-number'), $('#listing'), $('#log-listing')]) {
+    input.addEventListener('input', () => input.setCustomValidity(''));
+    input.form.addEventListener('reset', () => input.setCustomValidity(''));
+  }
+  $('#lookup-form').hidden = !numberIndex.size;
+  $('#lookup-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const input = $('#lookup-number');
+    if (validNumber(input)) listingLink(listingId(input.value)).click();
+  });
+
   function filterQuery(form) {
     const query = new URLSearchParams(new FormData(form));
     for (const [key, value] of [...query]) if (!value) query.delete(key);
+    if (query.has('listing')) query.set('listing', listingId(query.get('listing')));
     return query;
   }
 
@@ -81,7 +113,7 @@
   }
 
   function listingLink(id, at) {
-    const link = element('a', id, 'listing-link');
+    const link = element('a', labelNumber(id), 'listing-link');
     if (document.body.dataset.inventory === 'public') {
       const query = new URLSearchParams({id});
       if (at) query.set('at', String(at));
@@ -275,12 +307,12 @@
     if (selectedVisit) {
       query.set('visit', selectedVisit.visitId);
       scope.push('방문 ' + selectedVisit.visitId.slice(0, 8), '첫 화면 ' +
-        [pages[selectedVisit.entryPage], selectedVisit.entryListing].filter(Boolean).join(' '));
+        [pages[selectedVisit.entryPage], labelNumber(selectedVisit.entryListing)].filter(Boolean).join(' '));
     } else if (selectedVisitor) {
       scope.push('방문 ID를 선택하면 해당 방문의 행동을 순서대로 볼 수 있습니다.');
     } else {
       for (const [key, value] of logFilters) query.set(key, value);
-      if (query.has('listing')) scope.push('매물 ' + query.get('listing'));
+      if (query.has('listing')) scope.push('매물 ' + labelNumber(query.get('listing')));
       scope.push(grouped
         ? '같은 브라우저의 30일간 활동을 익명 ID로 묶습니다. ID가 없는 방문은 따로 표시합니다.'
         : '방문 ID를 선택하면 해당 기간의 방문 전체 행동을 볼 수 있습니다.');
@@ -324,6 +356,7 @@
   });
   logForm.addEventListener('submit', event => {
     event.preventDefault();
+    if (!validNumber($('#log-listing'))) return;
     if ($('#event-name').value === 'agent_view') $('#log-view').value = 'log';
     logFilters = filterQuery(logForm);
     loadLog();
@@ -438,10 +471,10 @@
       const cell = document.createElement('td');
       const logs = element('button', '로그 보기', 'text-link');
       logs.type = 'button';
-      logs.setAttribute('aria-label', listing + ' 행동 로그 보기');
+      logs.setAttribute('aria-label', labelNumber(listing) + ' 행동 로그 보기');
       logs.addEventListener('click', () => {
         logForm.reset();
-        $('#log-listing').value = listing;
+        $('#log-listing').value = labelNumber(listing);
         logFilters = filterQuery(logForm);
         selectedVisitor = selectedVisit = null;
         location.hash = '/log';
@@ -508,8 +541,8 @@
       const label = pages[step.page];
       if (step.listingId) {
         const link = listingLink(step.listingId, step.receivedAt);
-        link.title = '매물번호 ' + step.listingId;
-        link.textContent = label + ' ' + step.listingId.slice(0, 7) + (step.listingId.length > 7 ? '…' : '');
+        link.title = '매물번호 ' + labelNumber(step.listingId);
+        link.textContent = label + ' ' + labelNumber(step.listingId);
         path.append(link);
       } else path.append(label);
     });
@@ -726,7 +759,7 @@
           listing.scope = 'row';
           const link = element('a', item.name);
           link.href = '/cars/' + encodeURIComponent(item.listingId) + '/';
-          listing.append(link, element('small', item.listingId));
+          listing.append(link, element('small', labelNumber(item.listingId)));
           if (item.excluded === item.total) listing.append(element('small', '사진 전부 제외', 'photo-exclusions-badge'));
           const labels = Object.entries(reasons)
             .filter(([code]) => item.reasons[code] > 0)
@@ -890,7 +923,7 @@
       clearInfo.textContent = item ? '자동 수집값 사용' : '기본 정보로 복원';
       $('#disclosure-title').textContent = item ? '차량 옵션' : '공통 사업자·판매자 정보';
       $('#disclosure-note').textContent = item
-        ? item.name + ' · ' + item.id + ' · 확인한 옵션을 모두 입력하면 자동 수집 목록을 대체합니다. 장착 옵션이 없는 경우에만 ‘없음’으로 입력하세요.'
+        ? item.name + ' · ' + labelNumber(item.id) + ' · 확인한 옵션을 모두 입력하면 자동 수집 목록을 대체합니다. 장착 옵션이 없는 경우에만 ‘없음’으로 입력하세요.'
         : '사업자 정보는 사이트 하단에, 상사·조합·종사원 정보는 모든 매물 상세에 표시됩니다.';
       const fields = Object.entries(item ? optionLabels : businessLabels).map(([key, title]) => {
         const label = element('label', title);
@@ -1047,7 +1080,7 @@
         const id = document.createElement('input');
         id.type = 'checkbox';
         id.value = item.id;
-        id.setAttribute('aria-label', `${item.name} ${item.id} 선택`);
+        id.setAttribute('aria-label', `${item.name} ${labelNumber(item.id)} 선택`);
         const selection = document.createElement('td');
         selection.append(id);
         const name = element('td', '');
@@ -1056,6 +1089,7 @@
         link.target = '_blank';
         link.rel = 'noopener';
         name.append(link);
+        if (listingNumbers[item.id]) name.append(element('small', labelNumber(item.id)));
         const approved = data.automatic ? (item.approved ? '자동 반영 대상' : '직접 제외') : item.approved === null ? '이전 승인 대조' : item.approved ? '승인됨' : '검토 대기';
         const prices = number.format(item.priceManwon) + ' → ' + number.format(item.saleManwon) + '만 원';
         row.append(selection, name, element('td', prices),
@@ -1095,7 +1129,7 @@
       event.preventDefault();
       if (busy || !data?.automatic) return;
       const raw = $('#withdraw-id').value.trim();
-      let id = raw;
+      let id = listingId(raw) || '';
       if (!/^v[a-f0-9]{21}$/.test(id)) {
         try {
           const url = new URL(raw, location.origin);
@@ -1104,17 +1138,17 @@
         } catch { id = ''; }
       }
       if (!id) {
-        withdrawalNote.textContent = '이 사이트의 매물 상세 주소 또는 매물 ID를 입력해 주세요.';
+        withdrawalNote.textContent = '등록된 매물번호 7자리 또는 이 사이트의 매물 상세 주소를 입력해 주세요.';
         return;
       }
-      if (!window.confirm(id + ' 매물을 공개 목록에서 내릴까요?')) return;
+      if (!window.confirm(labelNumber(id) + ' 매물을 공개 목록에서 내릴까요?')) return;
       busy = true;
       controls();
       try {
         await api('approvals', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({action: 'revoke', scope: 'listingId', ids: [id], editVersion: data.editVersion})});
         withdrawal.reset();
-        withdrawalNote.textContent = id + ' 제외를 저장했습니다. 반영 상태가 완료되면 목록에서 사라집니다.';
+        withdrawalNote.textContent = labelNumber(id) + ' 제외를 저장했습니다. 반영 상태가 완료되면 목록에서 사라집니다.';
         await load(data.source, data.page);
       } catch (code) {
         if (code === 409) await load(data.source, data.page);
@@ -1263,7 +1297,8 @@
   more.addEventListener('click', () => loadInbox(true));
   reportForm.addEventListener('submit', event => {
     event.preventDefault();
-    listingFilter = $('#listing').value;
+    if (!validNumber($('#listing'))) return;
+    listingFilter = listingId($('#listing').value) || '';
     loadReport();
   });
   $('#listing').addEventListener('search', () => {

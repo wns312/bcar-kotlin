@@ -8,6 +8,7 @@ internal data class CatalogInput(
     val site: SiteInput,
     val listings: List<ListingInput>,
     val reusedInspectionViews: Set<String> = emptySet(),
+    val listingNumbers: Map<String, String> = emptyMap(),
 )
 
 internal data class SiteInput(
@@ -98,6 +99,7 @@ internal data class PublicCatalog(
     val consultationInbox: Boolean,
     val analyticsEnabled: Boolean,
     val business: Map<String, String> = emptyMap(),
+    val listingNumbers: Map<String, String> = emptyMap(),
 )
 
 internal data class PublicListing(
@@ -183,7 +185,14 @@ internal class CatalogProjector(
         val analyticsEnabled = !sample && site.analyticsEnabled
         require(!consultationInbox || consultationUrl == null) { "Use one consultation destination" }
         require(!(consultationInbox || analyticsEnabled) || url.rawPath == "/") { "Pages Functions require a root site URL" }
-        return PublicCatalog(url, listings, sample, consultationUrl, consultationInbox, analyticsEnabled, site.business)
+        val numbers = input.listingNumbers
+        if (numbers.isNotEmpty()) {
+            val pattern = Regex("[1-9][0-9]{6}")
+            require(numbers.all { (key, value) -> publicIdPattern.matches(key) && pattern.matches(value) })
+            require(numbers.values.toSet().size == numbers.size) { "Duplicate listing number" }
+            require(listings.all { it.id in numbers }) { "Missing listing number" }
+        }
+        return PublicCatalog(url, listings, sample, consultationUrl, consultationInbox, analyticsEnabled, site.business, numbers)
     }
 
     private fun parseConsultationUrl(value: String): URI {
