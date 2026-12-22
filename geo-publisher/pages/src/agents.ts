@@ -9,6 +9,7 @@ const products = [
   "Pickle-User", "PickleBot", "facebookexternalhit", "meta-externalagent", "Applebot", "Bytespider",
   "CCBot", "meta-externalfetcher", "FacebookBot", "Amazonbot", "DuckAssistBot", "MistralAI-User",
   "YandexBot", "Baiduspider", "Daumoa", "DuckDuckBot", "PetalBot", "HuaweiCrawler", "Google-InspectionTool",
+  "Epochal-Search", "360Spider",
   "SERankingBacklinksBot", "FossickBot", "KeywordResearchBot", "WebTunerBot", "hexidebot", "GeniusDataBot",
   "AhrefsBot", "SemrushBot", "MJ12bot", "DotBot", "DataForSeoBot", "BLEXBot",
   "kakaotalk-scrap", "Facebot", "Twitterbot", "Discordbot", "TelegramBot", "LinkedInBot",
