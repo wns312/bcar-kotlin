@@ -207,6 +207,8 @@ main[aria-busy="true"] :is(#panel-reports,#panel-acquisition) .chart-area { opac
 
 /* Tables and filters */
 .report-table { overflow-x: auto; }
+#discovery-report .received { font-weight: 650; color: var(--action); }
+#discovery-note { word-break: keep-all; }
 table { width: 100%; border-collapse: collapse; margin-top: 20px; white-space: nowrap; }
 caption { text-align: left; margin: 0 0 14px; }
 td, th { text-align: right; padding: 15px 16px; border-bottom: var(--border); }
@@ -335,6 +337,13 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex: none; accen
   tbody tr > :is(td, th) { padding: 0; border: 0; overflow-wrap: anywhere; text-align: left; font-size: 14px; }
   tbody td::before { content: attr(data-label); display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
   tbody th, #approval-candidates td:nth-child(2) { grid-column: 1 / -1; }
+  #discovery-report table { margin-top: 16px; }
+  #discovery-report tbody tr { gap: 8px 20px; }
+  #discovery-report tbody th { grid-column: 1; font-size: 16px; color: var(--navy); }
+  #discovery-report td { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px; }
+  #discovery-report td::before { flex: none; }
+  #discovery-report td:last-child { grid-area: 1 / 2; justify-content: flex-end; gap: 8px; }
+  #discovery-note { margin-top: 16px; border-top: var(--border); padding-top: 14px; font-size: 12px; }
   #approval-candidates tr { grid-template-columns: 20px 1fr 1fr 1.5fr; gap: 12px; }
   #approval-candidates td:first-child { grid-row: span 2; align-self: start; }
   #approval-candidates td:nth-child(2) { grid-column: 2 / -1; }

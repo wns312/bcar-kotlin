@@ -738,6 +738,12 @@ class StaticPublisherTest {
                 assertEquals("/assets/staff.webmanifest", staff.selectFirst("link[rel=manifest]")?.attr("href"))
                 assertTrue(output.resolve("admin/accounts.html").exists())
             }
+            val discovery = checkNotNull(page.selectFirst("#panel-reports #discovery-report[hidden] table"))
+            assertEquals(
+                listOf("테마", "테마관 노출", "테마관 클릭", "추천 노출", "추천 클릭", "상담 접수"),
+                discovery.select("thead th[scope=col]").eachText(),
+            )
+            assertTrue(page.getElementById(discovery.attr("aria-describedby")) != null)
             val tabs = page.select("[role=tablist] [role=tab]")
             assertEquals("tab-reports", tabs.filter { it.attr("aria-selected") == "true" }.single().id())
             assertEquals("panel-reports", page.select("[role=tabpanel]:not([hidden])").single().id())

@@ -105,14 +105,19 @@
       </section>
     </div>
     <section class="surface" id="discovery-report" hidden>
-      <div class="section-heading"><h2>테마관과 추천 매물</h2></div>
+      <div class="section-heading"><h2 id="discovery-title">테마관 · 추천 매물 성과</h2></div>
       <div class="report-table">
-        <table>
-          <caption>카드가 화면에 절반 이상 보이면 한 번 집계합니다. 상담은 같은 방문에서 추천을 누른 뒤 그 차량으로 접수한 건수입니다.</caption>
-          <thead><tr><th scope="col">테마</th><th scope="col">테마 노출</th><th scope="col">테마 클릭</th><th scope="col">추천 노출</th><th scope="col">추천 클릭</th><th scope="col">상담 접수</th></tr></thead>
+        <table aria-labelledby="discovery-title" aria-describedby="discovery-note">
+          <thead><tr>
+            <th scope="col">테마</th>
+            <th scope="col">테마관 노출</th><th scope="col">테마관 클릭</th>
+            <th scope="col">추천 노출</th><th scope="col">추천 클릭</th>
+            <th scope="col">상담 접수</th>
+          </tr></thead>
           <tbody></tbody>
         </table>
       </div>
+      <p class="hint" id="discovery-note">카드가 절반 이상 보이면 노출 1회로 집계합니다. 상담은 같은 방문에서 추천 매물을 클릭한 뒤 해당 차량으로 접수한 건입니다.</p>
     </section>
     <section class="surface">
       <div class="section-heading">

@@ -453,15 +453,24 @@
   function renderDiscovery(rows) {
     const report = $('#discovery-report');
     if (!report) return;
-    report.hidden = !rows.length;
-    report.querySelector('tbody').replaceChildren(...rows.map(item => {
-      const row = element('tr', '');
-      row.append(element('th', themes[item.theme]));
-      for (const key of ['impressions', 'clicks', 'pickImpressions', 'pickClicks', 'receipts']) {
+    const table = report.querySelector('table');
+    const byTheme = new Map(rows.map(item => [item.theme, item]));
+    const body = table.tBodies[0];
+    body.replaceChildren();
+    for (const [slug, title] of Object.entries(themes)) {
+      const item = byTheme.get(slug);
+      if (!item) continue;
+      const row = body.insertRow();
+      const heading = element('th', title);
+      heading.scope = 'row';
+      row.append(heading);
+      for (const key of ['impressions', 'clicks', 'pickImpressions', 'pickClicks']) {
         row.append(element('td', format(item[key])));
       }
-      return row;
-    }));
+      row.append(element('td', format(item.receipts) + '건', item.receipts > 0 ? 'received' : ''));
+    }
+    labelCells(table);
+    report.hidden = !body.rows.length;
   }
 
   function renderActions(totals) {
