@@ -135,6 +135,9 @@ test("ChatGPT reads include cloud browsers, exclude crawlers and never start a d
     { ...cloud, "Signature-Agent": "https://chatgpt.com" },
     { ...cloud, Signature: "" }, { ...cloud, "Signature-Input": "" },
   ]) assert.equal(await read(headers), html);
+  for (const detectionIds of [{}, null, "129220581", [], [123]]) {
+    assert.equal(await read({}, { botManagement: { detectionIds } }), html);
+  }
   for (const headers of [cloud, { "User-Agent": "ChatGPT-User/1.0" },
     { "User-Agent": "GPTBot/1.0" }, { "User-Agent": "OAI-SearchBot/1.0" }]) {
     assert.equal(await read(headers), '<body data-other="kept">BCAR</body>');

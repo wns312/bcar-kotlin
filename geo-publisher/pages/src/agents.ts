@@ -17,8 +17,9 @@ const productToken = new RegExp("\\b(" + products.join("|") + ")\\b", "i");
 const chatGptDetectionId = 129220581;
 
 export function agentName(request: Request): string | undefined {
-  const cf = request.cf as IncomingRequestCfProperties | undefined;
-  if (cf?.botManagement?.detectionIds?.includes(chatGptDetectionId)) return "ChatGPT-Agent";
+  // Empty edge metadata may be an object even though Workers types specify an array.
+  const ids = (request.cf as IncomingRequestCfProperties | undefined)?.botManagement?.detectionIds;
+  if (Array.isArray(ids) && ids.includes(chatGptDetectionId)) return "ChatGPT-Agent";
   const ua = request.headers.get("User-Agent") ?? "";
   const token = productToken.exec(ua)?.[1];
   if (token) return known.get(token.toLowerCase());
