@@ -2,18 +2,17 @@
   <div class="discovery-heading">
     <h2 id="pick-heading">비카 추천 매물</h2>
     <details class="pick-explanation">
-      <summary>추천 기준 ⓘ</summary>
+      <summary><span>추천 기준</span> <b aria-hidden="true">ⓘ</b></summary>
       <div>
         <p><strong>가격·연식·주행거리 각 1점 (최대 3점)</strong></p>
         <p>사진이 없거나 압류·저당이 확인된 차는 제외해요.</p>
-        <p>동점이면 자사 매물을 우선해요.</p>
         <details>
           <summary>세부 기준</summary>
           {{rules}}
-          <p>동점일 때는 자사 매물, 최신 연식, 낮은 가격 순으로 정렬해요.</p>
         </details>
       </div>
     </details>
+    {{inventoryLink}}
   </div>
   {{rounds}}
   {{more}}

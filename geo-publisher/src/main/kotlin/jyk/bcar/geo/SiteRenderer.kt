@@ -65,6 +65,9 @@ internal class SiteRenderer(
             """.trimIndent()
     }
 
+    private fun inventoryLink(base: String): String =
+        """<a class="inventory-link" href="${base}cars/#inventory">전체 매물 보기 <strong>${inventoryCount}대</strong> ›</a>"""
+
     private fun recommendations(base: String, group: ThemeSelection? = null): String {
         val batches = if (group == null) {
             homeRounds(themes)
@@ -104,7 +107,12 @@ internal class SiteRenderer(
         return render(
             "recommendations",
             base,
-            mapOf("rules" to rules, "rounds" to rounds.joinToString(""), "more" to more),
+            mapOf(
+                "inventoryLink" to if (group == null) inventoryLink(base) else "",
+                "rules" to rules,
+                "rounds" to rounds.joinToString(""),
+                "more" to more,
+            ),
         )
     }
 
@@ -117,7 +125,12 @@ internal class SiteRenderer(
                 ""
             } else {
                 val grid = cards(fallback, base, home = true)
-                """<section class="wrap recommendations"><h2>매물 둘러보기</h2><div class="grid home-grid">$grid</div></section>"""
+                """
+                <section class="wrap recommendations">
+                  <div class="discovery-heading"><h2>매물 둘러보기</h2>${inventoryLink(base)}</div>
+                  <div class="grid home-grid">$grid</div>
+                </section>
+                """.trimIndent()
             }
         }
         val contents = render(
@@ -187,6 +200,10 @@ internal class SiteRenderer(
     }
 
     fun inventory(base: String): String {
+        val makes = catalog.listings
+            .map { it.manufacturer }
+            .distinct()
+            .sorted()
         val years = catalog.listings
             .mapNotNull { it.modelYear }
             .distinct()
@@ -198,6 +215,9 @@ internal class SiteRenderer(
                 "cards" to cards(catalog.listings.take(INVENTORY_PAGE_SIZE), base),
                 "count" to inventoryCount,
                 "catalogLabel" to escapedCatalogLabel,
+                "makeOptions" to makes.joinToString("") { make ->
+                    """<option value="${escape(make)}" data-origin="${vehicleOrigin(make)}">${escape(make)}</option>"""
+                },
                 "yearOptions" to years.joinToString("") { """<option value="$it">${it}년식부터</option>""" },
                 "sedanHidden" to if (catalog.listings.any { it.body == "세단" }) "" else " hidden",
                 "yearDisabled" to if (years.isEmpty()) " disabled" else "",
@@ -211,7 +231,7 @@ internal class SiteRenderer(
         return page(
             base,
             title,
-            "${dealer}의 $title ${inventoryCount}대. 차량명, 가격, 연식, 주행거리로 검색할 수 있습니다.",
+            "${dealer}의 $title ${inventoryCount}대. 국산차·수입차, 제조사, 모델, 트림, 가격, 연식, 주행거리로 검색할 수 있습니다.",
             "cars/",
             contents,
             mapOf(
@@ -415,6 +435,7 @@ internal class SiteRenderer(
         "id" to listing.id,
         "listingNumber" to catalog.listingNumbers[listing.id].orEmpty(),
         "displayNumber" to displayNumber(listing),
+        "make" to escape(listing.manufacturer),
         "name" to escape(listing.name),
         "fullName" to escape(listing.fullName),
         "trim" to escape(listing.trim),

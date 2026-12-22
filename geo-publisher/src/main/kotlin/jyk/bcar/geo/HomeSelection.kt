@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 
 internal const val THEME_PICK_COUNT = 6
+private const val HOME_BATCH_SIZE = 8
 
 // A price cap determines eligibility. The three scoring thresholds only affect ordering.
 internal enum class Theme(
@@ -143,15 +144,16 @@ internal fun selectThemes(listings: List<PublicListing>): List<ThemeSelection> =
 
 internal fun homeRounds(themes: List<ThemeSelection>): List<List<Pair<Theme, PublicListing>>> {
     val used = mutableSetOf<String>()
-    return (0 until THEME_PICK_COUNT).mapNotNull { round ->
-        themes
-            .mapNotNull { group ->
-                group.picks
-                    .getOrNull(round)
-                    ?.takeIf { used.add(it.vehicleKey) }
-                    ?.let { group.theme to it }
-            }.takeIf { it.isNotEmpty() }
-    }
+    return (0 until THEME_PICK_COUNT)
+        .flatMap { round ->
+            themes
+                .mapNotNull { group ->
+                    group.picks
+                        .getOrNull(round)
+                        ?.takeIf { used.add(it.vehicleKey) }
+                        ?.let { group.theme to it }
+                }
+        }.chunked(HOME_BATCH_SIZE)
 }
 
 // If no theme has recommendations, keep the catalog reachable without creating an artificial winner.

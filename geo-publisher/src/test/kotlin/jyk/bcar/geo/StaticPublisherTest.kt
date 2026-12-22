@@ -182,10 +182,11 @@ class StaticPublisherTest {
         val catalog = CatalogProjector().project(CatalogInput(site.copy(business = business), listOf(approved.copy(modelYear = 2023))))
         val renderer = SiteRenderer(catalog, jacksonObjectMapper(), publicSite = true)
         val home = Jsoup.parse(renderer.home())
-        assertEquals("중고차 고르기, 더 쉽게.", home.select("#home-title").text())
+        assertEquals("중고차, 더 쉽게.", home.select("#home-title").text())
         assertEquals("./cars/#inventory", home.select("form[role=search]").attr("action"))
         assertEquals("q", home.select("form[role=search] input").attr("name"))
         assertEquals("전체 1대", home.select(".all-stock span").text())
+        assertEquals("전체 매물 보기 1대 ›", home.select(".inventory-link").text())
         assertTrue(home.select(".theme-tile").isEmpty())
         assertEquals("BCAR 중고차 매매 | 수원 더베스트자동차 <수원>", home.title())
         val inventory = Jsoup.parse(renderer.inventory("../"))
@@ -229,8 +230,31 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `inventory groups public makes and keeps exact model and trim on small catalogs`() {
+        val rows = listOf(
+            approved.copy(trim = "1.6 A & B"),
+            approved.copy(publicId = "car002", manufacturer = "BMW", model = "X1", trim = "xDrive"),
+            approved.copy(publicId = "car003", manufacturer = "미분류"),
+            approved.copy(publicId = "car004", manufacturer = "비공개", active = false),
+        )
+        val catalog = CatalogProjector().project(CatalogInput(site, rows))
+        val inventory = Jsoup.parse(SiteRenderer(catalog, jacksonObjectMapper()).inventory("../"))
+        val makes = inventory.select("#make [data-origin]").associate { it.attr("value") to it.attr("data-origin") }
+        assertEquals(mapOf("현대" to "domestic", "BMW" to "imported", "미분류" to ""), makes)
+        assertEquals("domestic", vehicleOrigin("제네시스"))
+        assertEquals("domestic", vehicleOrigin("KG모빌리티(쌍용)"))
+        assertEquals("imported", vehicleOrigin("테슬라"))
+        val card = inventory.select("[data-car=car42x]").single()
+        assertEquals("현대", card.attr("data-make"))
+        assertEquals("현대 아반떼", card.attr("data-name"))
+        assertEquals("1.6 A & B", card.attr("data-trim"))
+        assertEquals("맨 위로", inventory.select(".back-to-top[hidden]").attr("aria-label"))
+    }
+
+    @Test
     fun `inventory embeds only first page and limits the searchable file to public fields`() {
-        val candidates = (1..49).map { approved.copy(publicId = "car" + it.toString().padStart(3, '0')) } +
+        val candidates = (1..48).map { approved.copy(publicId = "car" + it.toString().padStart(3, '0'), model = "모델 $it") } +
+            approved.copy(publicId = "car049", manufacturer = "BMW", model = "X1", trim = "xDrive") +
             approved.copy(publicId = "hidden1", active = false)
         val numbers = candidates.mapIndexed { index, car -> car.publicId!! to (1000000 + index).toString() }.toMap()
         val catalog = CatalogProjector().project(CatalogInput(site, candidates, listingNumbers = numbers))
@@ -246,8 +270,11 @@ class StaticPublisherTest {
         val rows = json.readTree(output.resolve("cars/catalog.json").readText())
         assertEquals(49, rows.size())
         assertEquals("1000048", rows[48]["number"].asText())
+        assertEquals("BMW", Jsoup.parse(inventory).select("#make [data-origin=imported]").text())
+        assertEquals("BMW", rows[48]["make"].asText())
+        assertEquals("xDrive", rows[48]["trim"].asText())
         assertFalse("hidden1" in rows.toString())
-        val publicFields = setOf("car", "number", "name", "trim", "body", "fuel", "year", "price", "km", "photo")
+        val publicFields = setOf("car", "number", "make", "name", "trim", "body", "fuel", "year", "price", "km", "photo")
         assertEquals(publicFields, rows[0].fieldNames().asSequence().toSet())
         assertEquals(24, json.readTree(output.resolve("cars/pages/2.json").readText()).size())
         assertEquals("car049", json.readTree(output.resolve("cars/pages/3.json").readText())[0]["car"].asText())
@@ -381,6 +408,31 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `home starts with eight mixed picks before rotating to the next batch`() {
+        val rows = (1..6).flatMap {
+            listOf(
+                approved.copy(publicId = "suv00$it", body = "SUV", model = "투싼"),
+                approved.copy(publicId = "car00$it", body = "경차", model = "캐스퍼", priceManwon = 900),
+            )
+        }
+        val catalog = CatalogProjector().project(CatalogInput(site, rows))
+        val home = Jsoup.parse(SiteRenderer(catalog, jacksonObjectMapper()).home())
+        val cards = home.select(".pick-grid:not([hidden]) .card")
+        assertEquals(8, cards.size)
+        assertEquals(listOf("car001", "suv001"), cards.take(2).map { it.attr("data-car") })
+        assertEquals(4, home.select(".pick-grid[hidden] img[data-src]").size)
+        assertEquals(
+            12,
+            home
+                .select("[data-pick]")
+                .eachAttr("data-car")
+                .distinct()
+                .size,
+        )
+        assertEquals("12대", home.select(".inventory-link strong").text())
+    }
+
+    @Test
     fun `cargo vans and camping conversions stay searchable but are not first car or family picks`() {
         val base = CatalogProjector().project(CatalogInput(site, listOf(approved))).listings.single()
         val compact = base.copy(body = "경차", model = "레이", priceManwon = 770)
@@ -425,16 +477,18 @@ class StaticPublisherTest {
         val home = Jsoup.parse(output.resolve("index.html").readText())
         assertEquals("./cars/themes/weekend-suv/", home.select("a[data-theme]").single().attr("href"))
         assertEquals("8대 ›", home.select(".theme-count").text())
-        assertEquals(6, home.select(".pick-grid").size)
-        assertEquals(5, home.select(".pick-grid[hidden]").size)
-        assertEquals(5, home.select(".pick-grid img[data-src]").size)
+        assertEquals(6, home.select(".pick-grid:not([hidden]) .card").size)
+        assertEquals("전체 매물 보기 8대 ›", home.select("#picks .inventory-link").text())
+        assertEquals("./cars/#inventory", home.select("#picks .inventory-link").attr("href"))
+        assertEquals(listOf("themes", "picks"), home.select("#picks, #themes").eachAttr("id"))
         val page = Jsoup.parse(output.resolve("cars/themes/weekend-suv/index.html").readText())
         for (document in listOf(home, page)) {
             val summary = document.select(".pick-explanation > div > p").text()
-            assertTrue("각 1점" in summary && "압류·저당" in summary && "동점이면 자사 매물을 우선해요." in summary)
+            assertTrue("각 1점" in summary && "압류·저당" in summary)
+            assertFalse("동점" in document.text() || "자사 매물" in document.text())
             val rules = document.select(".pick-explanation details").single()
             assertFalse(rules.hasAttr("open"))
-            assertTrue("1,500만 원 이하" in rules.text() && "최신 연식, 낮은 가격" in rules.text())
+            assertTrue("1,500만 원 이하" in rules.text())
         }
         val url = "https://example.test/catalog/cars/themes/weekend-suv/"
         assertEquals(url, page.select("link[rel=canonical]").attr("href"))

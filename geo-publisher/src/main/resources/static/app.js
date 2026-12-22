@@ -1,6 +1,18 @@
 (() => {
   const select = (query) => document.querySelector(query);
   const selectAll = (query) => [...document.querySelectorAll(query)];
+  const backToTop = select('.back-to-top');
+  if (backToTop) {
+    const showBackToTop = () => { backToTop.hidden = window.scrollY < window.innerHeight; };
+    window.addEventListener('scroll', showBackToTop, {passive: true});
+    window.addEventListener('resize', showBackToTop);
+    showBackToTop();
+    backToTop.addEventListener('click', () => {
+      select('.site-header .brand').focus({preventScroll: true});
+      window.scrollTo({top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+    });
+  }
+
   const storageKey = 'bcar-geo-preview-saved-v1';
   const savedPricesKey = 'bcar-saved-prices-v1';
   const searchForm = select('#search-form');
@@ -358,7 +370,10 @@
   function carCard(car) {
     const card = template.cloneNode(true);
     const keywords = [car.name, car.trim, car.body, car.fuel].join(' ');
-    Object.assign(card.dataset, {car: car.car, number: car.number || '', body: car.body, fuel: car.fuel, price: car.price, km: car.km, year: car.year ?? '', keywords});
+    Object.assign(card.dataset, {
+      car: car.car, number: car.number || '', make: car.make, name: car.name, trim: car.trim,
+      body: car.body, fuel: car.fuel, price: car.price, km: car.km, year: car.year ?? '', keywords
+    });
     const link = card.querySelector('.card-link');
     link.href = new URL(car.car + '/', inventoryBase);
     link.setAttribute('aria-label', fullName(car) + ' 상세 보기');
@@ -656,11 +671,31 @@
     return count.toLocaleString('ko-KR') + '대';
   }
 
+  // The publisher includes every make, even when only the first page of cards is embedded.
+  const origins = new Map(selectAll('#make option[data-origin]').map(option => [option.value, option.dataset.origin]));
+  const originButtons = selectAll('.origin-switch button');
+  const modelName = car => car.name.slice(car.make.length + 1);
+
+  function setChoices(field, values, selected, placeholder, unavailable) {
+    const options = new Set(values);
+    if (selected) options.add(selected);
+    field.disabled = !options.size;
+    field.replaceChildren(new Option(field.disabled ? unavailable : placeholder, ''));
+    for (const value of [...options].sort((a, b) => a.localeCompare(b, 'ko', {numeric: true}))) {
+      field.add(new Option(value, value));
+    }
+    field.value = selected;
+  }
+
   async function renderInventory() {
     if (!searchForm) return;
     const revision = ++renderRevision;
     const query = params();
     const savedView = isSavedView();
+    const origin = originButtons.find(button => button.dataset.origin === query.get('origin'))?.dataset.origin || '';
+    const make = query.get('make') || '';
+    const model = make && (query.get('model') || '');
+    const trim = model && (query.get('trim') || '');
     const keyword = query.get('q') || '';
     const kind = query.get('kind') || '';
     const budget = query.get('budget') || '';
@@ -676,6 +711,10 @@
       chip.setAttribute('aria-pressed', String(chip.dataset.kind === kind));
     }
 
+    for (const button of originButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.origin === origin));
+    }
+    select('.vehicle-filters').hidden = false;
     const normalizedKeyword = normalize(keyword);
     const available = new Set();
     const matches = car => {
@@ -683,19 +722,33 @@
         if (!saved.has(car.car)) return false;
         available.add(car.car);
       }
-      return (!kind || kind === car.body || kind === car.fuel)
+      return (!origin || origins.get(car.make) === origin)
+        && (!kind || kind === car.body || kind === car.fuel)
         && matchesSearch(car, normalizedKeyword)
         && (!budget || Number(car.price) <= Number(budget))
         && (!year || Number(car.year) >= Number(year))
         && (!km || Number(car.km) <= Number(km));
     };
+    const matchesVehicle = car => (!make || car.make === make)
+      && (!model || modelName(car) === model)
+      && (!trim || car.trim === trim);
+
+    function vehicleChoices(cars) {
+      const makes = cars ? cars.map(car => car.make) : origins.keys();
+      setChoices(select('#make'), makes, make, '제조사 전체', '제조사 없음');
+      const byMake = make ? cars.filter(car => car.make === make) : [];
+      setChoices(select('#model'), byMake.map(modelName), model, '모델 전체', make ? '모델 없음' : '모델 선택');
+      const trims = model ? byMake.filter(car => modelName(car) === model).map(car => car.trim).filter(Boolean) : [];
+      setChoices(select('#trim'), trims, trim, '트림 전체', model ? '트림 정보 없음' : '트림 선택');
+    }
+
     const grid = select('#cards');
     const feedback = select('#inventory-feedback');
     const sorted = sort === 'price' || sort === 'km';
     const requested = Math.max(1, Math.floor(Number(query.get('page'))) || 1);
     let found;
     let current = 1;
-    const hasConditions = Boolean(keyword || kind || budget || km || year);
+    const hasConditions = Boolean(origin || make || keyword || kind || budget || km || year);
     const title = savedView ? '관심 매물' : hasConditions ? '검색 결과' : '전체 매물';
     select('#list-title').textContent = title;
     feedback.hidden = true;
@@ -711,8 +764,10 @@
           feedback.textContent = '매물 정보를 불러오는 중입니다.';
           feedback.hidden = false;
         }
-        const rows = savedView && !saved.size ? [] : filtered ? (await catalog()).filter(matches) : null;
+        const candidates = savedView && !saved.size ? [] : filtered ? (await catalog()).filter(matches) : null;
         if (revision !== renderRevision) return;
+        vehicleChoices(candidates);
+        const rows = candidates?.filter(matchesVehicle);
         if (sorted) rows.sort((a, b) => a[sort] - b[sort]);
         found = rows?.length ?? totalCars;
         const pages = Math.ceil(found / pageSize);
@@ -727,10 +782,11 @@
         paintSavedButtons();
       } else {
         const cards = [...initialCards];
+        vehicleChoices(cards.map(card => card.dataset).filter(matches));
         if (sorted) cards.sort((a, b) => Number(a.dataset[sort]) - Number(b.dataset[sort]));
         found = 0;
         for (const card of cards) {
-          card.hidden = !matches(card.dataset);
+          card.hidden = !matches(card.dataset) || !matchesVehicle(card.dataset);
           if (!card.hidden) found++;
         }
         if (cards.some((card, index) => grid.children[index] !== card)) grid.append(...cards);
@@ -754,6 +810,8 @@
     select('#count').textContent = label;
     resultsStatus.textContent = title + ' ' + label;
     const criteria = [];
+    if (origin) criteria.push(origin === 'domestic' ? '국산차' : '수입차');
+    if (make) criteria.push([make, model, trim].filter(Boolean).join(' '));
     if (keyword) criteria.push('검색어 “' + keyword + '”');
     if (budget) criteria.push(Number(budget).toLocaleString('ko-KR') + '만 원 이하');
     if (km) criteria.push(Number(km).toLocaleString('ko-KR') + 'km 이하');
@@ -769,7 +827,7 @@
       reset.type = 'button';
       reset.textContent = '조건 초기화';
       reset.addEventListener('click', () => {
-        updateQuery({q: '', budget: '', km: '', kind: '', year: ''});
+        updateQuery({q: '', budget: '', km: '', kind: '', year: '', origin: '', make: '', model: '', trim: ''});
         recordEvent('filter_reset');
       });
       criteriaRow.append(summary, reset);
@@ -822,14 +880,34 @@
   });
 
   if (searchForm) {
-    searchForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const found = await updateQuery({
+    function searchValues() {
+      return {
         q: select('#keyword').value.trim(),
         budget: select('#budget').value,
         km: select('#distance').value,
         year: select('#year').value
-      }, true);
+      };
+    }
+    for (const button of originButtons) {
+      button.addEventListener('click', () => {
+        const origin = button.dataset.origin;
+        const clearMake = origin && origins.get(params().get('make')) !== origin;
+        updateQuery({...searchValues(), origin, ...(clearMake ? {make: '', model: '', trim: ''} : {})});
+        recordEvent('filter_change');
+      });
+    }
+    for (const field of selectAll('.vehicle-filters select')) {
+      field.addEventListener('change', () => {
+        const changes = {[field.id]: field.value};
+        if (field.id === 'make') changes.model = '';
+        if (field.id !== 'trim') changes.trim = '';
+        updateQuery({...searchValues(), ...changes});
+        recordEvent('filter_change');
+      });
+    }
+    searchForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const found = await updateQuery(searchValues(), true);
       if (found === undefined) return;
       recordEvent('search_submit', undefined, found === 0 ? 'none' : found < 10 ? 'few' : 'many');
     });

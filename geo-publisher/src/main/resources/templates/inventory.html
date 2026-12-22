@@ -10,7 +10,17 @@
 <button class="btn primary search-submit" type="submit"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.1 15.1 5 5"/></svg>매물 검색</button></form></div>
 <div class="wrap inventory"><div class="inventory-heading"><h2><span id="list-title">전체 매물</span><span class="inventory-count" id="count">{{count}}대</span></h2><span class="sample">{{catalogLabel}}</span></div>
 <p class="saved-help" hidden>관심 매물과 저장 당시 가격은 이 브라우저에만 남아요.</p>
-<div class="toolbar"><div class="chips" aria-label="매물 빠른 필터"><button type="button" data-kind="" aria-pressed="true">전체</button><button type="button" data-kind="세단" aria-pressed="false"{{sedanHidden}}>세단</button><button type="button" data-kind="SUV" aria-pressed="false">SUV</button><button type="button" data-kind="경차" aria-pressed="false">경차</button><button type="button" data-kind="전기" aria-pressed="false">전기차</button></div>
+<div class="vehicle-filters" role="group" aria-label="차량별 필터" hidden>
+  <div class="origin-switch" role="group" aria-label="국산차·수입차 구분">
+    <button type="button" data-origin="" aria-pressed="true">전체</button>
+    <button type="button" data-origin="domestic" aria-pressed="false">국산차</button>
+    <button type="button" data-origin="imported" aria-pressed="false">수입차</button>
+  </div>
+  <select id="make" aria-label="제조사"><option value="">제조사 전체</option>{{makeOptions}}</select>
+  <select id="model" aria-label="모델" disabled><option value="">모델 선택</option></select>
+  <select id="trim" aria-label="트림" disabled><option value="">트림 선택</option></select>
+</div>
+<div class="toolbar"><div class="chips" aria-label="매물 빠른 필터"><button type="button" data-kind="" aria-pressed="true">전체 차종</button><button type="button" data-kind="세단" aria-pressed="false"{{sedanHidden}}>세단</button><button type="button" data-kind="SUV" aria-pressed="false">SUV</button><button type="button" data-kind="경차" aria-pressed="false">경차</button><button type="button" data-kind="전기" aria-pressed="false">전기차</button></div>
 <label class="sort"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h15M4 12h10M4 18h5"/></svg><span class="sr-only">매물 정렬</span><select id="sort"><option value="recent">기본순</option><option value="price">가격 낮은 순</option><option value="km">주행거리 짧은 순</option></select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></label></div><div id="criteria" hidden></div>
 <p id="inventory-feedback" role="status" hidden></p>
 <div id="compare-bar" hidden>

@@ -178,6 +178,7 @@ internal class StaticPublisher(
             mapOf(
                 "car" to car.id,
                 "number" to catalog.listingNumbers[car.id],
+                "make" to car.manufacturer,
                 "name" to car.name,
                 "trim" to car.trim,
                 "body" to car.body,
