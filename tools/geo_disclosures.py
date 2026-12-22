@@ -2,49 +2,130 @@
 
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
+import json
 import re
 
 
-class RegistrationTable(HTMLParser):
-    """Read only adjacent heading/value cells from the basic information in form 82."""
+class InspectionTable(HTMLParser):
+    """Read form 82 headings and their adjacent cells, never the explanatory text."""
 
     def __init__(self):
         super().__init__()
         self.fields = {}
-        self.heading = None
-        self.cell = None
+        self.heading = self.cell = None
+        self.choices = []
+        self.in_script = False
+        self.marks = {}
+        self.parts = {}
+        self.part = None
 
     def handle_starttag(self, tag, attrs):
-        if tag in ("tr", "table"):
-            self.heading = self.cell = None
+        if tag == "script":
+            self.in_script = True
+        elif tag in ("tr", "table"):
+            self.heading = self.cell = self.part = None
         elif tag in ("th", "td"):
             self.cell = []
+            self.choices = []
+        elif tag == "input" and self.cell is not None:
+            attrs = dict(attrs)
+            if (attrs.get("type") or "").lower() in ("checkbox", "radio"):
+                self.choices.append(("checked" in attrs, len(self.cell)))
+        elif tag == "img" and self.cell is not None:
+            key = dict(attrs).get("id") or ""
+            if re.fullmatch(r"acc(out|bone)_[0-9]+", key):
+                self.part = key, len(self.cell)
 
     def handle_data(self, data):
-        if self.cell is not None:
+        if self.in_script:
+            # These are the print form's icon assignments. Never run the supplied script.
+            assignments = r"(?:^|[;{])\s*(?:(?:var|let|const)\s+)?ucAcc(Out|Bone)Check\s*=\s*'([^'\r\n]*)'"
+            for group, raw in re.findall(assignments, data, re.MULTILINE):
+                try:
+                    marks = json.loads(raw)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(marks, dict):
+                    self.marks.setdefault(group.lower(), []).append(marks)
+        elif self.cell is not None:
             self.cell.append(data)
 
     def handle_endtag(self, tag):
+        if tag == "script":
+            self.in_script = False
+        if tag == "label" and self.part and self.cell is not None:
+            key, start = self.part
+            number = key.split("_")[1]
+            label = " ".join("".join(self.cell[start:]).split())
+            match = re.fullmatch(rf"(?:{number}\.\s*)?([가-힣() ]{{1,40}})", label)
+            if match:
+                self.parts.setdefault(key, []).append(match[1])
+            self.part = None
         if tag not in ("th", "td") or self.cell is None:
             return
         value = "".join("".join(self.cell).split())
-        self.cell = None
         if tag == "th":
-            self.heading = value
+            self.heading = re.sub(r"\(유의사항[0-9]+\.?참조\)$", "", value)
         elif self.heading:
             if self.heading in ("②자동차등록번호", "③연식", "⑤최초등록일"):
                 self.fields.setdefault(self.heading, []).append(value)
+            elif self.heading in ("⑫사고이력", "사고이력", "단순수리"):
+                name = self.heading.removeprefix("⑫")
+                self.fields.setdefault(name, []).append(self.selected_label() if self.choices else value)
             self.heading = None
+        self.cell = self.part = None
+
+    def selected_label(self):
+        # On the print form each input precedes its own label, sometimes without a <label> wrapper.
+        selected = [i for i, (checked, _) in enumerate(self.choices) if checked]
+        if len(selected) != 1:
+            return None
+        index = selected[0]
+        start = self.choices[index][1]
+        end = self.choices[index + 1][1] if index + 1 < len(self.choices) else len(self.cell)
+        return "".join("".join(self.cell[start:end]).split())
+
+    def verdict(self, name):
+        values = self.fields.get(name, [])
+        return values[0] if len(values) == 1 and values[0] in ("있음", "없음") else "미확인"
+
+    def repairs(self):
+        repairs = []
+        for key, labels in self.parts.items():
+            group, number = key.removeprefix("acc").split("_")
+            sources = self.marks.get(group, [])
+            if len(labels) != 1 or len(sources) != 1:
+                continue
+            marks = sources[0]
+            code = str(marks.get(number, "")).upper()
+            if code in ("X", "W"):
+                part = labels[0]
+                if key == "accbone_14":
+                    pillars = [p for p in "ABC" if str(marks.get("14" + p)) == "1"]
+                    if pillars:
+                        part += " (" + ", ".join(pillars) + ")"
+                repairs.append({"part": part, "code": code})
+        return repairs
 
 
-def report_registration(body, plate):
-    parser = RegistrationTable()
+def report_disclosures(body, plate):
+    parser = InspectionTable()
     try:
         parser.feed(body.decode("utf-8-sig"))
         parser.close()
-        fields = parser.fields
-        if fields.get("②자동차등록번호") != ["".join(plate.split())]:
-            return None
+    except ValueError:
+        return None, None
+    if parser.fields.get("②자동차등록번호") != ["".join(plate.split())]:
+        return None, None
+    return registration_fields(parser.fields), {
+        "accident": parser.verdict("사고이력"),
+        "simpleRepair": parser.verdict("단순수리"),
+        "repairs": parser.repairs(),
+    }
+
+
+def registration_fields(fields):
+    try:
         year, = fields["③연식"]
         registered, = fields["⑤최초등록일"]
         if not re.fullmatch(r"(19|20)[0-9]{2}", year) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", registered):

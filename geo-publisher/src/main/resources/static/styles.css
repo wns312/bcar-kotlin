@@ -1480,6 +1480,28 @@ footer p span {
   margin: 0;
 }
 
+#history-title small {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.spec-table .part-repairs {
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(100px, 1fr) 5fr;
+}
+
+.part-repairs ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  word-break: keep-all;
+  text-wrap: balance;
+}
+
 .spec-table {
   display: grid;
   grid-template-columns: 1fr 1fr;

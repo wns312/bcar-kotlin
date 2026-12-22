@@ -21,7 +21,7 @@ from geo_attach_inspection_archives import (
     REPORT, SNAPSHOT, archive_files, attach_archives, connect_storage, connect_tables, object_reader, read_verified,
 )
 from geo_approval_candidates import listing_source, prepare_candidates
-from geo_disclosures import report_registration, vehicle_options
+from geo_disclosures import report_disclosures, vehicle_options
 from geo_photo_review import review_gallery
 from geo_preview_release import (
     MISSING, PREFIX, current_release, digest, fingerprint, id_key, json_bytes, publish, released_json, retry_connection,
@@ -167,7 +167,7 @@ def listing_for(vehicle, photos, salt):
         "firstRegistration": registered, "fuel": fuel, "body": body, "verifiedAt": observed,
         "options": vehicle_options(detail),
         "transmission": detail.get("gearBox") or "", "color": detail.get("color") or "",
-        "hasAccident": detail.get("hasAccident"), "sourceVehicleNumber": vehicle["carNumber"],
+        "sourceVehicleNumber": vehicle["carNumber"],
         "sourceListingId": "thebestcar:" + vehicle["detailPageNum"],
         "photos": [
             {
@@ -219,8 +219,10 @@ def prepare_catalog(
             if include_reports else 0
         )
         if attached:
-            original = entry["inspectionArchive"]["original"]
-            entry.update(report_registration((assets / original["file"]).read_bytes(), latest["carNumber"]) or {})
+            archive = entry["inspectionArchive"]
+            body = (assets / archive["original"]["file"]).read_bytes()
+            registration, archive["history"] = report_disclosures(body, latest["carNumber"])
+            entry.update(registration or {})
         return entry, attached
 
     listings = []
@@ -355,22 +357,18 @@ def report_view(listing, choices, read_object, assets, renderer_digest, previous
                 and row["sha256"] == snapshot.get("sha256") for row in choices)
     )
     try:
-        # Older cached ZIPs need just the small verified original once, not a new viewer.
-        if reuse:
-            if "registration" in prior:
+        files = archive if reuse else archive_files(source_id, choices, read_object, assets, snapshots_only=True)
+        if files:
+            # A viewer cached before history extraction needs only the verified original, not a new ZIP.
+            if reuse and "registration" in prior and "history" in archive:
                 registration = prior["registration"]
             else:
-                registration = report_registration(read_verified(original, read_object), listing["sourceVehicleNumber"])
-            files = archive
-        else:
-            files = archive_files(source_id, choices, read_object, assets, snapshots_only=True)
-            registration = None
-            if files:
-                body = (assets / files["original"]["file"]).read_bytes()
-                registration = report_registration(body, listing["sourceVehicleNumber"])
-        if registration:
-            listing["modelYear"] = registration["modelYear"]
-            listing["firstRegistration"] = registration["firstRegistration"]
+                body = read_verified(original, read_object) if reuse else (assets / files["original"]["file"]).read_bytes()
+                registration, history = report_disclosures(body, listing["sourceVehicleNumber"])
+                files = dict(files, history=history)
+            if registration:
+                listing["modelYear"] = registration["modelYear"]
+                listing["firstRegistration"] = registration["firstRegistration"]
     except (ValueError, EOFError, zlib.error):
         return None, None, False, True
     except ClientError as error:

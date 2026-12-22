@@ -226,6 +226,9 @@ internal class SiteRenderer(
         val base = "../../"
         val values = vehicle(listing, base) + mapOf(
             "specs" to specs(listing),
+            "accident" to listing.accidentStatus.label,
+            "simpleRepair" to listing.simpleRepairStatus.label,
+            "partRepairs" to partRepairs(listing.partRepairs),
             "options" to options(listing.options),
             "galleryControls" to galleryControls(listing.photos.size),
             "galleryThumbnails" to galleryThumbnails(listing.photos, base),
@@ -568,13 +571,25 @@ internal class SiteRenderer(
             "차량 색상" to listing.color,
             "승차 정원" to listing.seats?.let { "${it}인승" }.orEmpty(),
             "동력원" to listing.engine,
-            "사고 여부" to listing.accidentStatus.label,
             "자동차등록번호" to listing.registrationNumber.orEmpty(),
             "제시신고번호" to listing.presentationNumber.orEmpty(),
             "압류" to listing.hasSeizure?.let { if (it) "있음" else "없음" }.orEmpty(),
             "저당" to listing.hasMortgage?.let { if (it) "있음" else "없음" }.orEmpty(),
             "압류·저당 기준 시각" to listing.disclosureCheckedAt?.let { "${checkedTime.format(it)} (매물 정보 기준)" }.orEmpty(),
         ).filter { it.second.isNotBlank() }.joinToString("") { (name, value) -> "<div><dt>$name</dt><dd>${escape(value)}</dd></div>" }
+    }
+
+    private fun partRepairs(repairs: List<PartRepair>): String {
+        val items = repairs.mapNotNull { repair ->
+            val label = when (repair.code) {
+                "X" -> "교환 (X)"
+                "W" -> "판금 또는 용접 (W)"
+                else -> return@mapNotNull null
+            }
+            if (repair.part.isBlank()) return@mapNotNull null
+            "<li>${escape(repair.part)} · $label</li>"
+        }
+        return if (items.isEmpty()) "미확인" else items.joinToString("", prefix = "<ul>", postfix = "</ul>")
     }
 
     private fun options(options: List<String>): String = if (options.isEmpty()) {

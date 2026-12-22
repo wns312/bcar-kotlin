@@ -36,6 +36,12 @@ class StaticPublisherTest {
         photos = listOf(PhotoInput("front.webp", "전면 사진", approvedForPublicDisplay = true)),
     )
 
+    private val archive = InspectionArchiveInput(
+        "thebestcar:123",
+        InspectionArchiveFile("inspection.html", "a".repeat(64), "text/html"),
+        InspectionArchiveFile("inspection.zip", "b".repeat(64), "application/zip"),
+    )
+
     @Test
     fun `only projects active approved listings with complete public data and individually approved photos`() {
         val unapprovedPhoto = PhotoInput("private.webp", "확인 전 사진")
@@ -567,7 +573,7 @@ class StaticPublisherTest {
         val page = Jsoup.parse(html)
         assertTrue("성능·상태점검기록부" in page.select("meta[name=description]").attr("content"))
         val headings = page.select("main h2").map { it.ownText() }
-        assertEquals(listOf("차량 기본 정보", "차량 옵션", "성능·상태점검기록부"), headings.take(3))
+        assertEquals(listOf("차량 기본 정보", "사고·수리 이력", "차량 옵션", "성능·상태점검기록부"), headings.take(4))
         val reportSection = checkNotNull(page.selectFirst("details#inspection-report[open][data-inspection-available]"))
         assertEquals(1, reportSection.select("summary").size)
         assertEquals("#inspection-report", page.select(".price-links a").attr("href"))
@@ -593,23 +599,42 @@ class StaticPublisherTest {
     }
 
     @Test
-    fun `detail displays confirmed accident status and distinct escaped option names`() {
-        val candidates = listOf(
-            approved.copy(hasAccident = " 무사고 ", options = listOf(" 내비게이션 ", "", "내비게이션", "A & B <카메라>")),
-            approved.copy(publicId = "car43x", hasAccident = "유사고"),
-            approved.copy(publicId = "car44x", hasAccident = "단순수리"),
-            approved.copy(publicId = "car45x"),
-        )
-        val catalog = CatalogProjector().project(CatalogInput(site, candidates))
+    fun `inspection verdicts and part repairs appear independently only for a matching report`() {
+        val repairs = listOf(PartRepair("후드", "X"), PartRepair("도어 <좌>", "W"), PartRepair("기타", "U"))
+        val candidate = approved.copy(sourceListingId = archive.sourceListingId)
+        for (accident in listOf("있음", "없음", null)) {
+            for (simple in listOf("있음", "없음", "불명")) {
+                val report = archive.copy(history = InspectionHistoryInput(accident, simple, repairs))
+                val catalog = CatalogProjector().project(
+                    CatalogInput(
+                        site,
+                        listOf(candidate.copy(inspectionArchive = report), approved.copy(publicId = "car43x", inspectionArchive = report)),
+                    ),
+                )
+                val renderer = SiteRenderer(catalog, jacksonObjectMapper())
+                val detail = renderer.detail(catalog.listings.first(), "<p>기록부</p>")
+                assertTrue("성능기록부 기준" in detail)
+                assertTrue("<dt>사고이력</dt><dd>${accident ?: "미확인"}</dd>" in detail)
+                assertTrue("<dt>단순수리</dt><dd>${if (simple == "불명") "미확인" else simple}</dd>" in detail)
+                assertTrue("<li>후드 · 교환 (X)</li>" in detail)
+                assertTrue("<li>도어 &lt;좌&gt; · 판금 또는 용접 (W)</li>" in detail)
+                assertFalse("기타" in Jsoup.parse(detail).select(".part-repairs").text())
+                val mismatch = renderer.detail(catalog.listings.last())
+                assertTrue("<dt>사고이력</dt><dd>미확인</dd>" in mismatch)
+                assertTrue("<dt>단순수리</dt><dd>미확인</dd>" in mismatch)
+                assertTrue("<dt>교환·판금·용접</dt><dd>미확인</dd>" in mismatch)
+            }
+        }
+    }
+
+    @Test
+    fun `detail displays distinct escaped option names`() {
+        val listing = approved.copy(options = listOf(" 내비게이션 ", "", "내비게이션", "A & B <카메라>"))
+        val catalog = CatalogProjector().project(CatalogInput(site, listOf(listing, approved.copy(publicId = "car45x"))))
         val renderer = SiteRenderer(catalog, jacksonObjectMapper())
-        val pages = catalog.listings.associate { it.id to renderer.detail(it) }
-        val detail = pages.getValue("car42x")
-        assertTrue("<dt>사고 여부</dt><dd>사고 없음</dd>" in detail)
-        assertTrue("<dt>사고 여부</dt><dd>사고 있음</dd>" in pages.getValue("car43x"))
-        assertTrue("<dt>사고 여부</dt><dd>미확인</dd>" in pages.getValue("car44x"))
-        assertTrue("<dt>사고 여부</dt><dd>미확인</dd>" in pages.getValue("car45x"))
+        val detail = renderer.detail(catalog.listings.first())
         assertTrue("<li>내비게이션</li><li>A &amp; B &lt;카메라&gt;</li></ul>" in detail)
-        assertTrue("등록된 옵션 정보가 없습니다." in pages.getValue("car45x"))
+        assertTrue("등록된 옵션 정보가 없습니다." in renderer.detail(catalog.listings.last()))
     }
 
     @Test
@@ -617,6 +642,7 @@ class StaticPublisherTest {
         val json = jacksonObjectMapper()
         val input = json.valueToTree<ObjectNode>(CatalogInput(site, listOf(approved)))
         val details = mapOf(
+            "hasAccident" to "무사고",
             "dealershipName" to "검증용 비공개 상사명",
             "dealershipDescription" to "검증용 비공개 상사 소개",
             "dealershipPhone" to "000-0000-9191",
@@ -639,6 +665,7 @@ class StaticPublisherTest {
 
         val detail = output.resolve("cars/car42x/index.html").readText()
         assertTrue("현대 아반떼" in detail && "이 차 문의하기" in detail)
+        assertTrue("<dt>사고이력</dt><dd>미확인</dd>" in detail)
         assertEquals("중고차 찾기", Jsoup.parse(output.resolve("cars/index.html").readText()).select(".finder-title").text())
         assertFalse("차량 소재지" in detail || "상담 가능 지역" in detail)
         for (file in listOf("index.html", "cars/index.html", "cars/car42x/index.html", "sitemap.xml")) {

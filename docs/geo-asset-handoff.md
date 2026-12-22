@@ -166,7 +166,7 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 - 홈 `/`은 차량 검색과 [테마별 추천](geo-consultation-inbox.md#매물-목록과-상세-페이지)을 제공한다. 테마 `/cars/themes/{slug}/`에서 매물과 상담으로 이동할 수 있다. 목록 `/cars/`은 전체 매물의 검색·필터·정렬을 제공하며, 개별 상세는 `/cars/{publicId}/`에서 제공한다.
 - `./gradlew :geo-publisher:run --args='--sample /tmp/bcar-geo-preview'`로 예시 매물 네 대를 생성한다. `python3 -m http.server 3000 --directory /tmp/bcar-geo-preview`로 홈 `/`, 목록 `/cars/`과 상세 `/cars/v7m2q9/`를 확인할 수 있다.
 - 승인 데이터 미리보기에는 `./gradlew :geo-publisher:run --args='/path/catalog.json /path/approved-assets /path/new-output'`를 사용한다. 입력 형식은 [예시 카탈로그](../geo-publisher/src/main/resources/sample/catalog.json)를 참고한다. 운영에서 사용할 사진은 이미지별 파일로 준비하고 `tile` 없이 전달한다. `publicId`는 차량번호·차대번호·원천 매물 번호와 별도로 발급한다. `site.baseUrl`은 canonical URL과 sitemap 기준이 되는 HTTPS 주소다.
-- 상세 화면은 차량 기본정보, 옵션, 성능·상태점검기록부 순서로 정보를 표시한다. 수집된 `hasAccident` 값은 `유사고`와 `무사고`일 때만 사고 여부를 확정해 보여준다. 공개용 카탈로그의 `options`에는 확인된 옵션 이름을 배열로 넣는다. 상세 사진을 누르면 화면 크기에 맞춘 사진 열람 화면이 열리며, 방문자는 양옆의 화살표로 사진을 넘길 수 있다.
+- 상세 화면은 차량 기본정보, 사고·수리 이력, 옵션, 성능·상태점검기록부 순서로 정보를 표시한다. [사고이력과 단순수리](geo-inspection-provenance.md#사고이력과-단순수리)는 성능기록부 기준으로 각각 표시한다. 공개용 카탈로그의 `options`에는 확인된 옵션 이름을 배열로 넣는다. 상세 사진을 누르면 화면 크기에 맞춘 사진 열람 화면이 열리며, 방문자는 양옆의 화살표로 사진을 넘길 수 있다.
 - 차량 상세 수집 잡은 원천 기록부 참조를 차량 상세 `carCheckSrc`에 저장한다. GEO 생성기는 보관된 원본과 매물 연결을 대조하고 일치한 기록부를 `reports/{publicId}/`에 출력한다. 보관 기록이 연결되지 않은 차량은 상세에 미연결 상태를 표시한다. [차량별 기록부 출처와 보관](geo-inspection-provenance.md)
 - 생성기는 성공한 결과를 새 디렉터리에 기록한다. 출력은 현재 검색 색인 차단 메타를 포함하는 검토본이다. 운영 데이터 연동, 가격과 광고 필수 정보 확인, 실제 상담과 공개 배포는 이후 단계에서 연결한다.
 

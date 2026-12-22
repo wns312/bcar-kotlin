@@ -207,6 +207,7 @@ class ArchivedInspectionPublisherTest {
             sourceListingId,
             originalReference,
             InspectionArchiveFile("inspection.zip", hash(zip), "application/zip"),
+            history = InspectionHistoryInput("없음", "있음", listOf(PartRepair("후드", "X"))),
         )
         val invalid = paired.copy(snapshot = InspectionArchiveFile("bad.zip", hash(broken), "application/zip"))
         val input = CatalogInput(
@@ -275,6 +276,9 @@ class ArchivedInspectionPublisherTest {
             assertContains(detail.select(".spec-table").text(), "2026.12.19 01:00")
             assertContains(detail.select(".key-specs").text(), "2022년식")
             assertContains(detail.select(".spec-table").text(), "최초 등록 2021년 1월")
+            assertContains(detail.select("#history-title").text(), "성능기록부 기준")
+            assertContains(detail.select(".spec-table").text(), "사고이력 없음 단순수리 있음")
+            assertContains(detail.select(".part-repairs").text(), "후드 · 교환 (X)")
             assertContains(detail.select(".vehicle-options").text(), "열선 내비게이션")
             assertContains(detail.html(), "vehicleModelDate")
             assertContains(detail.html(), "dateVehicleFirstRegistered")

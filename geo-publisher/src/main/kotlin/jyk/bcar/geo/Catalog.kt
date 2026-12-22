@@ -40,7 +40,6 @@ internal data class ListingInput(
     val photos: List<PhotoInput> = emptyList(),
     val inspectionReport: InspectionReportInput? = null,
     val inspectionArchive: InspectionArchiveInput? = null,
-    val hasAccident: String? = null,
     val options: List<String> = emptyList(),
     val sourceListingId: String? = null,
     val modelYear: Int? = null,
@@ -69,6 +68,18 @@ internal data class InspectionArchiveInput(
     val sourceListingId: String,
     val original: InspectionArchiveFile,
     val snapshot: InspectionArchiveFile? = null,
+    val history: InspectionHistoryInput? = null,
+)
+
+internal data class InspectionHistoryInput(
+    val accident: String? = null,
+    val simpleRepair: String? = null,
+    val repairs: List<PartRepair> = emptyList(),
+)
+
+internal data class PartRepair(
+    val part: String,
+    val code: String,
 )
 
 internal data class InspectionArchiveFile(
@@ -123,7 +134,6 @@ internal data class PublicListing(
     val photos: List<PublicPhoto>,
     val inspectionReportPages: List<PublicInspectionPage>,
     val inspectionArchive: InspectionArchiveInput?,
-    val accidentStatus: AccidentStatus,
     val options: List<String>,
     val modelYear: Int? = null,
     val disclosureCheckedAt: Instant? = null,
@@ -134,6 +144,9 @@ internal data class PublicListing(
     val seller: Map<String, String> = emptyMap(),
     val sellingPriceManwon: Long? = null,
 ) {
+    val accidentStatus get() = InspectionStatus.from(inspectionArchive?.history?.accident)
+    val simpleRepairStatus get() = InspectionStatus.from(inspectionArchive?.history?.simpleRepair)
+    val partRepairs get() = inspectionArchive?.history?.repairs.orEmpty()
     val name: String get() = "$manufacturer $model"
     val fullName: String get() = if (trim.isEmpty()) name else "$name $trim"
     val priceKrw: Long get() = priceManwon.toLong() * 10_000
@@ -159,12 +172,17 @@ internal data class PublicPhoto(
     fun cardFile(publicSite: Boolean): String = if (publicSite) "cards-v1/${file.substringBefore('.')}.webp" else file
 }
 
-internal enum class AccidentStatus(
+internal enum class InspectionStatus(
     val label: String,
 ) {
-    ACCIDENT("사고 있음"),
-    NO_ACCIDENT("사고 없음"),
+    PRESENT("있음"),
+    ABSENT("없음"),
     UNKNOWN("미확인"),
+    ;
+
+    companion object {
+        fun from(value: String?): InspectionStatus = entries.firstOrNull { it.label == value } ?: UNKNOWN
+    }
 }
 
 internal class CatalogProjector(
@@ -251,11 +269,6 @@ internal class CatalogProjector(
             photos,
             if (inspectionSnapshotsOnly) emptyList() else projectInspectionReport(input.inspectionReport, input.sourceListingId),
             projectInspectionArchive(input.inspectionArchive, input.sourceListingId),
-            when (input.hasAccident.nonBlank()) {
-                "유사고" -> AccidentStatus.ACCIDENT
-                "무사고" -> AccidentStatus.NO_ACCIDENT
-                else -> AccidentStatus.UNKNOWN
-            },
             input.options.mapNotNull { it.nonBlank() }.distinct(),
             input.modelYear?.takeIf { it in 1900..2099 },
             input.disclosureCheckedAt?.let { runCatching { Instant.parse(it) }.getOrNull() },

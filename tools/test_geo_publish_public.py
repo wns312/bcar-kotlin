@@ -12,7 +12,7 @@ from unittest.mock import patch
 from botocore.exceptions import ClientError
 from PIL import Image
 
-from geo_disclosures import checked_liens, report_registration, vehicle_options
+from geo_disclosures import checked_liens, report_disclosures, vehicle_options
 from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
 from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, fingerprint, publish, switch_release
@@ -42,6 +42,68 @@ FORM = """<table>
 <tr><th>③ 연식</th><td colspan="2">2022</td></tr>
 <tr><th>⑤ 최초등록일</th><td>2021-12-01</td></tr>
 </table>""".encode()
+
+
+def choices(answer):
+    return "".join(
+        f'<label><input type="checkbox" {"checked" if value in answer else ""}>{value}</label>'
+        for value in ("없음", "있음")
+    )
+
+
+def history_form(accident, simple):
+    return FORM + f"""
+    <table><tr><th colspan="3">⑫ 사고이력<br>(유의사항 4.참조)</th>
+    <td>{choices(accident).replace("<label>", "").replace("</label>", "&nbsp;")}</td>
+    <th>단순수리</th><td>{choices(simple)}</td></tr>
+    <tr><th>⑬ 교환, 판금 등 이상 부위</th><td>
+    <label><img id="accout_2">2.프론트휀더</label>
+    <label><img id="accout_4">4.트렁크리드</label>
+    <label><img id="accout_6">6.쿼터패널(리어휀다)</label>
+    <label><img id="accbone_14">14.필러패널</label>
+    </td></tr></table>""".encode()
+
+
+MARKS = b"""<script>
+var ucAccOutCheck = '{"2":"X","4":"W","6":"W","7":"X"}';
+var ucAccBoneCheck = '{"14":"W","14A":"1","14B":"1"}';
+</script>"""
+REPAIRS = [
+    {"part": "프론트휀더", "code": "X"},
+    {"part": "트렁크리드", "code": "W"},
+    {"part": "쿼터패널(리어휀다)", "code": "W"},
+    {"part": "필러패널 (A, B)", "code": "W"},
+]
+
+
+class InspectionHistoryTest(unittest.TestCase):
+    def test_independent_verdicts_with_or_without_repair_marks(self):
+        for accident in ("있음", "없음", "", "있음없음"):
+            for simple in ("있음", "없음", "", "없음있음"):
+                for marks in (MARKS, b""):
+                    with self.subTest(accident=accident, simple=simple, repairs=bool(marks)):
+                        _, history = report_disclosures(history_form(accident, simple) + marks, "example-one")
+                        self.assertEqual({
+                            "accident": accident if accident in ("있음", "없음") else "미확인",
+                            "simpleRepair": simple if simple in ("있음", "없음") else "미확인",
+                            "repairs": REPAIRS if marks else [],
+                        }, history)
+
+    def test_missing_or_ambiguous_fields_never_default_to_absent(self):
+        _, history = report_disclosures(FORM, "example-one")
+        self.assertEqual({"accident": "미확인", "simpleRepair": "미확인", "repairs": []}, history)
+        body = history_form("있음", "없음") + "<tr><th>단순수리</th><td>있음</td></tr>".encode()
+        _, history = report_disclosures(body + MARKS, "example-one")
+        self.assertEqual("있음", history["accident"])
+        self.assertEqual("미확인", history["simpleRepair"])
+        self.assertEqual(REPAIRS, history["repairs"])
+        self.assertEqual((None, None), report_disclosures(body, "different"))
+        self.assertEqual((None, None), report_disclosures(body + FORM, "example-one"))
+
+    def test_invalid_repair_data_cannot_affect_verdicts(self):
+        body = history_form("없음", "있음") + MARKS.replace(b'"2"', b'invalid').replace(b'"W"', b'"U"')
+        _, history = report_disclosures(body, "example-one")
+        self.assertEqual({"accident": "없음", "simpleRepair": "있음", "repairs": []}, history)
 
 
 class PublicLaunchTest(unittest.TestCase):
@@ -146,10 +208,10 @@ class PublicLaunchTest(unittest.TestCase):
         self.assertEqual(["없음"], vehicle_options(detail, "없음"))
         for value in ("미확인", "정보 없음", "없음,가죽"):
             self.assertEqual([], vehicle_options(detail, value))
-        self.assertEqual({"modelYear": 2022, "firstRegistration": "2021-12"}, report_registration(FORM, "example-one"))
-        self.assertIsNone(report_registration(FORM, "different"))
+        self.assertEqual({"modelYear": 2022, "firstRegistration": "2021-12"}, report_disclosures(FORM, "example-one")[0])
+        self.assertIsNone(report_disclosures(FORM, "different")[0])
         for body in (FORM + FORM, FORM.replace(b"2022", b""), FORM.replace(b"12-01", b"13-01")):
-            self.assertIsNone(report_registration(body, "example-one"))
+            self.assertIsNone(report_disclosures(body, "example-one")[0])
 
     def test_only_trades_attributable_to_the_public_dealer_are_shown(self):
         self.assertEqual({}, trade_details({}, "테스트상사"))
@@ -416,7 +478,7 @@ class PublicLaunchTest(unittest.TestCase):
             return {"type": kind, "sha256": fingerprint, "collectedAt": date, "sizeBytes": len(body),
                     "contentType": content_type, "objectKey": f"inspection/sha256/{fingerprint[:2]}/{fingerprint}"}
 
-        original_body = FORM
+        original_body = history_form("없음", "있음") + MARKS
         original = archive_row(REPORT, original_body, "1", "text/html")
         bundle = io.BytesIO()
         with zipfile.ZipFile(bundle, "w") as archive:
@@ -427,6 +489,7 @@ class PublicLaunchTest(unittest.TestCase):
         storage = {original["objectKey"]: original_body, snapshot["objectKey"]: snapshot_body}
         salt = b"x" * 32
         vehicle = checked_car("example-one", "111")
+        vehicle["detail"]["hasAccident"] = "유사고"
         key = ("thebestcar:111", vehicle["carNumber"])
         public_id = public_listing_id(vehicle, salt)
         photo = {"order": 0, "sourceUrl": "/photo.jpg", "sha256": "1" * 64, "contentType": "image/jpeg",
@@ -475,15 +538,24 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual(with_seller["seller"], other["seller"])
             fresh = catalog(rows)
             listing, = fresh["listings"]
+            self.assertNotIn("hasAccident", listing)
+            self.assertEqual("유사고", vehicle["detail"]["hasAccident"])
+            self.assertEqual({"accident": "없음", "simpleRepair": "있음", "repairs": REPAIRS},
+                             listing["inspectionArchive"]["history"])
+            self.assertEqual(original_body, (assets / (original["sha256"] + ".html")).read_bytes())
             self.assertEqual(snapshot["sha256"], listing["inspectionArchive"]["snapshot"]["sha256"])
             self.assertEqual([], fresh["reusedInspectionViews"])
             self.assertEqual(snapshot_body, (assets / (snapshot["sha256"] + ".zip")).read_bytes())
 
             raw = dict(listing, sourceVehicleNumber=vehicle["carNumber"])
             archive, fingerprint, _, _ = report_view(raw, rows, storage.__getitem__, assets, report_renderer_digest(), None, {})
-            cache = {public_id: {"fingerprint": fingerprint, "archive": archive}}
+            old_archive = {k: v for k, v in archive.items() if k != "history"}
+            cache = {public_id: {"fingerprint": fingerprint, "archive": old_archive,
+                                 "registration": {"modelYear": 2022, "firstRegistration": "2021-12"}}}
             legacy = catalog(rows, reader={original["objectKey"]: original_body}.__getitem__, cache=cache)
             self.assertEqual(fresh["listings"], legacy["listings"])
+            self.assertNotIn("history", old_archive)
+            cache[public_id]["archive"] = archive
             cache[public_id]["registration"] = None
             self.assertEqual([], catalog(rows, reader=None, cache=cache)["listings"])
             cache[public_id]["registration"] = {"modelYear": 2022, "firstRegistration": "2021-12"}
@@ -549,6 +621,7 @@ class PublicLaunchTest(unittest.TestCase):
             publish(storage, "private", Path(directory), report_routes={held_viewer: "c" * 64})
         catalog = {"site": {"business": business}, "reusedInspectionViews": ids[1:], "listings": [
             {"publicId": key, "manufacturer": "기아", "priceManwon": 960, "seller": {"trade": "직접매도"},
+             "inspectionArchive": {"history": {"accident": "없음", "simpleRepair": "있음", "repairs": [{"part": "후드", "code": "X"}]}},
              "photos": [{"file": photo, "approvedForPublicDisplay": True}]} for key, photo in zip(ids, photos)
         ]}
 
@@ -562,6 +635,11 @@ class PublicLaunchTest(unittest.TestCase):
             (site / "cars").mkdir()
             (site / "cars/index.html").write_text("inventory")
             (site / "_geo-listings.json").write_text(json.dumps(ids[:1]))
+            (site / "cars" / ids[0]).mkdir()
+            (site / "cars" / ids[0] / "index.html").write_text(
+                f'<h2 id="history-title">성능기록부 기준</h2><dt>사고이력</dt><dd>{accident}</dd>'
+                '<dt>단순수리</dt><dd>있음</dd><li>후드 · 교환 (X)</li>'
+            )
             if with_viewer:
                 viewer = site / "reports" / ids[0] / "index.html"
                 viewer.parent.mkdir(parents=True)
@@ -570,11 +648,16 @@ class PublicLaunchTest(unittest.TestCase):
         with patch("geo_publish_public.prepare_catalog", return_value=catalog), patch(
             "geo_publish_public.subprocess.run", side_effect=render,
         ):
+            accident = "있음"
             with_viewer = False
             with self.assertRaisesRegex(ValueError, "verified ZIP viewer"):
                 publish_inventory(None, storage, "private")
             self.assertNotIn(f"{PREFIX}/current.json", storage.objects)
             with_viewer = True
+            with self.assertRaisesRegex(ValueError, "inspection summary"):
+                publish_inventory(None, storage, "private")
+            self.assertNotIn(f"{PREFIX}/current.json", storage.objects)
+            accident = "없음"
             publish_inventory(None, storage, "private")
         release = current_release(storage, "private", prefix=PREFIX)
         self.assertEqual(1, release.pointer["listingCount"])

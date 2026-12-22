@@ -261,6 +261,32 @@ def apply_discovery_prices(client, bucket, catalog):
         row["sellingPriceManwon"] = price + next((b[column] for b in bands if price <= b["maxPrice"]), 0)
 
 
+def verify_inspection_history(listings, published, site):
+    """Check the final public HTML against the matched original fields without logging vehicle data."""
+    checked = both = repairs_without_accident = unknown = 0
+    labels = {"X": "교환 (X)", "W": "판금 또는 용접 (W)"}
+    for entry in listings:
+        public_id = entry["publicId"]
+        if public_id not in published:
+            continue
+        history = entry["inspectionArchive"]["history"]
+        accident, simple = history["accident"], history["simpleRepair"]
+        repairs = [f'{item["part"]} · {labels[item["code"]]}' for item in history["repairs"]]
+        page = (site / "cars" / public_id / "index.html").read_text(encoding="utf-8")
+        section = page.partition('id="history-title"')[2].partition("</section>")[0]
+        if ("성능기록부 기준" not in section
+                or re.findall(r"<dt>(사고이력|단순수리)</dt><dd>([^<]*)</dd>", section) != [("사고이력", accident), ("단순수리", simple)]
+                or re.findall(r"<li>([^<]*)</li>", section) != repairs
+                or not repairs and "<dt>교환·판금·용접</dt><dd>미확인</dd>" not in section):
+            raise ValueError("Public inspection summary differs from verified report fields")
+        checked += 1
+        both += accident == simple == "있음"
+        repairs_without_accident += accident == "없음" and bool(repairs)
+        unknown += "미확인" in (accident, simple)
+    print(f"Verified inspection summaries: {checked}, both present: {both}, "
+          f"repairs with accident absent: {repairs_without_accident}, unknown verdicts: {unknown}", flush=True)
+
+
 def direct_sale_counts(vehicles, catalog, published):
     """Summarize the final inventory without logging plates, IDs or dealer names."""
     business = catalog["site"]["business"]["name"]
@@ -418,6 +444,7 @@ def publish_inventory(options, client, bucket):
         if viewers != expected_viewers:
             raise ValueError("Every public listing must have exactly one verified ZIP viewer")
         reports = len(viewers)
+        verify_inspection_history(catalog["listings"], published, output)
         print("GEO home inventory:", direct_sale_counts(inventory[0], catalog, published), flush=True)
         if dry_run:
             check_approvals()
