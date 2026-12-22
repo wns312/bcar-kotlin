@@ -226,6 +226,28 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
     }
 
 
+def direct_sale_counts(vehicles, catalog, published):
+    """Summarize home inventory in a dry run without logging plates, IDs or dealer names."""
+    business = catalog["site"]["business"]["name"]
+    direct = [
+        row["detail"] for row in vehicles.values()
+        if row.get("isActive") is True and (row.get("detail") or {}).get("tradeType") == "직접매도"
+    ]
+    matching = sum(bool(trade_details(detail, business)) for detail in direct)
+    # Diagnose corporate suffixes without relaxing the exact advertising identity rule.
+    def corporate_name(name):
+        return re.sub(r"주식회사|㈜|\(주\)", "", "".join(str(name or "").split()))
+
+    legal_name = corporate_name(business)
+    similar = sum(corporate_name(detail.get("sellingDealer")) == legal_name for detail in direct)
+    ready = {row["publicId"] for row in catalog["listings"] if row["seller"].get("trade") == "직접매도"}
+    return {
+        "source_direct": len(direct), "matching_business": matching,
+        "corporate_name_variants": similar - matching, "reviewed_and_complete": len(ready),
+        "eligible_direct": len(ready & published), "eligible_brokered": len(published - ready),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--region", default="ap-northeast-2")
@@ -329,6 +351,7 @@ def publish_inventory(options, client, bucket):
         reports = len(viewers)
         if dry_run:
             check_approvals()
+            print("GEO home inventory:", direct_sale_counts(inventory[0], catalog, published))
             before = (previous.pointer or {}).get("listingCount", 0)
             print(f"Dry run: {before} current, {listing_count} eligible, {reports} ZIP viewers. No changes published.")
             return listing_count

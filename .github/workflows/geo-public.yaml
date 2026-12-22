@@ -2,6 +2,11 @@ name: Refresh BCAR Motors inventory
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "공개 조건과 직접매도·알선 대수만 확인 (게시 안 함)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,4 +40,8 @@ jobs:
         run: |
           test "$(aws sts get-caller-identity --query Account --output text)" = "313736530215"
           python -m pip install boto3==1.44.18 Pillow==13.0.0
-          python tools/geo_publish_public.py
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python tools/geo_publish_public.py --dry-run
+          else
+            python tools/geo_publish_public.py
+          fi

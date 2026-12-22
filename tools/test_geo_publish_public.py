@@ -17,7 +17,7 @@ from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
 from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, publish, switch_release
 from geo_publish_public import (
-    APPROVALS, NUMBER_FILE, PREFIX, listing_numbers, prepare_catalog, publish_inventory, read_approvals, trade_details,
+    APPROVALS, NUMBER_FILE, PREFIX, direct_sale_counts, listing_numbers, prepare_catalog, publish_inventory, read_approvals, trade_details,
 )
 from geo_refresh_preview import public_listing_id, report_renderer_digest, report_view
 from test_geo_refresh_preview import Bucket, car
@@ -145,6 +145,19 @@ class PublicLaunchTest(unittest.TestCase):
         self.assertEqual({"trade": "매매알선", "ownerDealer": "테스트상사"}, trade_details(brokered, "다른상사"))
         self.assertEqual({}, trade_details(brokered, "테스트 상사"))
         self.assertEqual({}, trade_details(brokered, ""))
+
+    def test_home_inventory_breakdown_uses_the_business_and_final_release(self):
+        vehicles = {i: {"isActive": i != 3, "detail": {"tradeType": "직접매도", "sellingDealer": name}}
+                    for i, name in enumerate(["자사", "자 사", "타사", "자사", "(주)자사"])}
+        catalog = {"site": {"business": {"name": "자사"}}, "listings": [
+            {"publicId": "a", "seller": {"trade": "직접매도"}},
+            {"publicId": "b", "seller": {"trade": "직접매도"}},
+            {"publicId": "c", "seller": {"trade": "매매알선"}},
+        ]}
+        self.assertEqual({
+            "source_direct": 4, "matching_business": 2, "corporate_name_variants": 1, "reviewed_and_complete": 2,
+            "eligible_direct": 1, "eligible_brokered": 1,
+        }, direct_sale_counts(vehicles, catalog, {"b", "c"}))
 
     def test_missing_business_details_stop_publication(self):
         for key in ("name", "address", "phone", "association", "associationAddress", "associationPhone", "agent", "card"):
