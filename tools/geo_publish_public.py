@@ -271,6 +271,31 @@ def direct_sale_counts(vehicles, catalog, published):
     }
 
 
+def dealer_source_counts(vehicles, business):
+    """A mirror may advertise the site's stock as brokered. Count it for review only."""
+    totals = {}
+    name = "".join(business.split())
+    for vehicle in vehicles.values():
+        if vehicle.get("isActive") is not True:
+            continue
+        detail = vehicle.get("detail") or {}
+        source = listing_source(vehicle) if detail.get("sourceKey") else None
+        row = totals.setdefault(source or "unattributed", {
+            "active": 0, "direct": 0, "own_direct": 0, "own_brokered": 0, "name_variants": 0,
+        })
+        row["active"] += 1
+        dealer = "".join(str(detail.get("sellingDealer") or "").split())
+        matches = bool(name) and dealer == name
+        if detail.get("tradeType") == "직접매도":
+            row["direct"] += 1
+            row["own_direct"] += int(matches)
+        elif detail.get("tradeType") == "매매알선":
+            row["own_brokered"] += int(matches)
+        if name and not matches and re.sub(r"주식회사|㈜|\(주\)", "", dealer) == name:
+            row["name_variants"] += 1
+    return dict(sorted(totals.items()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--region", default="ap-northeast-2")
@@ -380,6 +405,7 @@ def publish_inventory(options, client, bucket):
         if dry_run:
             check_approvals()
             print("GEO home inventory:", direct_sale_counts(inventory[0], catalog, published))
+            print("GEO dealer sources:", dealer_source_counts(inventory[0], catalog["site"]["business"]["name"]))
             before = (previous.pointer or {}).get("listingCount", 0)
             print(f"Dry run: {before} current, {listing_count} eligible, {reports} ZIP viewers. No changes published.")
             return listing_count

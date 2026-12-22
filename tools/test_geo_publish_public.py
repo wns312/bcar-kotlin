@@ -17,7 +17,7 @@ from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
 from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, publish, switch_release
 from geo_publish_public import (
-    APPROVALS, NUMBER_FILE, PREFIX, apply_discovery_prices, direct_sale_counts, listing_numbers, prepare_catalog, publish_inventory, read_approvals, trade_details,
+    APPROVALS, NUMBER_FILE, PREFIX, apply_discovery_prices, dealer_source_counts, direct_sale_counts, listing_numbers, prepare_catalog, publish_inventory, read_approvals, trade_details,
 )
 from geo_refresh_preview import public_listing_id, report_renderer_digest, report_view
 from test_geo_refresh_preview import Bucket, car
@@ -178,6 +178,19 @@ class PublicLaunchTest(unittest.TestCase):
             "source_direct": 4, "matching_business": 2, "corporate_name_variants": 1, "reviewed_and_complete": 2,
             "eligible_direct": 1, "eligible_brokered": 1,
         }, direct_sale_counts(vehicles, catalog, {"b", "c"}))
+
+    def test_dealer_sources_count_mirror_candidates_without_assuming_ownership(self):
+        rows = {
+            i: {"isActive": i != 4, "detail": {"sourceKey": "carmodoo:jym", "tradeType": trade, "sellingDealer": name}}
+            for i, (trade, name) in enumerate([("직접매도", "타사"), ("매매알선", "자 사"), ("매매알선", "㈜자사"),
+                                               ("직접매도", "자사"), ("매매알선", "자사")])
+        }
+        rows[3]["detail"].pop("sourceKey")
+        counts = dealer_source_counts(rows, "자사")
+        self.assertEqual({"active": 3, "direct": 1, "own_direct": 0, "own_brokered": 1, "name_variants": 1},
+                         counts["carmodoo:jym"])
+        self.assertEqual(1, counts["unattributed"]["own_direct"])
+        self.assertEqual({}, trade_details(rows[1]["detail"], "자사"))
 
     def test_missing_business_details_stop_publication(self):
         for key in ("name", "address", "phone", "association", "associationAddress", "associationPhone", "agent", "card"):
