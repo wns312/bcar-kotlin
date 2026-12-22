@@ -277,7 +277,7 @@ internal class SiteRenderer(
         return """
             <a class="home-image" href="$base${listing.path}" aria-label="$name 상세 보기">
               $image
-              <span class="home-image-caption">$name <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></span>
+              <span class="home-image-caption"><span>$name</span> <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></span>
             </a>
             """.trimIndent()
     }

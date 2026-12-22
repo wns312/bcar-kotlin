@@ -272,7 +272,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
 
 .home-image .vehicle-photo {
   height: auto;
-  aspect-ratio: 1.58;
+  aspect-ratio: 4 / 3;
 }
 
 .home-image .photo-tile {
@@ -283,6 +283,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
   position: absolute;
   right: 12px;
   bottom: 12px;
+  max-width: calc(100% - 24px);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -295,9 +296,25 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
   font-weight: 660;
 }
 
+.home-image-caption span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .home-image-caption .icon {
+  flex-shrink: 0;
   width: 16px;
   height: 16px;
+}
+
+@media(max-width:479px) {
+  .home-image-caption {
+    padding: 8px 10px;
+    gap: 6px;
+    font-size: clamp(12px,3.2vw,14px);
+    letter-spacing: -.02em;
+  }
 }
 
 .home-listings {
@@ -358,9 +375,6 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
 @media(min-width:800px) {
   .home-copy h1 {
     font-size: min(4.8vw,54px);
-  }
-  .home-hero-inner:has(.home-image) .home-image .vehicle-photo {
-    aspect-ratio: 4 / 3;
   }
   .home-hero-inner:has(.home-image) {
     grid-template-columns: minmax(0,.85fr) minmax(0,1.35fr);
