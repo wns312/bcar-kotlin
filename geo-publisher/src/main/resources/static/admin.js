@@ -987,6 +987,9 @@
     const next = $('#approval-next');
     const form = $('#approval-actions');
     const confirmed = $('#approval-confirm');
+    const selectionBar = $('#approval-selection');
+    const clearSelection = $('#approval-clear');
+    const jump = $('#approval-jump');
     const buttons = [...form.querySelectorAll('button')];
     const sourceNames = {
       thebestcar: '더베스트카', 'carmodoo:no1-kcar': 'No.1 K-CAR', 'carmodoo:jym': '진영민',
@@ -1153,6 +1156,10 @@
       previous.disabled = busy || !data?.page;
       next.disabled = busy || !data || data.page + 1 >= data.pages;
       const ids = selected();
+      form.classList.toggle('awaiting-selection', !!data?.automatic && !ids.length);
+      selectionBar.hidden = !ids.length;
+      $('#approval-count').textContent = `${number.format(ids.length)}대 선택`;
+      clearSelection.disabled = busy;
       for (const button of buttons) {
         const scope = button.dataset.scope;
         const action = button.dataset.action;
@@ -1294,7 +1301,28 @@
     previous.addEventListener('click', () => load(data.source, data.page - 1));
     next.addEventListener('click', () => load(data.source, data.page + 1));
     form.addEventListener('change', controls);
-    body.addEventListener('change', controls);
+    if ('IntersectionObserver' in window) {
+      const observer = new IntersectionObserver(([entry]) => {
+        jump.hidden = entry.intersectionRatio >= 1;
+      }, {threshold: 1});
+      observer.observe(form.querySelector('.approval-controls'));
+    }
+    jump.addEventListener('click', () => {
+      form.scrollIntoView({block: 'center'});
+      confirmed.focus({preventScroll: true});
+    });
+    clearSelection.addEventListener('click', () => {
+      for (const input of body.querySelectorAll('input:checked')) input.checked = false;
+      confirmed.checked = false;
+      controls();
+    });
+    body.addEventListener('change', event => {
+      if (data?.automatic && !body.querySelector('input:checked')) confirmed.checked = false;
+      controls();
+      if (event.target.checked && selectionBar.offsetHeight) {
+        event.target.closest('tr').scrollIntoView({block: 'nearest'});
+      }
+    });
     document.addEventListener('visibilitychange', refreshProgress);
     return {
       pause,
