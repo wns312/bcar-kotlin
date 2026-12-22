@@ -323,6 +323,7 @@ def report_renderer_digest():
         (kotlin / "ArchivedInspectionPublisher.kt").read_bytes()
         + (kotlin / "InspectionBody.kt").read_bytes()
         + (kotlin / "InspectionForm.kt").read_bytes()
+        + (root / "geo-publisher/src/main/resources/static/inspection.css").read_bytes()
         + (root / "geo-publisher/src/main/resources/templates/inspection-sheet.html").read_bytes()
         + (root / "geo-publisher/src/main/resources/templates/inspection-report.html").read_bytes()
         + (root / "tools/geo_attach_inspection_archives.py").read_bytes()

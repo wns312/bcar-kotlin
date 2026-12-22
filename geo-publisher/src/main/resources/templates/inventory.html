@@ -1,27 +1,53 @@
 <main id="main">
 <section id="inventory" aria-labelledby="list-title">
 <div class="wrap finder-wrap">
+<form class="finder" id="search-form" role="search" action="#inventory">
+<div class="finder-heading">
 <h1 class="finder-title">중고차 찾기</h1>
-<form class="finder" id="search-form" action="#inventory">
-<label class="finder-field keyword-field" for="keyword"><span>검색어</span><span class="field-control"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.1 15.1 5 5"/></svg><input id="keyword" name="q" type="search" placeholder="차량명 또는 매물번호" autocomplete="off"></span></label>
-<label class="finder-field" for="budget"><span>차량 가격</span><span class="field-control"><select name="budget" id="budget"><option value="">제한 없음</option><option value="1000">1,000만 원 이하</option><option value="1500">1,500만 원 이하</option><option value="2000">2,000만 원 이하</option><option value="3000">3,000만 원 이하</option></select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></label>
-<label class="finder-field" for="distance"><span>주행거리</span><span class="field-control"><select name="km" id="distance"><option value="">제한 없음</option><option value="30000">3만 km 이하</option><option value="50000">5만 km 이하</option><option value="100000">10만 km 이하</option><option value="150000">15만 km 이하</option></select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></label>
-<label class="finder-field" for="year"><span>연식</span><span class="field-control"><select name="year" id="year"{{yearDisabled}}><option value="">전체 연식</option>{{yearOptions}}</select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></label>
-<button class="btn primary search-submit" type="submit"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.1 15.1 5 5"/></svg>매물 검색</button></form></div>
-<div class="wrap inventory"><div class="inventory-heading"><h2><span id="list-title">전체 매물</span><span class="inventory-count" id="count">{{count}}대</span></h2><span class="sample">{{catalogLabel}}</span></div>
-<p class="saved-help" hidden>관심 매물과 저장 당시 가격은 이 브라우저에만 남아요.</p>
+<span class="sample">{{catalogLabel}}</span>
+<button type="button" id="filter-reset" hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v6h6M3.5 10a8.5 8.5 0 1 1 .7 6"/></svg>조건 초기화</button>
+</div>
+<div class="finder-panel">
+<div class="finder-search"><label class="finder-field keyword-field" for="keyword"><span class="sr-only">검색어</span><span class="field-control"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.1 15.1 5 5"/></svg><input id="keyword" name="q" type="search" placeholder="차량명, 트림, 매물번호" autocomplete="off"></span></label>
+<button class="btn primary search-submit" type="submit"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.1 15.1 5 5"/></svg>매물 검색</button></div>
 <div class="vehicle-filters" role="group" aria-label="차량별 필터" hidden>
   <div class="origin-switch" role="group" aria-label="국산차·수입차 구분">
     <button type="button" data-origin="" aria-pressed="true">전체</button>
     <button type="button" data-origin="domestic" aria-pressed="false">국산차</button>
     <button type="button" data-origin="imported" aria-pressed="false">수입차</button>
   </div>
-  <select id="make" aria-label="제조사"><option value="">제조사 전체</option>{{makeOptions}}</select>
-  <select id="model" aria-label="모델" disabled><option value="">모델 선택</option></select>
-  <select id="trim" aria-label="트림" disabled><option value="">트림 선택</option></select>
+
+<datalist id="make">{{makeOptions}}</datalist>
+<div class="finder-field make-field"><span id="make-label">제조사</span><button type="button" id="make-toggle" aria-haspopup="dialog" aria-controls="make-dialog" aria-labelledby="make-label make-value"><img id="make-logo" alt="" hidden><span id="make-value">전체</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>
+<label class="finder-field" for="model"><span>모델</span><span class="field-control"><select id="model" disabled><option value="">선택</option></select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></label>
+<div class="finder-field trim-field"><span id="trim-label">트림</span><button type="button" class="field-control" id="trim" aria-haspopup="dialog" aria-controls="trim-dialog" aria-labelledby="trim-label trim-value"><span id="trim-value">검색 · 복수 선택</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>
 </div>
-<div class="toolbar"><div class="chips" aria-label="매물 빠른 필터"><button type="button" data-kind="" aria-pressed="true">전체 차종</button><button type="button" data-kind="세단" aria-pressed="false"{{sedanHidden}}>세단</button><button type="button" data-kind="SUV" aria-pressed="false">SUV</button><button type="button" data-kind="경차" aria-pressed="false">경차</button><button type="button" data-kind="전기" aria-pressed="false">전기차</button></div>
-<label class="sort"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h15M4 12h10M4 18h5"/></svg><span class="sr-only">매물 정렬</span><select id="sort"><option value="recent">기본순</option><option value="price">가격 낮은 순</option><option value="km">주행거리 짧은 순</option></select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></label></div><div id="criteria" hidden></div>
+<div class="range-filters">
+<label class="finder-field" for="budget"><span>차량 가격</span><span class="field-control"><select name="budget" id="budget"><option value="">제한 없음</option><option value="1000">1,000만 원 이하</option><option value="1500">1,500만 원 이하</option><option value="2000">2,000만 원 이하</option><option value="3000">3,000만 원 이하</option></select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></label>
+<label class="finder-field" for="distance"><span>주행거리</span><span class="field-control"><select name="km" id="distance"><option value="">제한 없음</option><option value="30000">3만 km 이하</option><option value="50000">5만 km 이하</option><option value="100000">10만 km 이하</option><option value="150000">15만 km 이하</option></select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></label>
+<label class="finder-field" for="year"><span>연식</span><span class="field-control"><select name="year" id="year"{{yearDisabled}}><option value="">전체 연식</option>{{yearOptions}}</select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></label>
+</div>
+<div class="chips" aria-label="매물 빠른 필터"><button type="button" data-kind="" aria-pressed="true">전체 차종</button><button type="button" data-kind="세단" aria-pressed="false"{{sedanHidden}}>세단</button><button type="button" data-kind="SUV" aria-pressed="false">SUV</button><button type="button" data-kind="경차" aria-pressed="false">경차</button><button type="button" data-kind="전기" aria-pressed="false">전기차</button></div>
+</div>
+</form>
+<dialog class="picker" id="make-dialog" aria-labelledby="make-title">
+  <div class="make-heading"><h2 id="make-title">제조사 선택</h2><button class="dialog-close" type="button" aria-label="제조사 선택 닫기" data-close><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+  <div class="make-tools"><label><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.1 15.1 5 5"/></svg><input id="make-search" type="search" aria-label="제조사 검색" placeholder="제조사 검색" autocomplete="off"></label>
+  <button type="button" id="make-clear">제조사 전체</button></div>
+  <div id="make-list"></div>
+</dialog>
+<dialog class="picker" id="trim-dialog" aria-labelledby="trim-title" aria-describedby="trim-scope">
+  <div class="make-heading"><h2 id="trim-title">트림 선택</h2><button class="dialog-close" type="button" aria-label="트림 선택 닫기" data-close><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+  <p id="trim-scope"></p>
+  <div class="make-tools"><label><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.1 15.1 5 5"/></svg><input id="trim-search" type="search" aria-label="트림 검색" placeholder="트림명, 연료, 구동 방식 검색" autocomplete="off"></label></div>
+  <div class="trim-summary"><span id="trim-count" role="status"></span><button type="button" id="trim-clear">선택 초기화</button></div>
+  <div id="trim-list" role="group" aria-label="트림 목록"></div>
+  <div class="trim-actions"><button type="button" class="btn primary" id="trim-apply"></button></div>
+</dialog>
+</div>
+<div class="wrap inventory"><div class="inventory-heading"><h2><span id="list-title">전체 매물</span><span class="inventory-count" id="count">{{count}}대</span></h2><label class="sort"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h15M4 12h10M4 18h5"/></svg><span class="sr-only">매물 정렬</span><select id="sort"><option value="recent">기본순</option><option value="price">가격 낮은 순</option><option value="km">주행거리 짧은 순</option></select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></label></div>
+<p class="saved-help" hidden>관심 매물과 저장 당시 가격은 이 브라우저에만 남아요.</p>
+<div id="inventory-loading" role="status" hidden><span class="sr-only">매물 검색 중</span></div>
 <p id="inventory-feedback" role="status" hidden></p>
 <div id="compare-bar" hidden>
 <span role="status" id="compare-status">2~3대를 선택해 주세요</span>
@@ -34,5 +60,6 @@
 <table aria-labelledby="compare-title"></table>
 </dialog>
 <div class="grid" id="cards">{{cards}}</div>
+<div id="origin-cards" hidden>{{originCards}}</div>
 <nav id="pagination" aria-label="매물 페이지" hidden></nav>
 <div id="empty" class="empty"{{initialEmpty}}><div class="empty-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.1 15.1 5 5"/></svg></div><h3 id="empty-title">공개된 매물이 없어요</h3><p id="empty-desc"></p><a id="empty-reset" href="{{base}}cars/#inventory" class="btn secondary">전체 매물 보기 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></a></div><p class="sr-only" id="results-status" aria-live="polite"></p></div></section></main>

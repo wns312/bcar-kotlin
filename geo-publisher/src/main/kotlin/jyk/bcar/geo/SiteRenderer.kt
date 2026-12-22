@@ -3,6 +3,7 @@ package jyk.bcar.geo
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.text.NumberFormat
 import java.time.ZoneId
@@ -30,12 +31,13 @@ internal class SiteRenderer(
     )
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
     private val assetVersion = MessageDigest.getInstance("SHA-256").run {
-        for (file in listOf("app.js", "styles.css")) resource("static/$file").use { update(it.readBytes()) }
+        resource("static/app.js").use { update(it.readBytes()) }
+        update(siteStyles.toByteArray())
         HexFormat.of().formatHex(digest(), 0, 8)
     }
     private val escapedCatalogLabel = when {
         catalog.sample -> "디자인 시안 · 예시 매물"
-        publicSite -> SITE_NAME
+        publicSite -> ""
         else -> "공개 검토본"
     }
     val themes by lazy { selectThemes(catalog.listings) }
@@ -62,7 +64,7 @@ internal class SiteRenderer(
               <div class="discovery-heading"><h2 id="theme-heading">테마관</h2>
                 <a href="${base}cars/#inventory">전체 매물 ›</a></div>
               <div class="grid theme-grid">$links</div>
-              <small class="art-note">테마 사진은 연출 이미지입니다.</small>
+              <small class="art-note">연출 이미지입니다.</small>
             </section>
             """.trimIndent()
     }
@@ -93,14 +95,6 @@ internal class SiteRenderer(
             val hidden = if (index > 0) " hidden" else ""
             """<div class="grid pick-grid"$hidden>$items</div>"""
         }
-        val rules = (group?.let { listOf(it) } ?: themes).joinToString("") { (t) ->
-            val note = when (t) {
-                Theme.FIRST -> " · 밴 제외"
-                Theme.FAMILY -> " · 캠핑카 제외"
-                else -> ""
-            }
-            "<p><b>${t.title}</b>$note<br>${number(t.pricePoint)}만 원 이하 · ${t.yearPoint}년식 이상 · ${t.kmPoint / 10000}만 km 이하</p>"
-        }
         val more = if (rounds.size > 1) {
             """<button type="button" class="btn secondary pick-more" hidden>다른 추천 보기 <span aria-live="polite">1 / ${rounds.size}</span></button>"""
         } else {
@@ -111,7 +105,6 @@ internal class SiteRenderer(
             base,
             mapOf(
                 "inventoryLink" to if (group == null) inventoryLink(base) else "",
-                "rules" to rules,
                 "rounds" to rounds.joinToString(""),
                 "more" to more,
             ),
@@ -202,10 +195,24 @@ internal class SiteRenderer(
     }
 
     fun inventory(base: String): String {
-        val makes = catalog.listings
-            .map { it.manufacturer }
-            .distinct()
-            .sorted()
+        val makes = catalog.listings.groupingBy { it.manufacturer }.eachCount()
+        val orderedMakes = makeLogos.keys.filter { it in makes } + (makes.keys - makeLogos.keys).sorted()
+        val first = catalog.listings.take(INVENTORY_PAGE_SIZE)
+        val firstIds = first.mapTo(mutableSetOf()) { it.id }
+        // Embed only the additional cards needed for the two origin tabs. These go through
+        // the same public price rewrite as the main grid, without fetching extra photos.
+        val extra = if (paged) {
+            listOf("domestic", "imported").flatMap { origin ->
+                catalog.listings
+                    .asSequence()
+                    .filter { vehicleOrigin(it.manufacturer) == origin }
+                    .take(INVENTORY_PAGE_SIZE)
+                    .filterNot { it.id in firstIds }
+                    .toList()
+            }
+        } else {
+            emptyList()
+        }
         val years = catalog.listings
             .mapNotNull { it.modelYear }
             .distinct()
@@ -214,11 +221,18 @@ internal class SiteRenderer(
             "inventory",
             base,
             mapOf(
-                "cards" to cards(catalog.listings.take(INVENTORY_PAGE_SIZE), base),
+                "cards" to cards(first, base),
+                "originCards" to extra.joinToString("\n") {
+                    render("card", base, vehicle(it, base, card = true, deferred = true))
+                },
                 "count" to inventoryCount,
                 "catalogLabel" to escapedCatalogLabel,
-                "makeOptions" to makes.joinToString("") { make ->
-                    """<option value="${escape(make)}" data-origin="${vehicleOrigin(make)}">${escape(make)}</option>"""
+                "makeOptions" to orderedMakes.joinToString("") { make ->
+                    val logo = makeLogos[make]?.let { """ data-logo="${base}assets/makes/$it.png"""" }.orEmpty()
+                    val label = escape(make)
+                    val origin = vehicleOrigin(make)
+                    val count = makes.getValue(make)
+                    """<option value="$label" data-origin="$origin" data-count="$count"$logo>$label</option>"""
                 },
                 "yearOptions" to years.joinToString("") { """<option value="$it">${it}년식부터</option>""" },
                 "sedanHidden" to if (catalog.listings.any { it.body == "세단" }) "" else " hidden",
@@ -226,7 +240,7 @@ internal class SiteRenderer(
                 "initialEmpty" to if (catalog.listings.isEmpty()) "" else " hidden",
             ),
         )
-        val items = catalog.listings.take(INVENTORY_PAGE_SIZE).mapIndexed { index, listing ->
+        val items = first.mapIndexed { index, listing ->
             mapOf("@type" to "ListItem", "position" to index + 1, "name" to listing.fullName, "url" to canonical(listing.path))
         }
         val title = "$SITE_LOCALITY 중고차 매물"
@@ -244,9 +258,20 @@ internal class SiteRenderer(
         )
     }
 
+    private fun vehicleLinks(listing: PublicListing, base: String): String = buildString {
+        val filters = mutableListOf<String>()
+        for ((field, value) in listOf("make" to listing.manufacturer, "model" to listing.model, "trim" to listing.trim)) {
+            if (value.isBlank()) continue
+            filters += "$field=${URLEncoder.encode(value, Charsets.UTF_8)}"
+            val path = "${base}cars/?${filters.joinToString("&amp;")}#inventory"
+            append("""<a href="$path">${escape(value)}</a>""")
+        }
+    }
+
     fun detail(listing: PublicListing, inspectionBody: String? = null, disclosurePath: String? = null): String {
         val base = "../../"
         val values = vehicle(listing, base) + mapOf(
+            "vehicleLinks" to vehicleLinks(listing, base),
             "specs" to specs(listing),
             "accident" to listing.accidentStatus.label,
             "simpleRepair" to listing.simpleRepairStatus.label,
@@ -347,7 +372,7 @@ internal class SiteRenderer(
             "robots" to if (publicSite) "index,follow" else "noindex,nofollow",
             "stylesheet" to if (path.isEmpty() && publicSite) {
                 // Home can paint from its first response without blocking on a second authenticated request.
-                "<style>" + resource("static/styles.css").bufferedReader().use { it.readText() } + "</style>"
+                "<style>$siteStyles</style>"
             } else {
                 """<link rel="stylesheet" href="${base}styles.css?v=$assetVersion">"""
             },

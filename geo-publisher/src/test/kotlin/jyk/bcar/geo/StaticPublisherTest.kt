@@ -191,6 +191,11 @@ class StaticPublisherTest {
         assertEquals("BCAR 중고차 매매 | 수원 더베스트자동차 <수원>", home.title())
         val inventory = Jsoup.parse(renderer.inventory("../"))
         assertTrue(inventory.select("#inventory #search-form #keyword").isNotEmpty())
+        assertEquals(1, inventory.select("#search-form #filter-reset").size)
+        assertEquals(1, inventory.select("#search-form #make-toggle[aria-controls=make-dialog]").size)
+        assertEquals(1, inventory.select("#search-form .chips").size)
+        assertTrue(inventory.select("#criteria, .card-arrow").isEmpty())
+        assertFalse("BCAR 중고차" in inventory.body().text())
         assertEquals(listOf("1000", "1500", "2000", "3000"), inventory.select("#budget option").eachAttr("value").drop(1))
         assertEquals(listOf("30000", "50000", "100000", "150000"), inventory.select("#distance option").eachAttr("value").drop(1))
         assertEquals("2023", inventory.select("#year option").last()!!.attr("value"))
@@ -241,7 +246,8 @@ class StaticPublisherTest {
         for (car in catalog.listings) {
             assertEquals(make, car.manufacturer)
             assertEquals("imported", vehicleOrigin(car.manufacturer))
-            assertEquals(title, car.model)
+            assertEquals("이티밴", car.model)
+            assertEquals("EV 밴 프로 2인승", car.trim)
             assertEquals("$make $title", car.fullName)
         }
     }
@@ -265,11 +271,14 @@ class StaticPublisherTest {
         assertEquals("현대", card.attr("data-make"))
         assertEquals("현대 아반떼", card.attr("data-name"))
         assertEquals("1.6 A & B", card.attr("data-trim"))
+        assertEquals("trim-dialog", inventory.select("#trim[aria-haspopup=dialog]").single().attr("aria-controls"))
+        assertTrue(inventory.select("#trim-dialog #trim-search[type=search]").isNotEmpty())
+        assertTrue(inventory.select("#trim-dialog #trim-apply").isNotEmpty())
         assertEquals("맨 위로", inventory.select(".back-to-top[hidden]").attr("aria-label"))
     }
 
     @Test
-    fun `inventory embeds only first page and limits the searchable file to public fields`() {
+    fun `inventory embeds first pages by origin and limits the searchable file to public fields`() {
         val candidates = (1..48).map { approved.copy(publicId = "car" + it.toString().padStart(3, '0'), model = "모델 $it") } +
             approved.copy(publicId = "car049", manufacturer = "BMW", model = "X1", trim = "xDrive") +
             approved.copy(publicId = "hidden1", active = false)
@@ -280,9 +289,15 @@ class StaticPublisherTest {
         StaticPublisher(json) { byteArrayOf(1).inputStream() }.write(catalog, output)
         val home = output.resolve("index.html").readText()
         val inventory = output.resolve("cars/index.html").readText()
-        assertEquals(24, Regex("data-car=").findAll(inventory).count())
+        val document = Jsoup.parse(inventory)
+        assertEquals(24, document.select("#cards [data-car]").size)
+        assertEquals(1, document.select("#origin-cards[hidden] [data-car]").size)
+        assertTrue(document.select("#origin-cards img[src]").isEmpty())
+        assertEquals("1", document.select("#make [value=BMW]").attr("data-count"))
+        assertTrue(output.resolve("assets/makes/bmw.png").exists())
         assertTrue("data-inventory-size=\"49\"" in inventory && "id=\"pagination\"" in inventory)
-        assertFalse("car049" in home || "car049" in inventory)
+        assertFalse("car049" in home || "hidden1" in inventory)
+        assertEquals(1, document.select("#origin-cards [data-car=car049]").size)
         assertTrue("loading=\"lazy\"" in inventory && "consult-search" in home)
         val rows = json.readTree(output.resolve("cars/catalog.json").readText())
         assertEquals(49, rows.size())
@@ -302,6 +317,8 @@ class StaticPublisherTest {
     @Test
     fun `preserve source grades and keep generation names attached to the model`() {
         val cases = listOf(
+            Triple("렉서스", "ES(6세대)", "300h 슈프림"),
+            Triple("포드", "머스탱(6세대)", "쿠페 2.3 프리미엄"),
             Triple("기아", "올 뉴모닝(JA)", "가솔린 럭셔리"),
             Triple("기아", "모닝 어반", "프레스티지"),
             Triple("기아", "신형 카니발(KA4)", "9인승 디젤 프레스티지"),
@@ -359,6 +376,12 @@ class StaticPublisherTest {
         assertTrue(title in inventory.select("#consult-vehicle").text())
         val detail = Jsoup.parse(renderer.detail(first))
         assertTrue(title in detail.title())
+        val links = detail.select(".breadcrumbs a")
+        assertEquals(listOf("전체 매물", "기아", "올 뉴모닝(JA)", "가솔린 럭셔리"), links.eachText())
+        assertTrue(links[1].attr("href").startsWith("../../cars/?make="))
+        assertFalse("model=" in links[1].attr("href") || "trim=" in links[2].attr("href"))
+        assertTrue("&model=" in links[3].attr("href") && "&trim=" in links[3].attr("href"))
+        assertTrue(detail.select(".back-link").isEmpty())
         val car = json.readTree(detail.select("script[type=application/ld+json]").single().data())
         assertEquals(title, car["name"].asText())
         assertEquals(first.model, car["model"].asText())
@@ -499,13 +522,12 @@ class StaticPublisherTest {
         assertEquals("./cars/#inventory", home.select("#picks .inventory-link").attr("href"))
         assertEquals(listOf("themes", "picks"), home.select("#picks, #themes").eachAttr("id"))
         val page = Jsoup.parse(output.resolve("cars/themes/weekend-suv/index.html").readText())
+        assertEquals("연출 이미지입니다.", home.select(".art-note").text())
         for (document in listOf(home, page)) {
-            val summary = document.select(".pick-explanation > div > p").text()
-            assertTrue("각 1점" in summary && "압류·저당" in summary)
+            val explanation = document.select(".pick-explanation").single()
+            assertEquals("가격, 연식, 주행거리를 기준으로 선정합니다.", explanation.select("p").single().text())
+            assertTrue(document.select(".pick-explanation details").isEmpty())
             assertFalse("동점" in document.text() || "자사 매물" in document.text())
-            val rules = document.select(".pick-explanation details").single()
-            assertFalse(rules.hasAttr("open"))
-            assertTrue("1,500만 원 이하" in rules.text())
         }
         val url = "https://example.test/catalog/cars/themes/weekend-suv/"
         assertEquals(url, page.select("link[rel=canonical]").attr("href"))

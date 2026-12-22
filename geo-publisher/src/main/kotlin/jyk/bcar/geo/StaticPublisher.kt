@@ -116,6 +116,7 @@ internal class StaticPublisher(
                 input
             }
             val renderer = if (publicR2) SiteRenderer(catalog, json, publicSite = true) else details
+            writeText(stage, "styles.css", siteStyles)
             for (asset in staticAssets) {
                 copy(stage, asset, resource("static/$asset"))
             }
@@ -234,13 +235,13 @@ internal class StaticPublisher(
     private companion object {
         val archivedFile = Regex("[a-f0-9]{64}\\.(jpg|png|webp)")
         val staticAssets = listOf(
-            "styles.css",
             "app.js",
             "assets/pretendard.woff2",
             "assets/pretendard-license.txt",
             "assets/bcar-heading.woff2",
             "assets/bcar-themes.webp",
-        )
+            "assets/makes/license.txt",
+        ) + makeLogos.values.distinct().map { "assets/makes/$it.png" }
         val staffAssets = listOf(
             "staff/login.html",
             "staff/login.js",
@@ -265,3 +266,6 @@ internal class StaticPublisher(
 internal fun resource(path: String): InputStream = checkNotNull(PublicCatalog::class.java.getResourceAsStream("/$path")) {
     "Missing publisher resource: $path"
 }
+
+internal val inspectionStyles = resource("static/inspection.css").bufferedReader().use { it.readText() }
+internal val siteStyles = resource("static/styles.css").bufferedReader().use { it.readText() } + "\n" + inspectionStyles

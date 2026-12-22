@@ -1,0 +1,124 @@
+.inspection-sheet {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.inspection-sheet h3 {
+  font-size: 16px;
+  text-align: center;
+  margin: 12px 0;
+}
+
+.inspection-sheet p {
+  margin: 4px 0;
+}
+
+.inspection-sheet div:has(> table) {
+  overflow-x: auto;
+  margin: 8px 0 20px;
+}
+
+.inspection-sheet table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: inherit;
+}
+
+.inspection-sheet td:not([colspan]),.inspection-sheet th:not([colspan]) {
+  min-width: 3.4em;
+}
+
+.inspection-sheet th,.inspection-sheet td {
+  border: 1px solid #cbd5dc;
+  padding: 6px 8px;
+  text-align: left;
+  word-break: keep-all;
+}
+
+.inspection-sheet th {
+  background: #f3f6f8;
+  font-weight: 600;
+}
+
+.inspection-sheet thead th {
+  background: #e6edf2;
+  text-align: center;
+}
+
+.inspection-sheet mark {
+  color: #154947;
+  background: #e2f5f1;
+  padding: 1px 3px;
+  font-weight: 650;
+}
+
+.inspection-sheet :is(ul,ol) {
+  padding-left: 1.4em;
+  margin: 4px 0;
+}
+
+/* Each multi-column form can scroll independently inside its own wrapper. */
+.inspection-sheet table:has(tr > :nth-child(5)),
+.inspection-sheet table:has(thead th[colspan="8"]) {
+  min-width: 580px;
+}
+
+@media (max-width:640px) {
+  .inspection-sheet {
+    font-size: 13px;
+    word-break: keep-all;
+  }
+
+  .inspection-sheet h3 {
+    text-wrap: balance;
+    font-size: 15px;
+  }
+
+  .inspection-sheet th,.inspection-sheet td {
+    padding: 7px 6px;
+  }
+
+  /* Only the basic information form consists of alternating label/value pairs. */
+  .inspection-sheet table:has(> tbody > tr:first-child > th + td[colspan="4"] + th + td) {
+    display: block;
+    min-width: 0;
+    border-top: 1px solid #cbd5dc;
+    border-left: 1px solid #cbd5dc;
+
+    & :is(thead,th,td) { display: block; }
+    & tr { display: contents; }
+    & tbody {
+      display: grid;
+      grid-template-columns: 35% minmax(0,1fr);
+    }
+
+    /* The transmission spans the registration date and VIN in the paper form. */
+    & tbody tr:nth-child(3) > :nth-child(n+3)[rowspan="2"] { grid-row: 7; }
+    & :is(th,td) {
+      min-width: 0;
+      border-width: 0 1px 1px 0;
+    }
+  }
+}
+
+@media (max-width:600px) {
+  .inspection-sheet div:has(> table) { container-type: inline-size; }
+
+  /* Keep the section title readable while the columns scroll beneath it. */
+  .inspection-sheet table:has(thead th:is([colspan="6"],[colspan="7"],[colspan="8"])):not(:has(> tbody > tr:first-child > th + td[colspan="4"] + th + td)) {
+    display: block;
+    width: 580px;
+
+    & thead {
+      display: table;
+      position: sticky;
+      left: 0;
+      width: min(100cqw,580px);
+    }
+
+    & thead strong::after { content: "  ↔"; color: #5c6975; }
+    & tbody { display: table; width: 100%; }
+  }
+}

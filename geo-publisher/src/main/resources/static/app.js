@@ -17,6 +17,8 @@
   const savedPricesKey = 'bcar-saved-prices-v1';
   const searchForm = select('#search-form');
   const themePage = document.body.dataset.themePage;
+  const originCards = selectAll('#origin-cards [data-car]');
+  select('#origin-cards')?.remove();
   const initialCards = selectAll('[data-car]');
   const resultsStatus = select('#results-status');
   const notice = select('.toast');
@@ -26,6 +28,30 @@
   const params = () => new URLSearchParams(location.search);
   const isSavedView = () => Boolean(searchForm) && params().get('view') === 'saved';
   const page = () => currentListing ? 'detail' : !searchForm && !themePage ? 'home' : isSavedView() ? 'saved' : 'inventory';
+  // Carry only inventory filters in the fragment. No arbitrary return URLs or tracking parameters.
+  const listFilters = ['origin', 'make', 'model', 'trim', 'q', 'kind', 'budget', 'km', 'year', 'sort', 'page', 'view'];
+  function listQuery(source) {
+    const query = new URLSearchParams();
+    for (const key of listFilters) {
+      for (const value of source.getAll(key)) if (value) query.append(key, value);
+    }
+    return query;
+  }
+
+  if (currentListing && location.hash.startsWith('#list?')) {
+    const previous = listQuery(new URLSearchParams(location.hash.slice(6)));
+    const back = select('#back-to-list');
+    back.search = previous.toString();
+    back.textContent = previous.get('view') === 'saved' ? '관심 매물' : '검색 결과';
+    for (const link of selectAll('.breadcrumbs a:not(#back-to-list)')) {
+      const url = new URL(link.href);
+      for (const key of ['origin', 'kind', 'budget', 'km', 'year', 'sort']) {
+        if (previous.has(key)) url.searchParams.set(key, previous.get(key));
+      }
+      link.href = url.href;
+    }
+  }
+
   const visitorKey = 'bcar-browser-v1';
   const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
   const visitKey = 'bcar-geo-visit-v2';
@@ -688,31 +714,192 @@
     return count.toLocaleString('ko-KR') + '대';
   }
 
-  // The publisher includes every make, even when only the first page of cards is embedded.
-  const origins = new Map(selectAll('#make option[data-origin]').map(option => [option.value, option.dataset.origin]));
+  // The first page for each origin can be displayed without downloading the full catalog.
+  const makes = selectAll('#make option').map(({value, dataset}) => ({
+    name: value, origin: dataset.origin, count: Number(dataset.count), logo: dataset.logo
+  }));
+  const origins = new Map(makes.map(make => [make.name, make.origin]));
   const originButtons = selectAll('.origin-switch button');
   const modelName = car => car.name.slice(car.make.length + 1);
+  const makeDialog = select('#make-dialog');
+  let availableMakes = makes;
 
-  function setChoices(field, values, selected, placeholder, unavailable) {
-    const options = new Set(values);
-    if (selected) options.add(selected);
-    field.disabled = !options.size;
-    field.replaceChildren(new Option(field.disabled ? unavailable : placeholder, ''));
-    for (const value of [...options].sort((a, b) => a.localeCompare(b, 'ko', {numeric: true}))) {
-      field.add(new Option(value, value));
+  function countValues(values) {
+    const counts = new Map();
+    for (const value of values) counts.set(value, (counts.get(value) || 0) + 1);
+    return counts;
+  }
+
+  function setModels(values, selected, unavailable) {
+    const field = select('#model');
+    const counts = countValues(values);
+    const placeholder = counts.size ? '전체 (' + counts.size + '종)' : unavailable;
+    if (selected && !counts.has(selected)) counts.set(selected, 0);
+    field.disabled = !counts.size;
+    field.replaceChildren(new Option(placeholder, ''));
+    for (const [value, count] of [...counts].sort(([a], [b]) => a.localeCompare(b, 'ko', {numeric: true}))) {
+      field.add(new Option(value + ' (' + inventoryCount(count) + ')', value));
     }
     field.value = selected;
+    field.title = selected || '모델';
+    field.parentElement.dataset.picked = selected;
+  }
+
+  function showMakeChoices() {
+    const list = select('#make-list');
+    const search = normalize(select('#make-search').value);
+    const current = params().get('make');
+    list.replaceChildren();
+    const matching = availableMakes.filter(make => {
+      const alias = make.logo?.split('/').pop().replace('.png', '').replaceAll('-', '') || '';
+      return normalize(make.name).includes(search) || alias.includes(search.replaceAll('-', ''));
+    });
+    function group(title, entries, compact = false) {
+      if (!entries.length) return;
+      const heading = document.createElement('h3');
+      heading.textContent = title;
+      const grid = document.createElement('div');
+      grid.className = compact ? 'make-grid compact' : 'make-grid';
+      for (const {name, count, logo} of entries) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.make = name;
+        button.setAttribute('aria-pressed', String(current === name));
+        if (logo) {
+          const image = new Image();
+          image.alt = '';
+          image.loading = 'lazy';
+          image.src = logo;
+          button.append(image);
+        }
+        const text = document.createElement('span');
+        text.textContent = name;
+        const total = document.createElement('small');
+        total.textContent = inventoryCount(count);
+        button.append(text, total);
+        grid.append(button);
+      }
+      list.append(heading, grid);
+    }
+    const domestic = matching.filter(make => make.origin === 'domestic');
+    const imported = matching.filter(make => make.origin === 'imported');
+    const domesticTop = domestic.filter(make => make.logo).slice(0, 6);
+    const importedTop = imported.filter(make => make.logo).slice(0, 6);
+    group('국산차', domesticTop);
+    group('수입차', importedTop);
+    const shown = new Set([...domesticTop, ...importedTop]);
+    group('기타 제조사', matching.filter(make => !shown.has(make)), true);
+    if (!matching.length) list.textContent = '일치하는 제조사가 없습니다.';
+    list.scrollTop = 0;
+  }
+
+  const trimDialog = select('#trim-dialog');
+  const trimList = select('#trim-list');
+  const trimSearch = select('#trim-search');
+  const trimApply = select('#trim-apply');
+  let trimCars;
+  let trimOptions;
+  let pendingTrims;
+
+  function trimSummary() {
+    const count = pendingTrims.size;
+    const total = count ? [...pendingTrims].reduce((sum, name) => sum + trimOptions.get(name), 0) : trimCars.length;
+    select('#trim-count').textContent = count ? count + '종 선택' : '여러 트림을 함께 선택할 수 있어요';
+    select('#trim-clear').disabled = !count;
+    trimApply.textContent = inventoryCount(total) + ' 보기';
+    trimApply.disabled = !total && count > 0;
+  }
+
+  function showTrims() {
+    const words = trimSearch.value.trim().split(/\s+/).map(normalize);
+    const matches = [...trimOptions].filter(([name]) => words.every(word => normalize(name).includes(word)));
+    matches.sort(([a, x], [b, y]) => Number(pendingTrims.has(b)) - Number(pendingTrims.has(a))
+      || y - x || a.localeCompare(b, 'ko', {numeric: true}));
+    trimList.replaceChildren();
+    trimList.scrollTop = 0;
+    if (!matches.length) {
+      trimList.textContent = '일치하는 트림이 없습니다.';
+      return;
+    }
+    // Search all grades, but only build a page of controls at a time for unfiltered inventory.
+    let offset = 0;
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.textContent = '트림 더보기';
+    function appendPage() {
+      const fragment = document.createDocumentFragment();
+      for (const [name, count] of matches.slice(offset, offset + 50)) {
+        const label = document.createElement('label');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.value = name;
+        box.checked = pendingTrims.has(name);
+        const total = document.createElement('small');
+        total.textContent = inventoryCount(count);
+        label.append(box, document.createTextNode(name), total);
+        fragment.append(label);
+      }
+      offset += 50;
+      const next = fragment.querySelector('input');
+      trimList.insertBefore(fragment, more.parentNode ? more : null);
+      if (offset > 50) next.focus({preventScroll: true});
+      if (offset < matches.length) trimList.append(more);
+      else more.remove();
+    }
+    more.addEventListener('click', appendPage);
+    appendPage();
+  }
+
+  async function openTrims() {
+    const query = params();
+    const origin = query.get('origin');
+    const scope = [query.get('make'), query.get('model')].filter(Boolean).join(' ')
+      || ({domestic: '국산차', imported: '수입차'}[origin] || '전체 매물');
+    const revision = renderRevision;
+    pendingTrims = new Set(query.getAll('trim').filter(Boolean));
+    trimList.replaceChildren();
+    select('#trim-scope').textContent = scope;
+    trimSearch.value = '';
+    trimSearch.disabled = trimApply.disabled = select('#trim-clear').disabled = true;
+    trimApply.textContent = '매물 보기';
+    select('#trim-count').textContent = '';
+    trimList.setAttribute('aria-busy', 'true');
+    if (!trimDialog.open) trimDialog.showModal();
+    try {
+      // With only the first page embedded, defer the catalog until the picker actually opens.
+      if (!trimCars) {
+        const rows = await catalog();
+        if (revision !== renderRevision || !trimDialog.open) return;
+        trimCars = origin === 'domestic' || origin === 'imported' ? rows.filter(car => origins.get(car.make) === origin) : rows;
+      }
+      trimOptions = countValues(trimCars.map(car => car.trim).filter(Boolean));
+      select('#trim-scope').textContent = scope + ' · 트림 ' + trimOptions.size.toLocaleString('ko-KR') + '종';
+      for (const name of pendingTrims) if (!trimOptions.has(name)) trimOptions.set(name, 0);
+      trimSearch.disabled = false;
+      showTrims();
+      trimSummary();
+    } catch {
+      trimList.textContent = '트림을 불러오지 못했습니다.';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.textContent = '다시 시도';
+      retry.addEventListener('click', openTrims);
+      trimList.append(retry);
+    } finally {
+      trimList.removeAttribute('aria-busy');
+    }
   }
 
   async function renderInventory() {
     if (!searchForm) return;
     const revision = ++renderRevision;
+    if (trimDialog.open) trimDialog.close();
     const query = params();
     const savedView = isSavedView();
     const origin = originButtons.find(button => button.dataset.origin === query.get('origin'))?.dataset.origin || '';
     const make = query.get('make') || '';
     const model = make && (query.get('model') || '');
-    const trim = model && (query.get('trim') || '');
+    const trims = new Set(query.getAll('trim').filter(Boolean));
     const keyword = query.get('q') || '';
     const kind = query.get('kind') || '';
     const budget = query.get('budget') || '';
@@ -732,6 +919,14 @@
       button.setAttribute('aria-pressed', String(button.dataset.origin === origin));
     }
     select('.vehicle-filters').hidden = false;
+    select('#filter-reset').hidden = false;
+    select('#make-value').textContent = make || '전체';
+    const logo = makes.find(entry => entry.name === make)?.logo;
+    select('#make-logo').hidden = !logo;
+    if (logo) select('#make-logo').src = logo;
+    for (const field of selectAll('.range-filters select')) {
+      field.parentElement.dataset.picked = field.value ? field.selectedOptions[0].text.replace('년식부터', '년식~') : '';
+    }
     const normalizedKeyword = normalize(keyword);
     const available = new Set();
     const matches = car => {
@@ -746,17 +941,23 @@
         && (!year || Number(car.year) >= Number(year))
         && (!km || Number(car.km) <= Number(km));
     };
-    const matchesVehicle = car => (!make || car.make === make)
-      && (!model || modelName(car) === model)
-      && (!trim || car.trim === trim);
+    const matchesModel = car => (!make || car.make === make) && (!model || modelName(car) === model);
+    const matchesVehicle = car => matchesModel(car) && (!trims.size || trims.has(car.trim));
 
     function vehicleChoices(cars) {
-      const makes = cars ? cars.map(car => car.make) : origins.keys();
-      setChoices(select('#make'), makes, make, '제조사 전체', '제조사 없음');
+      const counts = cars && countValues(cars.map(car => car.make));
+      availableMakes = counts
+        ? makes.filter(entry => counts.has(entry.name)).map(entry => ({...entry, count: counts.get(entry.name)}))
+        : makes.filter(entry => !origin || entry.origin === origin);
+      select('#make-toggle').disabled = !availableMakes.length && !make;
+      if (makeDialog.open) showMakeChoices();
       const byMake = make ? cars.filter(car => car.make === make) : [];
-      setChoices(select('#model'), byMake.map(modelName), model, '모델 전체', make ? '모델 없음' : '모델 선택');
-      const trims = model ? byMake.filter(car => modelName(car) === model).map(car => car.trim).filter(Boolean) : [];
-      setChoices(select('#trim'), trims, trim, '트림 전체', model ? '트림 정보 없음' : '트림 선택');
+      setModels(byMake.map(modelName), model, make ? '모델 없음' : '선택');
+      trimCars = model ? byMake.filter(matchesModel) : make ? byMake : cars;
+      const variants = trimCars && new Set(trimCars.map(car => car.trim).filter(Boolean)).size;
+      select('#trim').disabled = !trims.size && (variants === 0 || !availableMakes.length);
+      select('#trim-value').textContent = trims.size > 1 ? trims.size + '종 선택' : trims.size ? [...trims][0]
+        : variants === 0 || !availableMakes.length ? '트림 정보 없음' : variants ? '전체 ' + variants.toLocaleString('ko-KR') + '종' : '검색 · 복수 선택';
     }
 
     const grid = select('#cards');
@@ -765,36 +966,49 @@
     const requested = Math.max(1, Math.floor(Number(query.get('page'))) || 1);
     let found;
     let current = 1;
-    const hasConditions = Boolean(origin || make || keyword || kind || budget || km || year);
+    const otherFilters = Boolean(make || trims.size || keyword || kind || budget || km || year);
+    const hasConditions = Boolean(origin || otherFilters);
+    const loading = select('#inventory-loading');
+    loading.hidden = true;
+    grid.removeAttribute('aria-busy');
     const title = savedView ? '관심 매물' : hasConditions ? '검색 결과' : '전체 매물';
+    select('.finder-title').textContent = savedView ? '관심 매물 검색' : '중고차 찾기';
     select('#list-title').textContent = title;
     feedback.hidden = true;
     try {
       if (pageSize) {
-        const filtered = hasConditions || savedView || sorted;
+        const originPage = origin && requested === 1 && !otherFilters && !savedView && !sorted;
+        const filtered = !originPage && (hasConditions || savedView || sorted);
         if (filtered || requested > 1) {
           grid.hidden = true;
           select('#pagination').hidden = true;
           select('#empty').hidden = true;
           select('#count').textContent = '';
-          select('#criteria').hidden = true;
-          feedback.textContent = '매물 정보를 불러오는 중입니다.';
-          feedback.hidden = false;
+          grid.setAttribute('aria-busy', 'true');
+          loading.hidden = false;
+          select('#model').disabled = true;
+          select('#trim').disabled = true;
+          select('#make-toggle').disabled = true;
         }
         const candidates = savedView && !saved.size ? [] : filtered ? (await catalog()).filter(matches) : null;
         if (revision !== renderRevision) return;
         vehicleChoices(candidates);
         const rows = candidates?.filter(matchesVehicle);
         if (sorted) rows.sort((a, b) => a[sort] - b[sort]);
-        found = rows?.length ?? totalCars;
+        found = originPage ? availableMakes.reduce((total, entry) => total + entry.count, 0) : rows?.length ?? totalCars;
         const pages = Math.ceil(found / pageSize);
         current = Math.max(1, Math.min(requested, pages));
         const offset = (current - 1) * pageSize;
         const items = rows ? rows.slice(offset, offset + pageSize)
           : current === 1 ? null : await fetchRows('pages/' + current + '.json');
         if (revision !== renderRevision) return;
-        const cards = items ? items.map(carCard) : initialCards;
-        if (grid.firstElementChild !== cards[0] || !cards.length) grid.replaceChildren(...cards);
+        const cards = items ? items.map(carCard) : originPage
+          ? [...initialCards, ...originCards].filter(card => origins.get(card.dataset.make) === origin)
+          : initialCards;
+        if (grid.children.length !== cards.length || cards.some((card, i) => grid.children[i] !== card)) {
+          grid.replaceChildren(...cards);
+          for (const card of cards) loadDeferred(card.querySelector('img[data-src]'));
+        }
         paginate(current, pages);
         paintSavedButtons();
       } else {
@@ -818,7 +1032,14 @@
       retry.addEventListener('click', () => renderInventory());
       feedback.append(retry);
       return;
+    } finally {
+      if (revision === renderRevision) {
+        grid.removeAttribute('aria-busy');
+        loading.hidden = true;
+      }
     }
+    const filters = listQuery(query).toString();
+    for (const link of grid.querySelectorAll('.card-link')) link.hash = filters ? 'list?' + filters : '';
     paintPriceChanges(grid, savedView);
     syncComparison(available);
     feedback.hidden = true;
@@ -826,29 +1047,6 @@
     const label = inventoryCount(found);
     select('#count').textContent = label;
     resultsStatus.textContent = title + ' ' + label;
-    const criteria = [];
-    if (origin) criteria.push(origin === 'domestic' ? '국산차' : '수입차');
-    if (make) criteria.push([make, model, trim].filter(Boolean).join(' '));
-    if (keyword) criteria.push('검색어 “' + keyword + '”');
-    if (budget) criteria.push(Number(budget).toLocaleString('ko-KR') + '만 원 이하');
-    if (km) criteria.push(Number(km).toLocaleString('ko-KR') + 'km 이하');
-    if (year) criteria.push(year + '년식부터');
-    if (kind) criteria.push(kind === '전기' ? '전기차' : kind);
-    const criteriaRow = select('#criteria');
-    criteriaRow.hidden = !criteria.length;
-    criteriaRow.replaceChildren();
-    if (criteria.length) {
-      const summary = document.createElement('span');
-      summary.textContent = criteria.join(' · ');
-      const reset = document.createElement('button');
-      reset.type = 'button';
-      reset.textContent = '조건 초기화';
-      reset.addEventListener('click', () => {
-        updateQuery({q: '', budget: '', km: '', kind: '', year: '', origin: '', make: '', model: '', trim: ''});
-        recordEvent('filter_reset');
-      });
-      criteriaRow.append(summary, reset);
-    }
     select('#empty').hidden = found > 0;
     const noSaved = savedView && !saved.size;
     const withdrawn = savedView && saved.size && !hasConditions;
@@ -865,7 +1063,10 @@
     const url = new URL(location.href);
     if (!Object.hasOwn(values, 'page')) url.searchParams.delete('page');
     for (const [key, value] of Object.entries(values)) {
-      if (value) url.searchParams.set(key, value);
+      if (Array.isArray(value)) {
+        url.searchParams.delete(key);
+        for (const item of value) url.searchParams.append(key, item);
+      } else if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
     }
     if (scrollToResults) url.hash = 'inventory';
@@ -908,20 +1109,74 @@
     for (const button of originButtons) {
       button.addEventListener('click', () => {
         const origin = button.dataset.origin;
-        const clearMake = origin && origins.get(params().get('make')) !== origin;
+        const make = params().get('make');
+        const clearMake = origin && make && origins.get(make) !== origin;
         updateQuery({...searchValues(), origin, ...(clearMake ? {make: '', model: '', trim: ''} : {})});
         recordEvent('filter_change');
       });
     }
-    for (const field of selectAll('.vehicle-filters select')) {
+    select('#filter-reset').addEventListener('click', () => {
+      updateQuery({q: '', budget: '', km: '', kind: '', year: '', origin: '', make: '', model: '', trim: ''});
+      recordEvent('filter_reset');
+    });
+    select('#make-toggle').addEventListener('click', () => {
+      select('#make-search').value = '';
+      showMakeChoices();
+      makeDialog.showModal();
+      if (pageSize && !navigator.connection?.saveData) catalog().catch(() => {});
+    });
+    select('#make-search').addEventListener('input', showMakeChoices);
+    function chooseMake(make) {
+      makeDialog.close();
+      if (make !== (params().get('make') || '')) {
+        updateQuery({...searchValues(), make, model: '', ...(params().has('make') ? {trim: ''} : {})});
+        recordEvent('filter_change');
+      }
+    }
+    select('#make-list').addEventListener('click', event => {
+      const button = event.target.closest('button[data-make]');
+      if (button) chooseMake(button.dataset.make);
+    });
+    select('#make-clear').addEventListener('click', () => chooseMake(''));
+    for (const field of selectAll('.range-filters select')) {
       field.addEventListener('change', () => {
-        const changes = {[field.id]: field.value};
-        if (field.id === 'make') changes.model = '';
-        if (field.id !== 'trim') changes.trim = '';
-        updateQuery({...searchValues(), ...changes});
+        updateQuery(searchValues());
         recordEvent('filter_change');
       });
     }
+    select('#keyword').addEventListener('input', event => {
+      if (!event.target.value && params().has('q')) updateQuery(searchValues());
+    });
+    select('#model').addEventListener('change', event => {
+      updateQuery({...searchValues(), model: event.target.value, ...(params().has('model') ? {trim: ''} : {})});
+      recordEvent('filter_change');
+    });
+    select('#trim').addEventListener('click', async () => {
+      const search = searchValues();
+      if (search.q !== (params().get('q') || '')) {
+        const found = await updateQuery(search);
+        if (found === undefined || select('#trim').disabled) return;
+      }
+      openTrims();
+    });
+    trimSearch.addEventListener('input', showTrims);
+    trimList.addEventListener('change', event => {
+      const box = event.target;
+      if (box.checked) pendingTrims.add(box.value);
+      else pendingTrims.delete(box.value);
+      trimSummary();
+    });
+    select('#trim-clear').addEventListener('click', () => {
+      pendingTrims.clear();
+      trimSearch.value = '';
+      showTrims();
+      trimSummary();
+    });
+    trimApply.addEventListener('click', () => {
+      trimDialog.close();
+      updateQuery({trim: [...pendingTrims]});
+      recordEvent('filter_change');
+    });
     searchForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const found = await updateQuery(searchValues(), true);
@@ -930,14 +1185,14 @@
     });
     for (const chip of selectAll('[data-kind]')) {
       chip.addEventListener('click', () => {
-        updateQuery({kind: chip.dataset.kind});
+        updateQuery({...searchValues(), kind: chip.dataset.kind});
         const kinds = {'': 'all', '세단': 'sedan', SUV: 'suv', '경차': 'compact', '전기': 'electric'};
         recordEvent('filter_change', undefined, kinds[chip.dataset.kind]);
       });
     }
     select('#sort').addEventListener('change', (event) => {
       const value = event.target.value;
-      updateQuery({sort: value === 'recent' ? '' : value});
+      updateQuery({...searchValues(), sort: value === 'recent' ? '' : value});
       recordEvent('sort_change', undefined, value);
     });
     window.addEventListener('popstate', () => { renderInventory(); recordView(); });
@@ -1313,10 +1568,6 @@
   }
   const explanation = select('.pick-explanation');
   if (explanation) {
-    explanation.addEventListener('toggle', () => {
-      const rules = explanation.querySelector('details');
-      if (!explanation.open && rules) rules.open = false;
-    });
     document.addEventListener('click', event => {
       if (!explanation.contains(event.target)) explanation.open = false;
     });

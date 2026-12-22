@@ -47,7 +47,7 @@ internal class ArchivedInspectionPublisher(
             .appendElement("meta")
             .attr("http-equiv", "Content-Security-Policy")
             .attr("content", VIEWER_POLICY)
-        viewer.head().appendElement("style").appendChild(DataNode(VIEWER_STYLE))
+        viewer.head().appendElement("style").appendChild(DataNode(VIEWER_STYLE + inspectionStyles))
 
         var body = ""
         when (archive.original.contentType) {
@@ -62,7 +62,11 @@ internal class ArchivedInspectionPublisher(
                         .text("보관된 기록부에서 추출한 내용입니다. 일부 사진과 점검 표시는 이 화면에 표시되지 않을 수 있습니다.")
                 }
                 body = InspectionBody.fromArchive(source, media.takeIf { archive.snapshot != null })
-                viewer.body().appendElement("article").html(body)
+                viewer
+                    .body()
+                    .appendElement("article")
+                    .addClass("inspection-sheet")
+                    .html(body)
                 viewer.body().appendChild(media)
             }
             "application/pdf" -> {
@@ -114,8 +118,7 @@ internal class ArchivedInspectionPublisher(
             "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'"
         const val VIEWER_STYLE =
             "body{max-width:900px;margin:auto;padding:1rem;color:#152638;font:15px/1.5 system-ui,sans-serif}" +
-                "table{border-collapse:collapse;width:100%;margin:1rem 0}th,td{border:1px solid #c9d3df;padding:.35rem}" +
-                "article{overflow:auto}th{background:#eff4f9}mark{background:#e0f5f4}img{display:block;max-width:100%;margin:auto}" +
+                "*{box-sizing:border-box}article{overflow:auto}img{display:block;max-width:100%;margin:auto}" +
                 "figure{margin:1rem auto;max-width:580px;position:relative}figure b{position:absolute;color:#b52c14;background:white}"
 
         fun InputStream.readBounded(): ByteArray = readNBytes(MAX_ARCHIVE_BYTES + 1).also {
