@@ -274,6 +274,13 @@ class StaticPublisherTest {
             assertEquals(brokered, selectPublicHome(listOf(poor, brokered)).featured)
         }
         assertEquals(brokered, selectPublicHome(listOf(brokered)).featured)
+        val sedan = brokered.copy(id = "car002", body = "중형차", model = "K5")
+        val van = brokered.copy(id = "car003", body = "화물차", model = "밴")
+        val compact = brokered.copy(id = "car004", body = "경차", model = "모닝")
+        val suv = brokered.copy(id = "car005", body = "SUV", model = "쏘렌토")
+        val fallback = selectPublicHome(listOf(van, compact, suv, sedan))
+        assertEquals(sedan, fallback.featured)
+        assertEquals(listOf(compact, suv, van), fallback.cards)
         assertEquals(null, selectPublicHome(listOf(base, direct.copy(photos = emptyList()))).featured)
     }
 

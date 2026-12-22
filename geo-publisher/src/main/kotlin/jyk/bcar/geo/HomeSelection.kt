@@ -18,9 +18,9 @@ internal fun selectPublicHome(listings: List<PublicListing>): HomeSelection {
         .map { HomeCandidate(it, year) }
         .toList()
     val (direct, brokered) = candidates.partition { it.car.seller["trade"] == "직접매도" }
-    val featured = direct.filter { it.canFeature }.maxByOrNull { it.quality }
-        ?: brokered.filter { it.canFeature }.maxByOrNull { it.quality }
-        ?: candidates.maxByOrNull { it.quality }
+    val featured = direct.filter { it.canFeature }.maxByOrNull { it.featureScore }
+        ?: brokered.filter { it.canFeature }.maxByOrNull { it.featureScore }
+        ?: candidates.maxByOrNull { it.featureScore }
     val vehicles = mutableSetOf<String>()
     val models = mutableSetOf<String>()
     val brands = mutableSetOf<String>()
@@ -85,10 +85,19 @@ private class HomeCandidate(
         val gallery = (photos.size / 2).coerceAtMost(8)
         val accident = if (accidentStatus == AccidentStatus.NO_ACCIDENT) 6 else 0
         val encumbrance = if (hasSeizure == true || hasMortgage == true) 20 else 0
-        recency + mileage + gallery + accident - encumbrance
+        // Body and price diversity alone can put several work vehicles in the first row.
+        val commercial = if (body in commercialBodies || "택시" in name) 16 else 0
+        recency + mileage + gallery + accident - encumbrance - commercial
+    }
+
+    val featureScore = quality + when (car.body) {
+        "중형차", "대형차" -> 3
+        "SUV", "준중형차", "RV" -> 2
+        else -> 0
     }
 
     private companion object {
+        val commercialBodies = setOf("화물차", "특장차", "승합차", "버스")
         val modelPrefix = Regex("^(?:(?:더|디|올|뉴|올뉴|신형|더뉴) +)+")
     }
 }
