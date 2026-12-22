@@ -41,12 +41,11 @@ internal class StaticPublisher(
         try {
             val inspectionWriter = ArchivedInspectionPublisher(openAsset)
 
-            fun renderReport(entry: PublicListing): PublicListing {
-                val archive = entry.inspectionArchive ?: return entry
-                if (entry.id in reusedInspectionViews) return entry
+            fun renderReport(entry: PublicListing): String? {
+                val archive = entry.inspectionArchive ?: return null
+                if (entry.id in reusedInspectionViews) return inspectionWriter.reuse(entry.id)
                 try {
-                    inspectionWriter.write(archive, stage.resolve(entry.inspectionViewerPath))
-                    return entry
+                    return inspectionWriter.write(archive, stage.resolve(entry.inspectionViewerPath))
                 } catch (failure: Exception) {
                     // Reject malformed documents. Abort the release on storage or unexpected failures.
                     if ((!privateR2 && !publicR2) ||
@@ -54,8 +53,27 @@ internal class StaticPublisher(
                     ) {
                         throw failure
                     }
-                    return entry.copy(inspectionArchive = null)
+                    return null
                 }
+            }
+
+            // Detail pages only depend on their own listing. Write each body immediately, without
+            // retaining every report in memory while determining the final public inventory.
+            val details = SiteRenderer(input, json, hideUnavailableReports = privateR2 || publicR2, publicSite = publicR2)
+
+            fun writeListing(entry: PublicListing): Boolean {
+                val body = renderReport(entry)
+                if (publicR2 && body == null) return false
+                val listing = if (body == null) entry.copy(inspectionArchive = null) else entry
+                if (listing.inspectionArchive == null) {
+                    for (page in listing.inspectionReportPages) {
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        copy(stage, listing.inspectionPagePath(page.file), DigestInputStream(openAsset(page.file), digest))
+                        require(HexFormat.of().formatHex(digest.digest()) == page.sha256) { "Inspection page integrity check failed" }
+                    }
+                }
+                writeText(stage, "${listing.path}index.html", details.detail(listing, body))
+                return true
             }
 
             // All shared pages, structured data and consultation IDs must use the final set.
@@ -76,11 +94,11 @@ internal class StaticPublisher(
                     tradeReady && disclosuresReady && entry.inspectionArchive?.snapshot != null
                 }
                 // Decide before rendering any report so a held vehicle has no public assets.
-                input.copy(listings = screenPublicPrices(eligible).filter { renderReport(it).inspectionArchive != null })
+                input.copy(listings = screenPublicPrices(eligible).filter(::writeListing))
             } else {
                 input
             }
-            val renderer = SiteRenderer(catalog, json, hideUnavailableReports = privateR2 || publicR2, publicSite = publicR2)
+            val renderer = if (publicR2) SiteRenderer(catalog, json, publicSite = true) else details
             for (asset in staticAssets) {
                 copy(stage, asset, resource("static/$asset"))
             }
@@ -101,16 +119,6 @@ internal class StaticPublisher(
             if (catalog.listings.size > INVENTORY_PAGE_SIZE || renderer.themes.isNotEmpty()) {
                 writeInventoryIndex(stage, catalog, renderer.themes)
             }
-            val writeListing = { entry: PublicListing ->
-                val listing = if (publicR2) entry else renderReport(entry)
-                val inspectionPages = if (listing.inspectionArchive == null) listing.inspectionReportPages else emptyList()
-                for (page in inspectionPages) {
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    copy(stage, listing.inspectionPagePath(page.file), DigestInputStream(openAsset(page.file), digest))
-                    require(HexFormat.of().formatHex(digest.digest()) == page.sha256) { "Inspection page integrity check failed" }
-                }
-                writeText(stage, "${listing.path}index.html", renderer.detail(listing))
-            }
             if (privateR2) {
                 Executors.newFixedThreadPool(minOf(4, Runtime.getRuntime().availableProcessors())).use { pool ->
                     pool.invokeAll(catalog.listings.map { listing -> Callable { writeListing(listing) } }).forEach { result ->
@@ -121,8 +129,8 @@ internal class StaticPublisher(
                         }
                     }
                 }
-            } else {
-                catalog.listings.forEach(writeListing)
+            } else if (!publicR2) {
+                catalog.listings.forEach { writeListing(it) }
             }
             if (catalog.consultationInbox || catalog.analyticsEnabled) {
                 val mode = when {

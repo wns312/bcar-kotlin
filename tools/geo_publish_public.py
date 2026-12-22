@@ -22,7 +22,7 @@ from geo_preview_release import (
 )
 from geo_refresh_preview import (
     HASH, RELEASE_INPUT, REPORT_CACHE, listing_for, matching_photos, public_listing_id, release_input,
-    report_renderer_digest, report_view, scan_live_inventory,
+    report_renderer_digest, report_view, scan_live_inventory, stage_reused_reports,
 )
 
 ORIGIN = "https://bcarmotors.com/"
@@ -387,6 +387,7 @@ def publish_inventory(options, client, bucket):
             print(f"BCAR Motors release is current at {count} approved listings.")
             return
         progress("rendering", count=len(catalog["listings"]))
+        stage_reused_reports(catalog, preview, reader, assets)
         source = root / "catalog.json"
         source.write_bytes(json_bytes(catalog))
         output = root / "site"

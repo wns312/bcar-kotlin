@@ -23,7 +23,9 @@ from geo_attach_inspection_archives import (
 from geo_approval_candidates import listing_source, prepare_candidates
 from geo_disclosures import report_registration, vehicle_options
 from geo_photo_review import review_gallery
-from geo_preview_release import MISSING, current_release, digest, id_key, json_bytes, publish, released_json
+from geo_preview_release import (
+    MISSING, PREFIX, current_release, digest, fingerprint, id_key, json_bytes, publish, released_json, retry_connection,
+)
 from botocore.exceptions import ClientError
 
 ORIGIN = "https://inventory.bcar-geo-inventory-review.pages.dev/"
@@ -314,8 +316,13 @@ def scan_live_inventory(cars_name, references_name, region):
 
 def report_renderer_digest():
     root = Path(__file__).resolve().parent.parent
+    kotlin = root / "geo-publisher/src/main/kotlin/jyk/bcar/geo"
     return digest(
-        (root / "geo-publisher/src/main/kotlin/jyk/bcar/geo/ArchivedInspectionPublisher.kt").read_bytes()
+        (kotlin / "ArchivedInspectionPublisher.kt").read_bytes()
+        + (kotlin / "InspectionBody.kt").read_bytes()
+        + (kotlin / "InspectionForm.kt").read_bytes()
+        + (root / "geo-publisher/src/main/resources/templates/inspection-sheet.html").read_bytes()
+        + (root / "geo-publisher/src/main/resources/templates/inspection-report.html").read_bytes()
         + (root / "tools/geo_attach_inspection_archives.py").read_bytes()
     )
 
@@ -340,6 +347,7 @@ def report_view(listing, choices, read_object, assets, renderer_digest, previous
     snapshot = archive.get("snapshot") or {}
     reuse = (
         prior.get("fingerprint") == fingerprint and previous and HASH.fullmatch(previous.routes.get(view_path, ""))
+        and HASH.fullmatch(previous.routes.get(f"cars/{public_id}/index.html", ""))
         and archive.get("sourceListingId") == source_id
         and archive.get("original", {}).get("sha256") == original["sha256"]
         and snapshot.get("contentType") == "application/zip"
@@ -370,6 +378,23 @@ def report_view(listing, choices, read_object, assets, renderer_digest, previous
             raise
         return None, None, False, True
     return files, fingerprint, reuse, False
+
+
+def stage_reused_reports(catalog, preview, read_object, assets):
+    """Fetch small, immutable preview details only after the unchanged-release fast path."""
+    def stage(public_id):
+        if not re.fullmatch(r"v[a-f0-9]{21}", public_id):
+            raise ValueError("Invalid inspection listing ID")
+        key = preview.routes[f"cars/{public_id}/index.html"]
+        if not HASH.fullmatch(key):
+            raise ValueError("Invalid preview detail reference")
+        body = retry_connection(lambda: read_object(f"{PREFIX}/objects/{key}"))
+        if fingerprint(body, "text/html; charset=utf-8") != key:
+            raise ValueError("Inspection preview integrity check failed")
+        (assets / f"preview-{public_id}.html").write_bytes(body)
+
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        list(pool.map(stage, catalog["reusedInspectionViews"]))
 
 
 def prepare_release_inventory(options, read_object, assets, salt, previous, cached):
@@ -494,6 +519,7 @@ def main():
             if approval_review == previous_review and rendered_input == released_json(s3, bucket, previous, RELEASE_INPUT):
                 print(f"Private GEO is current at {len(catalog['listings'])} listings and {reports} ZIP views.", flush=True)
                 return
+            stage_reused_reports(catalog, previous, object_reader(s3, bucket), assets)
         source = base / "catalog.json"
         source.write_text(json.dumps(catalog, ensure_ascii=False))
         output = options.output.resolve() if options.output else base / "site"

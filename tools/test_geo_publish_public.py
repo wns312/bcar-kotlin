@@ -15,11 +15,11 @@ from PIL import Image
 from geo_disclosures import checked_liens, report_registration, vehicle_options
 from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
-from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, publish, switch_release
+from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, fingerprint, publish, switch_release
 from geo_publish_public import (
     APPROVALS, NUMBER_FILE, PREFIX, apply_discovery_prices, dealer_source_counts, direct_sale_counts, listing_numbers, prepare_catalog, publish_inventory, read_approvals, trade_details,
 )
-from geo_refresh_preview import public_listing_id, report_renderer_digest, report_view
+from geo_refresh_preview import public_listing_id, report_renderer_digest, report_view, stage_reused_reports
 from test_geo_refresh_preview import Bucket, car
 
 
@@ -362,6 +362,21 @@ class PublicLaunchTest(unittest.TestCase):
             first["isActive"] = False
             self.assertEqual([], prepare_catalog(inventory, approvals, None, Path(assets), salt)["listings"])
 
+    def test_reused_inspections_are_read_from_the_pinned_preview_and_verified_before_rendering(self):
+        public_id = "v" + "a" * 21
+        body = b"preview detail"
+        key = fingerprint(body, "text/html; charset=utf-8")
+        preview = Release({}, None, {f"cars/{public_id}/index.html": key})
+        storage = {f"{PREVIEW}/objects/{key}": body}
+        with tempfile.TemporaryDirectory() as directory:
+            assets = Path(directory)
+            stage_reused_reports({"reusedInspectionViews": []}, preview, None, assets)
+            catalog = {"reusedInspectionViews": [public_id]}
+            stage_reused_reports(catalog, preview, storage.__getitem__, assets)
+            self.assertEqual(body, (assets / f"preview-{public_id}.html").read_bytes())
+            with self.assertRaisesRegex(ValueError, "integrity"):
+                stage_reused_reports(catalog, preview, lambda _: b"tampered", assets)
+
     def test_public_report_follows_listing_approval_and_only_reuses_the_current_verified_zip(self):
         def archive_row(kind, body, date, content_type):
             fingerprint = digest(body)
@@ -386,7 +401,8 @@ class PublicLaunchTest(unittest.TestCase):
         approval = {public_id: {"photos": [photo["sha256"]]}}
         rows = [original, snapshot]
         view_path = f"reports/{public_id}/index.html"
-        preview = Release({}, None, {view_path: "d" * 64})
+        detail_path = f"cars/{public_id}/index.html"
+        preview = Release({}, None, {view_path: "d" * 64, detail_path: "c" * 64})
         with tempfile.TemporaryDirectory() as directory:
             assets = Path(directory)
             def catalog(references, grants=approval, reader=storage.__getitem__, cache=None, sellers=None):
@@ -451,6 +467,8 @@ class PublicLaunchTest(unittest.TestCase):
             latest = archive_row(REPORT, b"new private original", "3", "text/html")
             storage[latest["objectKey"]] = b"new private original"
             self.assertEqual([], catalog(rows + [latest], cache=cache)["listings"])
+            del preview.routes[detail_path]
+            self.assertEqual([], catalog(rows, cache=cache)["reusedInspectionViews"])
             preview.routes.clear()
             self.assertEqual([], catalog(rows, cache=cache)["reusedInspectionViews"])
             storage[snapshot["objectKey"]] = b"broken data"
@@ -492,6 +510,9 @@ class PublicLaunchTest(unittest.TestCase):
         photos = [fingerprint + ".jpg", "b" * 64 + ".jpg"]
         held_viewer = f"reports/{ids[1]}/index.html"
         with tempfile.TemporaryDirectory() as directory:
+            preview = Path(directory) / "cars" / ids[1] / "index.html"
+            preview.parent.mkdir(parents=True)
+            preview.write_text("pinned detail")
             publish(storage, "private", Path(directory), report_routes={held_viewer: "c" * 64})
         catalog = {"site": {"business": business}, "reusedInspectionViews": ids[1:], "listings": [
             {"publicId": key, "manufacturer": "기아", "priceManwon": 960,

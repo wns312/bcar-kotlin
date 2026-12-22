@@ -91,7 +91,11 @@ class PriceReviewTest {
         val json = jacksonObjectMapper()
         for (live in listOf(true, false)) {
             val output = root.resolve(if (live) "public" else "private")
-            val publisher = StaticPublisher(json, publicR2 = live, privateR2 = !live) { error("No archive download") }
+            val publisher = StaticPublisher(json, publicR2 = live, privateR2 = !live) { file ->
+                val id = file.removePrefix("preview-").removeSuffix(".html")
+                assertTrue(id == "case101" || !live && id == "case100")
+                previewDetail(id).byteInputStream()
+            }
             val reused = if (live) setOf("case101") else setOf("case100", "case101")
             assertEquals(if (live) 1 else 2, publisher.write(catalog, output, reused))
             assertEquals(!live, output.resolve("cars/case100/index.html").exists())

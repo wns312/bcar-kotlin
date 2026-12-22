@@ -1023,60 +1023,6 @@
     }
   }
 
-  // Runs only in the opaque sandbox. Images and the issuer's markings can change the page height after load.
-  function measureInspection() {
-    document.documentElement.style.overflow = 'hidden';
-    const body = document.body;
-    Object.assign(body.style, {display: 'flow-root', margin: '0', height: 'auto'});
-    function measure() {
-      const height = Math.max(body.scrollHeight, Math.ceil(body.getBoundingClientRect().height));
-      parent.postMessage({type: 'inspection-size', width: body.scrollWidth, height}, '*');
-    }
-    new ResizeObserver(measure).observe(body);
-    window.addEventListener('load', measure);
-    measure();
-  }
-
-  async function loadInspection(sheet) {
-    const frame = sheet.querySelector('.inspection-viewer');
-    const status = sheet.querySelector('[role="status"]');
-    try {
-      const response = await fetch(frame.dataset.src, {
-        mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(30000)
-      });
-      if (!response.ok) throw new Error('Inspection unavailable');
-      // Read the verified viewer as inert markup. Only the isolated frame may run its archived document.
-      const viewer = document.createElement('template');
-      const html = await response.text();
-      viewer.innerHTML = html;
-      const snapshot = viewer.content.querySelector('iframe[sandbox="allow-scripts"][srcdoc]');
-      const source = frame.hasAttribute('data-text-only') ? html : snapshot?.srcdoc;
-      if (!source) throw new Error('Missing inspection document');
-
-      function fit() {
-        const width = sheet.getBoundingClientRect().width;
-        if (width && frame.offsetWidth) frame.style.transform = `scale(${width / frame.offsetWidth})`;
-      }
-      window.addEventListener('message', event => {
-        if (event.source !== frame.contentWindow || event.origin !== 'null' || event.data?.type !== 'inspection-size') return;
-        const {width, height} = event.data;
-        if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
-            width < 1 || width > 4096 || height < 1 || height > 100000) return;
-        frame.style.width = sheet.style.maxWidth = width + 'px';
-        frame.style.height = height + 'px';
-        sheet.style.aspectRatio = width + ' / ' + height;
-        status.hidden = true;
-        sheet.setAttribute('aria-busy', 'false');
-        fit();
-      });
-      new ResizeObserver(fit).observe(sheet);
-      frame.srcdoc = source + `<script>(${measureInspection})();</script>`;
-    } catch {
-      status.textContent = '기록부를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.';
-      sheet.setAttribute('aria-busy', 'false');
-    }
-  }
-
   function loadDeferred(target) {
     if (target?.dataset.src) {
       target.src = target.dataset.src;
@@ -1084,13 +1030,13 @@
     }
   }
 
-  function deferUntilVisible(targets, settings, load = loadDeferred) {
+  function deferUntilVisible(targets, settings) {
     if (!targets.length) return;
-    if (!('IntersectionObserver' in window)) return targets.forEach(load);
+    if (!('IntersectionObserver' in window)) return targets.forEach(loadDeferred);
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
-        load(entry.target);
+        loadDeferred(entry.target);
         observer.unobserve(entry.target);
       }
     }, settings);
@@ -1138,7 +1084,6 @@
   }
   deferUntilVisible(selectAll('.home-grid img[data-src], .pick-grid img[data-src]'), {rootMargin: '220px 0px'});
   deferUntilVisible(selectAll('.gallery-thumbnail img[data-src]'), {root: select('.gallery-thumbnails'), rootMargin: '0px 48px'});
-  deferUntilVisible(selectAll('.inspection-sheet'), {rootMargin: '120px'}, loadInspection);
 
   const thumbnails = selectAll('[data-photo-index]');
   if (thumbnails.length > 1) {

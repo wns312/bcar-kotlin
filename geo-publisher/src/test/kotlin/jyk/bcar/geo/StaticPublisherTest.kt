@@ -464,8 +464,11 @@ class StaticPublisherTest {
         val json = jacksonObjectMapper()
         val catalog = CatalogProjector().project(CatalogInput(site, listings))
         val reused = catalog.listings.map { it.id }.toSet()
-        StaticPublisher(json, publicR2 = true) { error("Approved photos and verified reports stay in storage") }
-            .write(catalog, target, reused)
+        StaticPublisher(json, publicR2 = true) { file ->
+            val id = file.removePrefix("preview-").removeSuffix(".html")
+            assertTrue(id in reused)
+            previewDetail(id).byteInputStream()
+        }.write(catalog, target, reused)
         val home = target.resolve("index.html").readText()
         val ids = Regex("""data-car="([^"]+)"""").findAll(home).map { it.groupValues[1] }.toList()
         assertEquals(12, ids.distinct().size)

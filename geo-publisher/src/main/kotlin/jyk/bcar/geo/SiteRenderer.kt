@@ -15,7 +15,17 @@ internal class SiteRenderer(
     private val publicSite: Boolean = false,
 ) {
     private val checkedTime = DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm").withZone(ZoneId.of("Asia/Seoul"))
-    private val templateNames = listOf("page", "home", "theme", "recommendations", "inventory", "card", "detail", "inspection-report")
+    private val templateNames = listOf(
+        "page",
+        "home",
+        "theme",
+        "recommendations",
+        "inventory",
+        "card",
+        "detail",
+        "inspection-report",
+        "inspection-sheet",
+    )
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
     private val assetVersion = MessageDigest.getInstance("SHA-256").run {
         for (file in listOf("app.js", "styles.css")) resource("static/$file").use { update(it.readBytes()) }
@@ -212,7 +222,7 @@ internal class SiteRenderer(
         )
     }
 
-    fun detail(listing: PublicListing): String {
+    fun detail(listing: PublicListing, inspectionBody: String? = null): String {
         val base = "../../"
         val values = vehicle(listing, base) + mapOf(
             "specs" to specs(listing),
@@ -221,7 +231,7 @@ internal class SiteRenderer(
             "galleryThumbnails" to galleryThumbnails(listing.photos, base),
             "zoomDisabled" to if (listing.photos.isEmpty()) " disabled" else "",
             "photoCaption" to if (catalog.sample) "<p class=\"photo-caption\">디자인 시안용 예시 사진</p>" else "",
-            "inspectionReport" to inspectionReport(listing, base),
+            "inspectionReport" to inspectionReport(listing, base, inspectionBody),
             "inspectionLink" to if (listing.inspectionArchive != null || listing.inspectionReportPages.isNotEmpty()) {
                 """<a href="#inspection-report">점검기록부 보기 ›</a>"""
             } else {
@@ -467,7 +477,7 @@ internal class SiteRenderer(
         }
     }
 
-    private fun inspectionReport(listing: PublicListing, base: String): String {
+    private fun inspectionReport(listing: PublicListing, base: String, body: String?): String {
         val archive = listing.inspectionArchive
         val pages = when {
             archive?.original?.contentType == "application/pdf" -> {
@@ -479,16 +489,11 @@ internal class SiteRenderer(
                 val path = base + listing.inspectionPagePath(name)
                 """<img src="$path" alt="발급된 성능·상태점검기록부" loading="lazy" decoding="async">"""
             }
-            archive != null -> {
-                val path = base + listing.inspectionViewerPath
-                val textOnly = if (archive.snapshot == null) " data-text-only" else ""
-                """
-                <div class="inspection-sheet" aria-busy="true">
-                  <iframe class="inspection-viewer" data-src="$path" title="성능·상태점검기록부" sandbox="allow-scripts" tabindex="-1"$textOnly></iframe>
-                  <p role="status">기록부를 불러오는 중입니다.</p>
-                </div>
-                """.trimIndent()
-            }
+            archive != null -> render(
+                "inspection-sheet",
+                base,
+                mapOf("body" to requireNotNull(body), "viewer" to listing.inspectionViewerPath),
+            )
             listing.inspectionReportPages.isNotEmpty() ->
                 listing.inspectionReportPages
                     .mapIndexed { index, page ->
@@ -557,7 +562,7 @@ internal class SiteRenderer(
             "모델명" to listing.model,
             "트림" to listing.trim,
             "최초 등록" to "${registered.year}년 ${registered.monthValue}월",
-            "주행거리" to "${number(listing.mileageKm)}km",
+            "매물 주행거리" to "${number(listing.mileageKm)}km",
             "연료" to listing.fuel,
             "변속기" to listing.transmission,
             "차량 색상" to listing.color,

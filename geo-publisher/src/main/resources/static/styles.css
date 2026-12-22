@@ -1382,25 +1382,87 @@ footer p span {
   max-width: 900px;
 }
 
+.inspection-source,.inspection-link {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.inspection-link {
+  color: var(--action);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
 .inspection-sheet {
-  position: relative;
-  overflow: clip;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.inspection-sheet h3 {
+  font-size: 16px;
+  text-align: center;
+  margin: 12px 0;
 }
 
 .inspection-sheet p {
-  font-size: 14px;
-  color: var(--muted);
+  margin: 4px 0;
+}
+
+.inspection-sheet div:has(> table) {
+  overflow-x: auto;
+  margin: 8px 0 20px;
+}
+
+.inspection-sheet table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: inherit;
+}
+
+.inspection-sheet td:not([colspan]),.inspection-sheet th:not([colspan]) {
+  min-width: 3.4em;
+}
+
+.inspection-sheet th,.inspection-sheet td {
+  border: 1px solid #cbd5dc;
+  padding: 6px 8px;
+  text-align: left;
+  word-break: keep-all;
+}
+
+.inspection-sheet th {
+  background: #f3f6f8;
+  font-weight: 600;
+}
+
+.inspection-sheet thead th {
+  background: #e6edf2;
   text-align: center;
 }
 
-.inspection-viewer {
-  position: absolute;
-  inset: 0;
-  width: 900px;
-  height: 1px;
-  border: 0;
-  transform-origin: top left;
-  pointer-events: none;
+.inspection-sheet mark {
+  color: #154947;
+  background: #e2f5f1;
+  padding: 1px 3px;
+  font-weight: 650;
+}
+
+.inspection-sheet :is(ul,ol) {
+  padding-left: 1.4em;
+  margin: 4px 0;
+}
+
+@media (max-width:640px) {
+  .inspection-sheet table {
+    font-size: 13px;
+  }
+
+  .inspection-sheet th,.inspection-sheet td {
+    padding: 5px 3px;
+  }
 }
 
 .spec-section,.options-section,.inspection-report {

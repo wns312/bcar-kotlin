@@ -3,8 +3,7 @@ package jyk.bcar.geo
 import org.jsoup.Jsoup
 import org.jsoup.nodes.DataNode
 import org.jsoup.nodes.Document
-import org.jsoup.safety.Cleaner
-import org.jsoup.safety.Safelist
+import org.jsoup.nodes.Element
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
@@ -16,7 +15,12 @@ import java.util.zip.ZipInputStream
 internal class ArchivedInspectionPublisher(
     private val openAsset: (String) -> InputStream,
 ) {
-    fun write(archive: InspectionArchiveInput, output: Path) {
+    fun reuse(id: String): String {
+        val detail = openAsset("preview-$id.html").use { it.readBounded() }
+        return InspectionBody.fromPreview(detail.decodeToString(), id)
+    }
+
+    fun write(archive: InspectionArchiveInput, output: Path): String {
         Files.createDirectories(checkNotNull(output.parent))
         val original = read(archive.original)
         val viewer = Document.createShell("")
@@ -45,25 +49,21 @@ internal class ArchivedInspectionPublisher(
             .attr("content", VIEWER_POLICY)
         viewer.head().appendElement("style").appendChild(DataNode(VIEWER_STYLE))
 
+        var body = ""
         when (archive.original.contentType) {
             "text/html", "application/xhtml+xml" -> {
-                val snapshot = archive.snapshot
-                if (snapshot != null) {
-                    val source = offlineDocument(read(snapshot), archive.original.sha256)
-                    viewer
+                val source = archive.snapshot?.let { offlineDocument(read(it), archive.original.sha256) }
+                    ?: Jsoup.parse(original.inputStream(), null, "")
+                val media = Element("section")
+                if (archive.snapshot == null) {
+                    source
                         .body()
-                        .appendElement("iframe")
-                        .attr("title", "발급된 성능·상태점검기록부")
-                        .attr("sandbox", "allow-scripts")
-                        .attr("srcdoc", source.outerHtml())
-                } else {
-                    viewer
-                        .body()
-                        .appendElement("p")
-                        .text("보관된 기록부 원문입니다. 일부 사진과 점검 표시는 이 화면에 표시되지 않을 수 있습니다.")
-                    val clean = Cleaner(textOnlyReport).clean(Jsoup.parse(original.inputStream(), null, ""))
-                    viewer.body().appendChildren(clean.body().children())
+                        .prependElement("p")
+                        .text("보관된 기록부에서 추출한 내용입니다. 일부 사진과 점검 표시는 이 화면에 표시되지 않을 수 있습니다.")
                 }
+                body = InspectionBody.fromArchive(source, media.takeIf { archive.snapshot != null })
+                viewer.body().appendElement("article").html(body)
+                viewer.body().appendChild(media)
             }
             "application/pdf" -> {
                 Files.write(output.resolveSibling("original.pdf"), original)
@@ -87,7 +87,9 @@ internal class ArchivedInspectionPublisher(
             else -> error("Unsupported inspection archive content type")
         }
 
+        viewer.outputSettings().prettyPrint(false)
         Files.writeString(output, viewer.outerHtml())
+        return body
     }
 
     private fun offlineDocument(archive: ByteArray, originalSha256: String): Document = ZipInputStream(archive.inputStream()).use { zip ->
@@ -97,11 +99,7 @@ internal class ArchivedInspectionPublisher(
         val snapshot = Jsoup.parse(zip.readBounded().decodeToString())
         val frame = snapshot.selectFirst("iframe[sandbox][srcdoc]")
         val source = requireNotNull(frame?.attr("srcdoc")?.takeIf(String::isNotBlank)) { "Invalid offline inspection view" }
-        Jsoup.parse(source).apply {
-            select("base, meta[http-equiv]").remove()
-            head().prependElement("meta").attr("http-equiv", "Content-Security-Policy").attr("content", DOCUMENT_POLICY)
-            outputSettings().prettyPrint(false)
-        }
+        Jsoup.parse(source)
     }
 
     private fun read(asset: InspectionArchiveFile): ByteArray {
@@ -113,16 +111,12 @@ internal class ArchivedInspectionPublisher(
     private companion object {
         const val MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
         const val VIEWER_POLICY =
-            "default-src 'none'; frame-src 'self' about:; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; " +
-                "img-src 'self' data:; form-action 'none'; base-uri 'none'"
-        const val DOCUMENT_POLICY =
-            "default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data:; " +
-                "form-action 'none'; base-uri 'none'"
+            "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'"
         const val VIEWER_STYLE =
-            "html,body{margin:0;height:100%;background:white;color:#152638;font:16px system-ui,sans-serif}" +
-                "iframe{display:block;border:0;width:100%;height:100%} img{display:block;max-width:100%;margin:auto}" +
-                "p,a{margin:1rem} table{border-collapse:collapse;margin:1rem} th,td{border:1px solid #c9d3df;padding:.35rem .5rem}"
-        val textOnlyReport: Safelist = Safelist.relaxed().removeTags("img").removeAttributes("a", "href")
+            "body{max-width:900px;margin:auto;padding:1rem;color:#152638;font:15px/1.5 system-ui,sans-serif}" +
+                "table{border-collapse:collapse;width:100%;margin:1rem 0}th,td{border:1px solid #c9d3df;padding:.35rem}" +
+                "article{overflow:auto}th{background:#eff4f9}mark{background:#e0f5f4}img{display:block;max-width:100%;margin:auto}" +
+                "figure{margin:1rem auto;max-width:580px;position:relative}figure b{position:absolute;color:#b52c14;background:white}"
 
         fun InputStream.readBounded(): ByteArray = readNBytes(MAX_ARCHIVE_BYTES + 1).also {
             require(it.size in 1..MAX_ARCHIVE_BYTES) { "Invalid inspection archive size" }

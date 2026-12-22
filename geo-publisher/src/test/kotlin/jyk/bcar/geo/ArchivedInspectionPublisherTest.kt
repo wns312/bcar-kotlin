@@ -19,6 +19,13 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+internal fun previewDetail(id: String) =
+    """
+    <body data-vehicle="$id"><details id="inspection-report"><div class="inspection-pages">
+    <article class="inspection-sheet"><h3>보관된 점검 결과</h3></article>
+    </div></details></body>
+    """.trimIndent()
+
 class ArchivedInspectionPublisherTest {
     @TempDir
     lateinit var directory: Path
@@ -32,6 +39,102 @@ class ArchivedInspectionPublisherTest {
         <script src="https://example.test/script"></script>
         """.trimIndent().encodeToByteArray()
     private val originalReference = InspectionArchiveFile("inspection.html", hash(original), "text/html")
+
+    @Test
+    fun staticFormRetainsEveryRowAndOnlyTheIssuedChoicesAcrossFreshAndReusedBuilds() {
+        // Synthetic controls in the same order as all 42 rows of the detailed condition table.
+        val keys = "11 12 21 221 222 223 23 231 232 233 234 24 311 312 313 321 322 323 324 41 42 43 44 " +
+            "51 522 521 524 525 523 61 62 63 71 72 73 74 75 76 91 92 93 81"
+        val ids = keys.split(" ")
+        val rows = ids.joinToString("") {
+            """
+            <tr><th>점검 항목 $it</th><td>
+              <label><input type="checkbox" id="dc_${it}_1">양호</label>
+              <label><input type="checkbox" id="dc_${it}_2">불량</label></td></tr>
+            """.trimIndent()
+        }
+        val states = ids.mapIndexed { i, key -> """"$key":"${i % 3}"""" }.joinToString(",")
+        val html =
+            """
+            <style>.detail {display:none}</style>
+            <h1>성능ㆍ상태점검기록부</h1>
+            <table class="detail" onclick="external()">
+            <tr><th>주행거리</th><td>현재 주행거리 [ <strong>6,382Km</strong> ]</td></tr>
+            <tr><th>⑫ 사고이력 (유의사항 4.참조)</th>
+            <td><input type="checkbox" checked>없음&nbsp;<input type="checkbox">있음</td>
+            <th>단순수리</th><td><label><input type="radio">없음</label><label><input type="radio" checked>있음</label></td></tr>
+            <tr><th>리콜대상</th><td><input type="checkbox" id="bc_81_2">해당없음<input type="checkbox" id="bc_81_1">해당</td></tr>
+            <tr><th>외판</th><td><label><img id="accout_3">도어</label><label><img id="accout_6">쿼터패널</label></td></tr>
+            <tr><th>주요 골격</th><td><label><img id="accbone_12">사이드멤버</label><label><img id="accbone_14">필러패널</label>
+            <input type="checkbox" id="accbone_14A_1">A,<input type="checkbox" id="accbone_14B_1">B</td></tr>
+            <tr><td colspan="2"><div id="repair_wrap_data"></div></td></tr>
+            $rows
+            <tr><th>기타정보</th><td><input id="eac_1_1" type="checkbox"><label for="eac_1_1">양호</label>
+            <input id="eac_1_2" type="checkbox"><label for="eac_1_2">불량</label></td></tr>
+            <tr><th>가격</th><td id="dc_price_1">만원</td><td id="dc_memo_1"></td></tr>
+            <tr><th>의견</th><td>판금도색 가능
+            ♣ 성능보험료 납부계<span>좌</span> : 예시은행 0000-1234-5678-9 예금주 : 비공개상사 ♣[전기차 점검불가]</td></tr>
+            <tr><th>비고</th><td></td></tr></table>
+            <p>점검일 2026년 07월 24일</p>
+            <img src="https://example.test/secret" onerror="external()">
+            <p style="display:none">내부용</p><input type="hidden" value="내부용">
+            <script>
+            setData('bc', '{"81":"2"}');
+            setData('dc', '{$states}');
+            setData('dc', '{"1":15}', "price");
+            setData('dc', '{"1":"추가 점검 <img onerror=bad>"}', "memo");
+            var ucImgOnCheck = '{"51":"X","57":"W"}';
+            var ucAccOutCheck = '{"3":"X","6":"W"}';
+            var ucAccBoneCheck = '{"12":"T","14B":"1"}';
+            var ucEac = '{"1":"2"}';
+            external();
+            </script>
+            """.trimIndent()
+        val zip = snapshot(original, html)
+        val archive = InspectionArchiveInput(
+            sourceListingId,
+            originalReference,
+            InspectionArchiveFile("inspection.zip", hash(zip), "application/zip"),
+        )
+        val car = listing("car100", archive).copy(mileageKm = 6157, photos = emptyList())
+        val catalog = CatalogProjector(allowMissingPhotos = true, inspectionSnapshotsOnly = true)
+            .project(CatalogInput(SiteInput("https://geo.example/"), listOf(car)))
+        val files = mapOf("inspection.html" to original, "inspection.zip" to zip)
+        val fresh = directory.resolve("fresh")
+        StaticPublisher(jacksonObjectMapper(), privateR2 = true) { files.getValue(it).inputStream() }.write(catalog, fresh)
+        val detail = fresh.resolve("cars/car100/index.html").readText()
+        val page = Jsoup.parse(detail)
+        val article = page.select("details#inspection-report[open] article").single()
+        assertContains(page.select(".spec-table").text(), "매물 주행거리 6,157km")
+        assertFalse("6,157" in article.text())
+        val expected = listOf(
+            "주행거리 점검 당시 주행거리 6,382km",
+            "⑫ 사고이력 없음 (유의사항 4.참조) 단순수리 있음",
+            "리콜대상 해당없음",
+            "외판 도어 교환 (X) 쿼터패널 판금 또는 용접 (W)",
+            "주요 골격 사이드멤버 손상 (T) 필러패널 (표시 미기재) B",
+            "수리 도면 표시 도면 위치 51 · 교환 (X) 도면 위치 57 · 판금 또는 용접 (W)",
+        ) + ids.mapIndexed { i, key ->
+            "점검 항목 $key ${listOf("미선택", "양호", "불량")[i % 3]}"
+        } + listOf("기타정보 불량", "가격 15만원 추가 점검 <img onerror=bad>", "의견 판금도색 가능 [전기차 점검불가]", "비고 미기재")
+        assertEquals(expected, article.select("tr").eachText())
+        assertContains(article.text(), "점검일 2026년 07월 24일")
+        assertTrue(article.select("input, label, img, script, iframe, [hidden], [style], [onclick], [id]").isEmpty())
+        for (output in listOf(detail, fresh.resolve("reports/car100/index.html").readText())) {
+            for (leak in listOf("0000-1234", "비공개상사", "예금주", "계좌", "내부용", "external()", "example.test/secret", "srcdoc")) {
+                assertFalse(leak in output, leak)
+            }
+        }
+        val reused = directory.resolve("reused")
+        StaticPublisher(jacksonObjectMapper(), privateR2 = true) {
+            assertEquals("preview-car100.html", it)
+            detail.byteInputStream()
+        }.write(catalog, reused, setOf("car100"))
+        assertEquals(detail, reused.resolve("cars/car100/index.html").readText())
+        assertFalse(reused.resolve("reports/car100/index.html").exists())
+        assertFailsWith<IllegalArgumentException> { InspectionBody.fromPreview(detail, "car200") }
+        assertFailsWith<IllegalArgumentException> { InspectionBody.fromPreview(detail.replace("inspection-sheet", "old"), "car100") }
+    }
 
     @Test
     fun showsAnArchivedReportForItsListingWithoutABookkeepingApproval() {
@@ -52,19 +155,17 @@ class ArchivedInspectionPublisherTest {
         StaticPublisher(jacksonObjectMapper()) { files.getValue(it).inputStream() }.write(catalog, output)
 
         val page = Jsoup.parse(output.resolve("cars/car100/index.html").readText())
-        assertEquals("../../reports/car100/index.html", page.selectFirst("iframe.inspection-viewer")?.attr("data-src"))
+        assertEquals("../../reports/car100/index.html", page.selectFirst(".inspection-link")?.attr("href"))
         val report = checkNotNull(page.selectFirst("details#inspection-report[open][data-inspection-available]"))
         assertEquals(1, report.select("summary").size)
         assertEquals("전체 접기", report.select("summary .when-open").text())
         assertEquals("전체 펼치기", report.select("summary .when-closed").text())
-        assertTrue(report.select("a, button").isEmpty())
-        assertEquals("allow-scripts", report.select("iframe").attr("sandbox"))
-        assertFalse(report.select("iframe").hasAttr("src"))
+        assertTrue(report.select("iframe, script, [aria-busy]").isEmpty())
+        assertEquals("보관된 점검 결과", report.select("article").text())
         val viewed = Jsoup.parse(output.resolve("reports/car100/index.html").readText())
-        val frame = checkNotNull(viewed.selectFirst("iframe"))
-        assertEquals("allow-scripts", frame.attr("sandbox"))
-        assertContains(frame.attr("srcdoc"), "보관된 점검 결과")
-        assertContains(frame.attr("srcdoc"), "Content-Security-Policy")
+        assertEquals("보관된 점검 결과", viewed.select("article").text())
+        assertTrue(viewed.select("iframe, script").isEmpty())
+        assertContains(viewed.html(), "Content-Security-Policy")
         assertFalse(output.resolve("reports/car100/inspection.zip").exists())
         assertFalse(output.resolve("reports/car100/inspection.html").exists())
         assertFalse(output.resolve("reports/car200/index.html").exists())
@@ -92,7 +193,7 @@ class ArchivedInspectionPublisherTest {
 
         val full = Jsoup.parse(output.resolve("cars/car100/index.html").readText())
         val partial = Jsoup.parse(output.resolve("cars/car200/index.html").readText())
-        assertTrue(full.select("iframe.inspection-viewer").isNotEmpty())
+        assertEquals("보관된 점검 결과", full.select("#inspection-report article").text())
         assertTrue(output.resolve("reports/car100/index.html").exists())
         assertFalse(output.resolve("reports/car200/index.html").exists())
         assertTrue(partial.select("#inspection-report").isEmpty())
@@ -142,11 +243,17 @@ class ArchivedInspectionPublisherTest {
         val catalog = CatalogProjector(inspectionSnapshotsOnly = true).project(input)
         val output = directory.resolve("public")
         val files = mapOf("inspection.html" to original, "inspection.zip" to zip, "bad.zip" to broken)
-        val publisher = StaticPublisher(jacksonObjectMapper(), publicR2 = true) { files.getValue(it).inputStream() }
+        val publisher = StaticPublisher(jacksonObjectMapper(), publicR2 = true) { file ->
+            if (file.startsWith("preview-")) {
+                previewDetail(file.removePrefix("preview-").removeSuffix(".html")).byteInputStream()
+            } else {
+                files.getValue(file).inputStream()
+            }
+        }
         assertEquals(2, publisher.write(catalog, output, setOf("car101")))
         for (index in 0..1) {
             val detail = Jsoup.parse(output.resolve("cars/car10$index/index.html").readText())
-            assertTrue(detail.select("#inspection-report iframe.inspection-viewer").isNotEmpty())
+            assertEquals("보관된 점검 결과", detail.select("#inspection-report article").text())
             assertEquals(index == 0, output.resolve("reports/car10$index/index.html").exists())
             assertContains(detail.select("footer").text(), "test@example.org")
             val seller = detail.select(".seller").text()
@@ -208,6 +315,57 @@ class ArchivedInspectionPublisherTest {
         assertFailsWith<IllegalArgumentException> {
             publisher.write(catalog, directory.resolve("invalid"), setOf("car102"))
         }
+    }
+
+    @Test
+    fun localFormatsKeepTheirFallbacksWithoutExpandingR2Eligibility() {
+        val assets = mutableMapOf("front.jpg" to byteArrayOf(1), originalReference.file to original)
+        val listings = listOf("application/pdf" to "pdf", "image/jpeg" to "jpg", "image/png" to "png").map { (type, ext) ->
+            val name = "document.$ext"
+            val bytes = type.encodeToByteArray()
+            assets[name] = bytes
+            listing("car$ext", InspectionArchiveInput(sourceListingId, InspectionArchiveFile(name, hash(bytes), type)))
+        } + listing("carhtml", InspectionArchiveInput(sourceListingId, originalReference))
+        val input = CatalogInput(SiteInput("https://geo.example/"), listings)
+        val local = directory.resolve("local")
+        StaticPublisher(jacksonObjectMapper()) { assets.getValue(it).inputStream() }.write(CatalogProjector().project(input), local)
+        for (ext in listOf("pdf", "jpg", "png", "html")) {
+            val report = Jsoup.parse(local.resolve("cars/car$ext/index.html").readText()).select("#inspection-report")
+            when (ext) {
+                "pdf" -> assertEquals("../../reports/carpdf/original.pdf", report.select("a").attr("href"))
+                "html" -> assertContains(report.select("article").text(), "테스트 문서")
+                else -> assertEquals("../../reports/car$ext/original.$ext", report.select("img").attr("src"))
+            }
+        }
+        val restricted = CatalogProjector(inspectionSnapshotsOnly = true).project(input)
+        assertEquals(4, restricted.listings.size)
+        assertTrue(restricted.listings.all { it.inspectionArchive == null })
+    }
+
+    @Test
+    fun invalidLiteralDoesNotRunCodeOrAssumeNormalAndCachedMarkupIsCleanedAgain() {
+        val source = Jsoup.parse(
+            """
+            <table><tr><th>오일</th><td>
+            <label><input id="dc_1_1" type="checkbox">정상</label><label><input id="dc_1_2" type="checkbox">누유</label>
+            </td></tr></table>
+            <p>색상 <select><option>검정</option><option selected>청색</option></select></p>
+            <p>메모 <textarea>확인 필요</textarea></p>
+            <script>setData('dc', 'broken'); alert(0);</script>
+            """.trimIndent(),
+        )
+        val report = Jsoup.parseBodyFragment(InspectionBody.fromArchive(source, null))
+        assertEquals("오일 미선택", report.select("tr").text())
+        assertContains(report.text(), "판독할 수 없습니다")
+        assertContains(report.text(), "색상 청색")
+        assertContains(report.text(), "메모 확인 필요")
+        assertFalse("alert" in report.html())
+        val html = previewDetail("car123").replace(
+            "</article>",
+            """<style>body{display:none}</style><script>bad()</script><div class="summary" onclick="bad()">계좌 000-123-456789</div></article>""",
+        )
+        val cleaned = InspectionBody.fromPreview(html, "car123")
+        assertFalse("bad" in cleaned || "summary" in cleaned || "123" in cleaned || "display" in cleaned)
     }
 
     @Test
