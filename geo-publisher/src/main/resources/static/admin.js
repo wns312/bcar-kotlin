@@ -16,13 +16,22 @@
     consultation_open: '상담창 열기', consultation_submit: '제출 시도', consultation_received: '실제 접수'
   };
   const channels = {
+    naver_blog: '네이버 블로그', naver_cafe: '네이버 카페', naver_post: '네이버 포스트', naver_map: '네이버 지도',
+    naver_place: '네이버 플레이스', naver_kin: '네이버 지식iN', daum_cafe: '다음 카페', kakaotalk: '카카오톡', kakaostory: '카카오스토리',
+    tistory: '티스토리', brunch: '브런치', daangn: '당근', bobaedream: '보배드림', encar: '엔카', kbchachacha: 'KB차차차',
+    kcar: 'K Car', heydealer: '헤이딜러', danawa_auto: '다나와자동차', thebestcar: '더베스트카', kyocharo: '교차로', clien: '클리앙',
+    fmkorea: '에펨코리아', dcinside: '디시인사이드', ppomppu: '뽐뿌', clovax: 'CLOVA X', notebooklm: 'NotebookLM', wrtn: '뤼튼',
+    mistral: 'Le Chat', poe: 'Poe', you: 'You.com', genspark: 'Genspark', felo: 'Felo', meta_ai: 'Meta AI',
+    kimi: 'Kimi', qwen: 'Qwen', openai: 'OpenAI', anthropic: 'Anthropic', brave: 'Brave 검색', yandex: '얀덱스',
+    baidu: '바이두', ecosia: 'Ecosia', meta: 'Meta', line: 'LINE', telegram: '텔레그램', whatsapp: 'WhatsApp',
+    pinterest: 'Pinterest', discord: 'Discord', slack: 'Slack', wechat: '위챗', snapchat: 'Snapchat',
     x: 'X', threads: 'Threads', linkedin: 'LinkedIn', tiktok: '틱톡', reddit: 'Reddit', band: '밴드',
     duckduckgo: 'DuckDuckGo', yahoo: '야후', nate: '네이트', zum: '줌', grok: 'Grok', deepseek: 'DeepSeek',
     direct: '직접·미확인', naver: '네이버', google: '구글', daum: '다음', bing: '빙', kakao: '카카오',
     instagram: '인스타그램', facebook: '페이스북', youtube: '유튜브', chatgpt: 'ChatGPT 링크',
     gemini: 'Gemini', claude: 'Claude', copilot: 'Copilot', pickle: '피클', perplexity: 'Perplexity', external: '기타 외부 사이트', other: '기타 캠페인'
   };
-  const media = {unknown: '미확인', search: '검색', social: '소셜', referral: '외부 링크', ai: 'AI',
+  const media = {unknown: '미확인', app: '앱 내 열람', search: '검색', social: '소셜', referral: '외부 링크', ai: 'AI',
     cpc: '클릭 광고', display: '디스플레이 광고', email: '이메일', qr: 'QR', campaign: '캠페인'};
   const pages = {home: '홈', inventory: '전체 매물', saved: '관심 매물', detail: '매물 상세', receipt: '서버 접수'};
   const details = {
@@ -240,13 +249,44 @@
   const chatGptRead = agent => agent === 'ChatGPT-User' || agent === 'ChatGPT-Agent';
   const agentLabels = {
     'ChatGPT-User': 'ChatGPT 사용자 요청', 'ChatGPT-Agent': 'ChatGPT 에이전트',
-    'OAI-SearchBot': 'OpenAI 검색 봇', GPTBot: 'OpenAI 수집 봇'
+    'OAI-SearchBot': 'OpenAI 검색 봇', GPTBot: 'OpenAI 수집 봇',
+    'Claude-User': 'Claude 사용자 요청', 'Claude-SearchBot': 'Claude 검색 봇', ClaudeBot: 'Claude 수집 봇',
+    'Perplexity-User': 'Perplexity 사용자 요청', PerplexityBot: 'Perplexity 검색 봇',
+    'MistralAI-User': 'Mistral 사용자 요청', DuckAssistBot: 'DuckAssist 사용자 요청',
+    'meta-externalagent': 'Meta 수집 봇', 'meta-externalfetcher': 'Meta 사용자 요청',
+    'kakaotalk-scrap': '카카오톡 미리보기', facebookexternalhit: 'Meta 미리보기',
+    Twitterbot: 'X 미리보기', Discordbot: 'Discord 미리보기', TelegramBot: '텔레그램 미리보기',
+    'Slackbot-LinkExpanding': 'Slack 미리보기', LinkedInBot: 'LinkedIn 미리보기',
+    Yeti: '네이버 검색 봇', Daumoa: '다음 검색 봇', Googlebot: '구글 검색 봇', GoogleOther: '구글 일반 수집 봇',
+    Bingbot: '빙 검색 봇', YandexBot: '얀덱스 검색 봇', Baiduspider: '바이두 검색 봇',
+    CCBot: 'Common Crawl 수집 봇', HeadlessChrome: '자동화 브라우저',
+    curl: '명령줄 요청', wget: '파일 다운로드 도구', 'python-requests': 'Python 요청',
+    'python-httpx': 'Python 요청', 'go-http-client': 'Go 요청', axios: 'HTTP 요청 도구'
   };
 
   function agentCell(tag, agent) {
-    if (!Object.hasOwn(agentLabels, agent)) return element(tag, agent === 'other-bot' ? '기타 봇' : agent);
-    const cell = element(tag, agentLabels[agent]);
-    cell.append(element('small', agent));
+    const label = agent === 'other-bot' ? '기타 봇' : agentLabels[agent] ?? agent;
+    const cell = document.createElement(tag);
+    if (tag === 'th') {
+      const button = element('button', label, 'text-link');
+      button.type = 'button';
+      button.setAttribute('aria-label', label + ' (' + agent + ') 행동 로그 보기');
+      button.addEventListener('click', () => {
+        logForm.reset();
+        const filter = $('#event-name');
+        const value = 'agent:' + agent;
+        if (![...filter.options].some(option => option.value === value)) {
+          filter.add(new Option(agent === 'other-bot' ? label : agent, value));
+        }
+        filter.value = value;
+        $('#log-view').value = 'log';
+        logFilters = filterQuery(logForm);
+        selectedVisitor = selectedVisit = null;
+        location.hash = '/log';
+      });
+      cell.append(button);
+    } else cell.textContent = label;
+    if (agentLabels[agent]) cell.append(element('small', agent));
     return cell;
   }
 
@@ -333,6 +373,8 @@
       if (query.has('listing')) scope.push('매물 ' + labelNumber(query.get('listing')));
       if (logFilters.get('name') === 'chatgpt_view') {
         scope.push('사용자 요청으로 추정되는 ChatGPT 열람입니다. 검색·수집 봇과 답변 링크를 누른 방문은 제외합니다.');
+      } else if (logFilters.get('name')?.startsWith('agent:')) {
+        scope.push('자동 요청은 페이지별로 기록하며 방문 ID를 부여하지 않습니다.');
       } else {
         scope.push(grouped
           ? '같은 브라우저의 30일간 활동을 익명 ID로 묶습니다. ID가 없는 방문은 따로 표시합니다.'
@@ -366,13 +408,16 @@
   }
 
   for (const [selector, labels] of [['#channel', channels], ['#event-name', {chatgpt_view: 'ChatGPT 열람', ...events}]]) {
-    for (const [value, label] of Object.entries(labels)) $(selector).add(new Option(label, value));
+    const options = Object.entries(labels);
+    if (selector === '#channel') options.sort((a, b) => a[1].localeCompare(b[1], 'ko'));
+    for (const [value, label] of options) $(selector).add(new Option(value === 'chatgpt' ? 'ChatGPT 링크·앱' : label, value));
   }
   $('#include-internal').addEventListener('change', () => {
     selectedVisitor = selectedVisit = null;
     loadLog();
   });
-  const agentFilter = () => ['chatgpt_view', 'agent_view'].includes($('#event-name').value);
+  const agentFilter = () => ['chatgpt_view', 'agent_view'].includes($('#event-name').value) ||
+    $('#event-name').value.startsWith('agent:');
   $('#log-view').addEventListener('change', () => {
     if ($('#log-view').value === 'visitors' && agentFilter()) $('#event-name').value = '';
     logForm.requestSubmit();
@@ -534,7 +579,7 @@
   const sourceBack = $('#source-back');
   const sourcePager = $('#source-pager');
   const kinds = Object.fromEntries([...$('#source-kind').options].map(option => [option.value, option.text]));
-  const signals = {utm: 'UTM', ad: '광고 링크', referral: '외부 도메인', direct: '출처 단서 없음'};
+  const signals = {utm: 'UTM', ad: '클릭 식별자', referral: '외부 도메인', direct: '출처 단서 없음'};
   const dimensions = {source: '출처', type: '유입 유형', entry: '첫 화면', campaign: '캠페인', paths: '방문 경로'};
   let group = 'source';
   let sourcePage = 0;
@@ -545,12 +590,15 @@
     return row.visits ? (row.converted / row.visits * 100).toLocaleString('ko-KR', {maximumFractionDigits: 2}) + '%' : '—';
   }
 
+  const appVisit = row => row.kind === 'app' || row.medium === 'app';
   function sourceName(row) {
+    if (appVisit(row)) return (row.channel === 'chatgpt' ? 'ChatGPT' : channels[row.channel]) + ' 앱';
     const key = row.sourceKey ?? row.sourceTag ?? (row.signal === 'referral' ? row.referrerHost : null);
     return !key || key === row.channel ? channels[row.channel] ?? '정보 없음' : key;
   }
 
   function providerLabel(row) {
+    if (appVisit(row)) return '';
     return !['external', 'other'].includes(row.channel) && sourceName(row) !== channels[row.channel] ? channels[row.channel] : '';
   }
 
@@ -568,7 +616,7 @@
     const row = document.createElement('tr');
     const title = sourceName(item);
     const origin = element('th', title);
-    const evidence = signals[item.signal] ?? (item.channel === 'direct' ? signals.direct : '기존 분류');
+    const evidence = appVisit(item) ? '앱 식별 정보' : signals[item.signal] ?? (item.channel === 'direct' ? signals.direct : '기존 분류');
     const kind = kinds[item.kind] ?? media[item.medium];
     origin.append(element('small', [providerLabel(item), evidence, kind !== title && kind].filter(Boolean).join(' · ')));
     if (item.referrerHost && item.referrerHost !== title) origin.append(element('small', item.referrerHost));

@@ -2,6 +2,7 @@ import { themePath } from "../src/themes.ts";
 import { indexNowKey } from "../src/indexnow.ts";
 import { staffActor, staffSession } from "../src/staff.ts";
 import { recordAgent } from "../src/agents.ts";
+import { inAppSource } from "../src/in-app.ts";
 import { protectAdminPage, verifyAdmin } from "../src/access.ts";
 import { error, isSiteOrigin, RequestError, serve } from "../src/http.ts";
 import type { Env } from "../src/http.ts";
@@ -12,7 +13,8 @@ const readableSections = /^\/(cars|reports|photos|assets)(?:\/|$)/;
 
 async function serveProduction(request: Request, env: Env, next: () => Promise<Response>, waitUntil: ExecutionContext["waitUntil"]): Promise<Response> {
   if (!isSiteOrigin(request, env)) return error(404, "not_found");
-  const path = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const path = url.pathname;
   if (path === "/staff" || path.startsWith("/staff/")) {
     if (env.GEO_PUBLIC_LIVE !== "true") return error(404, "not_found");
     if (path.startsWith("/staff/api/")) return next();
@@ -48,6 +50,10 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
   if (!adminPage && !readableFiles.has(path) && !readableSections.test(path)) return error(404, "not_found");
   const asset = await fromPublic(env.GEO_PUBLIC_BUCKET, path, request.method === "HEAD");
   if (!asset) return error(503, "inventory_unavailable");
+  // Preserve campaign tags and inventory filters on same-site slash redirects.
+  if (asset.status === 308 && (path === "/cars" || path.startsWith("/cars/"))) {
+    asset.headers.set("Location", path + "/" + url.search);
+  }
   if (!adminPage && asset.status === 200) {
     // The public renderer marks only live listing documents for indexing.
     if (env.GEO_PUBLIC_LIVE === "true" && (path === "/robots.txt" || path === "/sitemap.xml" ||
@@ -57,16 +63,22 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     }
     // Only public, non-inventory resources can be reused without rechecking a release.
     if (path === "/assets/pretendard.woff2") asset.headers.set("Cache-Control", "private, max-age=2592000");
-    if ((path === "/styles.css" || path === "/app.js") && new URL(request.url).searchParams.has("v")) {
+    if ((path === "/styles.css" || path === "/app.js") && url.searchParams.has("v")) {
       asset.headers.set("Cache-Control", "private, max-age=86400");
     }
     const write = recordAgent(request, env, path);
-    if (write) {
-      waitUntil(write.catch(() => console.error("GEO agent event failed")));
+    if (write) waitUntil(write.catch(() => console.error("GEO agent event failed")));
+    const app = !write && env.GEO_EVENTS_ENABLED === "true" && request.method === "GET" &&
+      (path === "/" || path === "/index.html" || path.startsWith("/cars/")) &&
+      asset.headers.get("Content-Type")?.startsWith("text/html") && inAppSource(request.headers);
+    if (write || app) {
       // A cloud browser may sign the document GET but omit those headers on
       // analytics POSTs. Don't let app.js create a second, anonymous visit.
       return new HTMLRewriter().on("body[data-geo-events]", {
-        element(body) { body.removeAttribute("data-geo-events"); },
+        element(body) {
+          if (app) body.setAttribute("data-geo-app", app);
+          else body.removeAttribute("data-geo-events");
+        },
       }).transform(asset);
     }
   }

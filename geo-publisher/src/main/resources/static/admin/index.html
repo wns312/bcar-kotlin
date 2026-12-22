@@ -142,6 +142,7 @@
         <option value="referral">외부 링크</option><option value="ads">광고</option>
         <option value="email">이메일</option><option value="qr">QR</option>
         <option value="ai">AI 링크</option><option value="campaign">기타 캠페인</option>
+        <option value="app">앱 내 열람</option>
         <option value="direct">직접·미확인</option>
       </select></label>
       <label>첫 화면<select id="source-entry" name="entry">
@@ -186,13 +187,14 @@
         <summary>유입 경로와 전환율 집계 기준</summary>
         <p>방문자는 30일 익명 브라우저 ID로 구분하며, ID가 없는 과거 방문은 각각 한 명으로 셉니다. 같은 사람이 여러 출처를 이용하면 각 출처에 집계됩니다.</p>
         <p>30분간 활동이 없거나 새 외부 유입이 확인되면 새 방문으로 셉니다. 상담 전환율은 해당 기간에 실제 접수가 한 번 이상 있었던 방문의 비율입니다.</p>
-        <p>링크의 UTM 태그, 광고 식별자 유무, 외부 도메인을 이용합니다. 출처가 전달되지 않으면 직접·미확인으로 표시합니다. AI 링크를 통해 들어온 브라우저 방문과 자동 요청은 구분합니다.</p>
+        <p>링크의 UTM 태그, 클릭 식별자 유무, 외부 도메인으로 출처를 구분합니다. 앱 이름만 확인되면 ‘앱 내 열람’으로 표시합니다. 앱 안에서 검색했는지, 공유 링크를 눌렀는지는 알 수 없습니다.</p>
+        <p>출처 단서가 없으면 직접·미확인으로 표시합니다. AI 답변의 링크를 누른 방문과 자동 요청은 따로 집계합니다.</p>
       </details>
     </section>
     <details class="surface agent-report">
       <summary>자동 요청 <span>AI·봇</span><strong id="agent-count"></strong></summary>
       <p class="hint">ChatGPT 열람은 사용자가 요청한 페이지 조회로 추정되는 건수입니다. 행동 로그에서 ‘ChatGPT 열람’을 선택하면 시각과 매물을 볼 수 있습니다. 검색·수집 봇은 따로 표시합니다.</p>
-      <p class="hint">요청 헤더와 Cloudflare 탐지 정보로 분류합니다. 자동 요청에는 브라우저 유입 필터를 적용하지 않으며 방문 수에서도 제외합니다.</p>
+      <p class="hint">요청 주체를 누르면 해당 기록을 볼 수 있습니다. 요청 헤더와 Cloudflare 탐지 정보로 분류하며 도구 이름만으로 사용자는 알 수 없습니다. 자동 요청은 방문 수와 유입 필터에서 제외합니다.</p>
       <div class="report-table">
         <table id="agents" hidden aria-label="AI와 봇의 요청">
           <thead><tr><th scope="col">요청 주체</th><th scope="col">홈·목록</th><th scope="col">매물 상세</th><th scope="col">전체 요청</th></tr></thead>

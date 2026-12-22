@@ -1,6 +1,6 @@
 import { themeSlugs } from "./themes.ts";
 import { acquisitionReport, topSources } from "./acquisition.ts";
-import { agentName } from "./agents.ts";
+import { agentName, agentNames } from "./agents.ts";
 import { error, isSiteOrigin, json, listingIdPattern, readJson, uuidPattern } from "./http.ts";
 import type { Env } from "./http.ts";
 import { channels, isVisit, saveVisit } from "./visits.ts";
@@ -139,12 +139,15 @@ async function activityLog(db: D1Database, query: URLSearchParams, bounds: numbe
   const visitor = query.get("visitor");
   const grouped = query.get("view") === "visitors";
   // User-directed ChatGPT reads are a subset of agent_view, including historical rows.
-  const chatGptReads = query.get("name") === "chatgpt_view";
-  const name = chatGptReads ? "agent_view" : query.get("name");
+  const filter = query.get("name");
+  const chatGptReads = filter === "chatgpt_view";
+  const agent = filter?.startsWith("agent:") ? filter.slice(6) : null;
+  const name = chatGptReads || agent !== null ? "agent_view" : filter;
   const channel = query.get("channel");
   const cursor = query.get("before");
   if ((visitor !== null && !uuidPattern.test(visitor)) || (grouped && (visit || visitor)) ||
       (visit !== null && !uuidPattern.test(visit)) ||
+      (agent !== null && !agentNames.has(agent)) ||
       (name !== null && name !== "agent_view" && name !== "consultation_received" && !Object.hasOwn(pageEvents, name)) ||
       (channel !== null && !channels.includes(channel)) ||
       (cursor !== null && !/^\d{1,15}-[1-9]\d{0,14}$/.test(cursor))) {
@@ -156,7 +159,8 @@ async function activityLog(db: D1Database, query: URLSearchParams, bounds: numbe
   // Raw history is an explicit activity-log option, never an aggregate-report option.
   if (query.get("includeInternal") !== "1") conditions.push("e.is_internal = 0");
   const bindings: (string | number)[] = [...bounds];
-  for (const [column, value] of [["e.listing_id", listing], ["e.visit_id", visit], ["e.name", name], ["v.channel", channel]]) {
+  for (const [column, value] of [["e.listing_id", listing], ["e.visit_id", visit], ["e.name", name],
+    ["e.detail", agent], ["v.channel", channel]]) {
     if (value !== null) {
       conditions.push(column + " = ?");
       bindings.push(value);

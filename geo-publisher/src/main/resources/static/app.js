@@ -16,19 +16,46 @@
   const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
   const visitKey = 'bcar-geo-visit-v2';
   const providers = [
+    // Specific services must precede their parent domains.
+    ['chatgpt', 'ai', 'chatgpt.com', 'chat.openai.com'],
+    ['naver_blog', 'referral', 'blog.naver.com', 'blog.me'], ['naver_cafe', 'referral', 'cafe.naver.com'],
+    ['naver_post', 'referral', 'post.naver.com'], ['naver_map', 'referral', 'map.naver.com'],
+    ['naver_place', 'referral', 'place.naver.com'], ['naver_kin', 'referral', 'kin.naver.com'],
+    ['daum_cafe', 'referral', 'cafe.daum.net'],
+    ['kakaotalk', 'social', 'talk.kakao.com', 'open.kakao.com', 'pf.kakao.com', 'sharer.kakao.com', 'kakao.link'],
+    ['kakaostory', 'social', 'story.kakao.com'], ['tistory', 'referral', 'tistory.com'],
+    ['brunch', 'referral', 'brunch.co.kr'], ['daangn', 'referral', 'daangn.com', 'karrotmarket.com'],
+    ['bobaedream', 'referral', 'bobaedream.co.kr'], ['encar', 'referral', 'encar.com'],
+    ['kbchachacha', 'referral', 'kbchachacha.com'], ['kcar', 'referral', 'kcar.com'],
+    ['heydealer', 'referral', 'heydealer.com'], ['danawa_auto', 'referral', 'auto.danawa.com'],
+    ['thebestcar', 'referral', 'thebestcar.kr'], ['kyocharo', 'referral', 'kyocharo.com'],
+    ['clien', 'referral', 'clien.net'], ['fmkorea', 'referral', 'fmkorea.com'],
+    ['dcinside', 'referral', 'dcinside.com'], ['ppomppu', 'referral', 'ppomppu.co.kr'],
+    ['clovax', 'ai', 'clova-x.naver.com'], ['notebooklm', 'ai', 'notebooklm.google.com'], ['wrtn', 'ai', 'wrtn.ai'],
+    ['mistral', 'ai', 'chat.mistral.ai'], ['poe', 'ai', 'poe.com'], ['you', 'ai', 'you.com'],
+    ['genspark', 'ai', 'genspark.ai'], ['felo', 'ai', 'felo.ai'], ['meta_ai', 'ai', 'meta.ai'],
+    ['kimi', 'ai', 'kimi.com', 'kimi.moonshot.cn'], ['qwen', 'ai', 'chat.qwen.ai'],
+    ['openai', 'referral', 'openai.com'], ['anthropic', 'referral', 'anthropic.com'],
+    ['brave', 'search', 'search.brave.com'], ['yandex', 'search', 'yandex.ru', 'yandex.com'],
+    ['baidu', 'search', 'baidu.com'], ['ecosia', 'search', 'ecosia.org'], ['meta', 'social', 'meta.com'],
+    ['line', 'social', 'line.me', 'line-apps.com'], ['telegram', 'social', 't.me', 'telegram.me', 'telegram.org'],
+    ['whatsapp', 'social', 'whatsapp.com', 'wa.me'],
+    ['pinterest', 'social', 'pinterest.com', 'pinterest.co.kr', 'pin.it'],
+    ['discord', 'social', 'discord.com', 'discord.gg'], ['slack', 'social', 'slack.com'],
+    ['wechat', 'social', 'weixin.qq.com', 'wechat.com'], ['snapchat', 'social', 'snapchat.com'],
     ['naver', 'search', 'naver.com', 'naver.me'],
     ['gemini', 'ai', 'gemini.google.com', 'bard.google.com'], ['claude', 'ai', 'claude.ai'],
     ['copilot', 'ai', 'copilot.microsoft.com'], ['pickle', 'referral'],
     ['google', 'search', 'google.com', 'google.co.kr', 'google.co.jp', 'google.co.uk'],
     ['daum', 'search', 'daum.net'], ['bing', 'search', 'bing.com'], ['duckduckgo', 'search', 'duckduckgo.com'],
     ['yahoo', 'search', 'search.yahoo.com', 'search.yahoo.co.jp'], ['nate', 'search', 'search.nate.com'],
-    ['zum', 'search', 'zum.com'], ['kakao', 'social', 'kakao.com', 'kakao.link', 'kakaocorp.com'],
+    ['zum', 'search', 'zum.com'], ['kakao', 'social', 'kakao.com', 'kakaocorp.com'],
     ['instagram', 'social', 'instagram.com'], ['facebook', 'social', 'facebook.com', 'fb.com', 'fb.me'],
     ['youtube', 'social', 'youtube.com', 'youtu.be'], ['x', 'social', 'x.com', 'twitter.com', 't.co'],
     ['threads', 'social', 'threads.net', 'threads.com'], ['band', 'social', 'band.us'],
     ['reddit', 'social', 'reddit.com'], ['linkedin', 'social', 'linkedin.com', 'lnkd.in'],
     ['tiktok', 'social', 'tiktok.com'], ['grok', 'ai', 'grok.com'], ['deepseek', 'ai', 'deepseek.com'],
-    ['chatgpt', 'ai', 'chatgpt.com', 'chat.openai.com'], ['perplexity', 'ai', 'perplexity.ai']
+    ['perplexity', 'ai', 'perplexity.ai']
   ];
   let activeVisit;
   let firstEvent = true;
@@ -57,6 +84,16 @@
     } catch { /* Ignore non-URL referrers from embedded browsers. */ }
   }
 
+  // Click IDs may identify an individual. Retain only the platform and medium.
+  function clickSource(query) {
+    if (['gclid', 'gbraid', 'wbraid', 'dclid'].some(key => query.get(key))) return 'google';
+    if (query.get('n_media') && query.get('n_ad')) return 'naver';
+    for (const [key, channel] of [['msclkid', 'bing'], ['ttclid', 'tiktok'], ['twclid', 'x'],
+      ['li_fat_id', 'linkedin'], ['ScCid', 'snapchat'], ['yclid', 'yandex']]) {
+      if (query.get(key)) return channel;
+    }
+  }
+
   function attribution() {
     const query = params();
     const source = query.get('utm_source')?.toLowerCase();
@@ -66,15 +103,19 @@
     const mediumTag = validTag(medium) ? medium : undefined;
     const campaign = validCampaign(code) ? code : undefined;
     const referrerHost = externalHost();
-    const ad = ['gclid', 'gbraid', 'wbraid'].some(key => query.get(key)) ? 'google'
-      : query.get('n_media') && query.get('n_ad') ? 'naver' : query.get('msclkid') ? 'bing' : undefined;
-    if (!sourceTag && !mediumTag && !campaign && !ad && !referrerHost) return;
+    const ad = clickSource(query);
+    // fbclid can accompany an unpaid share and doesn't distinguish Instagram from Facebook.
+    const meta = !sourceTag && !ad && !referrerHost && query.get('fbclid');
+    if (!sourceTag && !mediumTag && !campaign && !ad && !meta && !referrerHost) return;
 
-    const aliases = {fb: 'facebook', ig: 'instagram', twitter: 'x', kakao_talk: 'kakao', kakaotalk: 'kakao', yt: 'youtube'};
-    const sourceKey = Object.hasOwn(aliases, sourceTag) ? aliases[sourceTag] : sourceTag;
+    const aliases = {fb: 'facebook', ig: 'instagram', twitter: 'x', yt: 'youtube', kakao_talk: 'kakaotalk',
+      katalk: 'kakaotalk', naverblog: 'naver_blog', navercafe: 'naver_cafe', karrot: 'daangn',
+      clova_x: 'clovax', chat_gpt: 'chatgpt', gpt: 'chatgpt', bing_chat: 'copilot', perplexity_ai: 'perplexity'};
+    const normalized = sourceTag?.replaceAll('-', '_');
+    const sourceKey = Object.hasOwn(aliases, normalized) ? aliases[normalized] : normalized;
     const provider = sourceTag ? providers.find(([key]) => key === sourceKey) ?? providerFor(sourceTag)
       : referrerHost && providerFor(referrerHost);
-    const channel = sourceTag ? provider?.[0] ?? 'other' : ad ?? provider?.[0] ?? (referrerHost ? 'external' : 'other');
+    const channel = sourceTag ? provider?.[0] ?? 'other' : ad ?? provider?.[0] ?? (meta ? 'meta' : referrerHost ? 'external' : 'other');
     const types = {cpc: 'cpc', ppc: 'cpc', paid: 'cpc', paid_search: 'cpc', paid_social: 'display', display: 'display',
       banner: 'display', social: 'social', organic_social: 'social', organic: 'search', search: 'search', email: 'email',
       newsletter: 'email', referral: 'referral', qr: 'qr', ai: 'ai'};
@@ -82,8 +123,8 @@
       : /^(?:mail|outlook)\./.test(sourceTag ?? referrerHost) ? 'email' : provider?.[1];
     return {
       channel, sourceTag, mediumTag, campaign, referrerHost,
-      signal: sourceTag ? 'utm' : ad ? 'ad' : referrerHost ? 'referral' : 'utm',
-      medium: Object.hasOwn(types, mediumTag) ? types[mediumTag] : ad ? 'cpc'
+      signal: sourceTag ? 'utm' : ad || meta ? 'ad' : referrerHost ? 'referral' : 'utm',
+      medium: Object.hasOwn(types, mediumTag) ? types[mediumTag] : ad ? 'cpc' : meta ? 'social'
         : mediumTag ? 'campaign' : defaultType ?? (sourceTag || campaign ? 'campaign' : 'referral')
     };
   }
@@ -102,7 +143,7 @@
             ? typeof visit.entryListing !== 'string' || !/^[a-z][a-z0-9]{5,23}$/.test(visit.entryListing)
             : visit.entryListing !== undefined) ||
           (!['direct', 'other', 'external'].includes(visit.channel) && !providers.some(([key]) => key === visit.channel)) ||
-          !['unknown', 'search', 'social', 'referral', 'ai', 'cpc', 'display', 'email', 'qr', 'campaign'].includes(visit.medium) ||
+          !['unknown', 'app', 'search', 'social', 'referral', 'ai', 'cpc', 'display', 'email', 'qr', 'campaign'].includes(visit.medium) ||
           (visit.sourceTag !== undefined && !validTag(visit.sourceTag) && !validHost(visit.sourceTag)) ||
           (visit.mediumTag !== undefined && !validTag(visit.mediumTag)) ||
           (visit.referrerHost !== undefined && !validHost(visit.referrerHost)) ||
@@ -139,9 +180,13 @@
     firstEvent = false;
     if (!activeVisit || activeVisit.visit.visitorId !== visitorId || now < activeVisit.last ||
         now - activeVisit.last >= 30 * 60 * 1000 || newNavigation) {
+      // The app is a fallback on visit creation, never a reason to restart a visit.
+      const app = document.body.dataset.geoApp;
+      const fallback = app && providers.some(([key]) => key === app)
+        ? {channel: app, medium: 'app'} : {channel: 'direct', medium: 'unknown', signal: 'direct'};
       activeVisit = {visit: {
         id: crypto.randomUUID(), visitorId, step: 0, entryPage: page(), entryListing: currentListing,
-        ...(entry || {channel: 'direct', medium: 'unknown', signal: 'direct'})
+        ...(entry || fallback)
       }};
     }
     activeVisit.last = now;

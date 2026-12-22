@@ -3,12 +3,14 @@ import { channels, validCampaign, validHost, validTag } from "./visits.ts";
 
 // Keep browser visits from AI links distinct from server-side agent requests.
 const kind = `CASE
-  WHEN v.medium = 'ai' OR v.channel IN ('chatgpt','gemini','claude','copilot','perplexity','grok','deepseek') THEN 'ai'
+  WHEN v.medium = 'app' THEN 'app'
+  WHEN v.medium = 'ai' OR v.channel IN ('chatgpt','gemini','claude','copilot','perplexity','grok','deepseek',
+    'clovax','notebooklm','wrtn','mistral','poe','you','genspark','felo','meta_ai','kimi','qwen') THEN 'ai'
   WHEN v.channel = 'direct' THEN 'direct'
   WHEN v.medium IN ('cpc','display') THEN 'ads'
   ELSE v.medium END`;
 const source = `COALESCE(v.source_tag, CASE WHEN v.signal = 'referral' THEN v.referrer_host END, v.channel)`;
-const kinds = ["search", "social", "referral", "ads", "email", "qr", "campaign", "ai", "direct", "unknown"];
+const kinds = ["search", "social", "referral", "ads", "email", "qr", "campaign", "ai", "app", "direct", "unknown"];
 const groups = {
   source: "sourceKey, channel, kind",
   type: "kind",
@@ -24,9 +26,10 @@ const measures = `COUNT(*) AS visits, COUNT(DISTINCT visitor) AS visitors,
   COALESCE(SUM(kind = 'ai'), 0) AS aiVisits`;
 
 export function topSources(db: D1Database, since: number, until: number) {
-  return db.prepare(`SELECT ${source} AS sourceKey, v.channel, COUNT(DISTINCT e.visit_id) AS visits
+  return db.prepare(`SELECT ${source} AS sourceKey, v.channel, CASE WHEN v.medium = 'app' THEN 'app' END AS kind,
+      COUNT(DISTINCT e.visit_id) AS visits
     FROM report_events e JOIN visits v ON v.id = e.visit_id WHERE e.received_at >= ? AND e.received_at < ?
-    GROUP BY sourceKey, v.channel ORDER BY visits DESC, sourceKey, v.channel LIMIT 5`).bind(since, until);
+    GROUP BY sourceKey, v.channel, kind ORDER BY visits DESC, sourceKey, v.channel, kind LIMIT 5`).bind(since, until);
 }
 
 export async function acquisitionReport(db: D1Database, query: URLSearchParams, since: number, until: number) {

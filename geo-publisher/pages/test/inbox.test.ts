@@ -138,6 +138,11 @@ test("ChatGPT reads include cloud browsers, exclude crawlers and never start a d
   for (const detectionIds of [{}, null, "129220581", [], [123]]) {
     assert.equal(await read({}, { botManagement: { detectionIds } }), html);
   }
+  const embedded = await read({ "User-Agent": "Mozilla/5.0 private-token", "X-Requested-With": "com.kakao.talk" });
+  assert.match(embedded, /data-geo-app="kakaotalk"/);
+  assert.match(embedded, /data-geo-events/);
+  assert.doesNotMatch(embedded, /private-token|com.kakao.talk/);
+  assert.equal(await read({ "X-Requested-With": "unknown.app" }), html);
   for (const headers of [cloud, { "User-Agent": "ChatGPT-User/1.0" },
     { "User-Agent": "GPTBot/1.0" }, { "User-Agent": "OAI-SearchBot/1.0" }]) {
     assert.equal(await read(headers), '<body data-other="kept">BCAR</body>');
@@ -158,6 +163,26 @@ test("ChatGPT reads include cloud browsers, exclude crawlers and never start a d
   assert.deepEqual(log.events.map(e => e.detail).sort(), ["ChatGPT-Agent", "ChatGPT-Agent", "ChatGPT-User"]);
   assert.ok(log.events.every(e => e.name === "agent_view" && !e.visitId));
   assert.doesNotMatch(JSON.stringify(log), /private-key-id|YWJj|Chrome|utm_source/);
+  await read({ "User-Agent": "YandexBot/3.0 private" });
+  await read({}, { botManagement: { detectionIds: [0, 33564371] } });
+  for (const agent of ["YandexBot", "Perplexity-User"]) {
+    const filtered = await app.dispatchFetch(reports + "?view=log&name=agent:" + agent, { headers });
+    assert.deepEqual((await filtered.json()).events.map(e => e.detail), [agent]);
+  }
+  assert.equal((await app.dispatchFetch(reports + "?view=log&name=agent:unknown", { headers })).status, 400);
+  const event = { id: crypto.randomUUID(), version: 2, name: "page_view", page: "home",
+    visit: { id: crypto.randomUUID(), step: 1, entryPage: "home", channel: "chatgpt", medium: "app" } };
+  const send = (value: unknown) => app.dispatchFetch(host + "/api/events", {
+    method: "POST", headers: { Origin: host, "Content-Type": "application/json" }, body: JSON.stringify(value),
+  });
+  assert.equal((await send({ ...event, visit: { ...event.visit, channel: "direct" } })).status, 400);
+  assert.equal((await send(event)).status, 202);
+  const apps = await (await app.dispatchFetch(reports + "?view=acquisition&kind=app", { headers })).json();
+  assert.equal(apps.totals.visits, 1);
+  assert.equal(apps.totals.aiVisits, 0);
+  assert.equal(apps.rows[0].channel, "chatgpt");
+  const traffic = await (await app.dispatchFetch(reports, { headers })).json();
+  assert.equal(traffic.topSources[0].kind, "app");
 });
 
 test("production routes use only the approved release and restrict admin access", async () => {
@@ -204,6 +229,12 @@ test("production routes use only the approved release and restrict admin access"
       await bucket.put(`${prefix}/current.json`, JSON.stringify({ version: 1, routes, entrypoints }));
     };
     await switchRelease(true);
+    for (const path of ["/cars", "/cars/test001"]) {
+      const tags = "?utm_source=naver_blog&utm_medium=referral&q=%EC%B0%A8&ttclid=example";
+      const redirect = await production.dispatchFetch(host + path + tags, { redirect: "manual" });
+      assert.equal(redirect.status, 308);
+      assert.equal(new URL(redirect.headers.get("Location")!, host).href, host + path + "/" + tags);
+    }
     const proof = await production.dispatchFetch(host + "/" + indexNowKey + ".txt");
     assert.equal(proof.headers.get("X-Robots-Tag"), "noindex");
     assert.equal(await proof.text(), indexNowKey);

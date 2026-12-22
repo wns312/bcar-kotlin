@@ -1,11 +1,18 @@
 import { listingIdPattern, uuidPattern } from "./http.ts";
+import { appChannels } from "./in-app.ts";
 
 export const channels = [
+  "naver_blog", "naver_cafe", "naver_post", "naver_map", "naver_place", "naver_kin", "daum_cafe", "kakaotalk",
+  "kakaostory", "tistory", "brunch", "daangn", "bobaedream", "encar", "kbchachacha", "kcar", "heydealer",
+  "danawa_auto", "thebestcar", "kyocharo", "clien", "fmkorea", "dcinside", "ppomppu", "clovax", "notebooklm",
+  "wrtn", "mistral", "poe", "you", "genspark", "felo", "meta_ai", "kimi", "qwen", "openai", "anthropic", "brave",
+  "yandex", "baidu", "ecosia", "meta", "line", "telegram", "whatsapp", "pinterest", "discord", "slack", "wechat",
+  "snapchat",
   "direct", "naver", "google", "daum", "bing", "kakao", "instagram", "facebook", "youtube",
   "x", "threads", "linkedin", "tiktok", "reddit", "band", "duckduckgo", "yahoo", "nate", "zum",
   "chatgpt", "perplexity", "gemini", "claude", "copilot", "grok", "deepseek", "pickle", "external", "other",
 ];
-const media = ["unknown", "search", "social", "referral", "ai", "cpc", "display", "email", "qr", "campaign"];
+const media = ["unknown", "app", "search", "social", "referral", "ai", "cpc", "display", "email", "qr", "campaign"];
 
 // Accept only compact campaign labels or a public DNS host, never a referring URL.
 export function validHost(value: unknown): value is string {
@@ -46,6 +53,8 @@ export function isVisit(value: unknown): value is Visit {
     && (visit.visitorId === undefined || (typeof visit.visitorId === "string" && uuidPattern.test(visit.visitorId)))
     && Number.isInteger(visit.step) && visit.step >= 1 && visit.step <= 1_000_000_000
     && channels.includes(visit.channel) && media.includes(visit.medium)
+    && (visit.medium !== "app" || (appChannels.has(visit.channel) && visit.signal === undefined &&
+      visit.referrerHost === undefined && visit.sourceTag === undefined && visit.mediumTag === undefined && visit.campaign === undefined))
     && ["home", "inventory", "saved", "detail"].includes(visit.entryPage)
     && (visit.entryPage === "detail"
       ? typeof visit.entryListing === "string" && listingIdPattern.test(visit.entryListing)
