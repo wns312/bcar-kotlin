@@ -2,12 +2,14 @@
   const select = (query) => document.querySelector(query);
   const selectAll = (query) => [...document.querySelectorAll(query)];
   const storageKey = 'bcar-geo-preview-saved-v1';
+  const savedPricesKey = 'bcar-saved-prices-v1';
   const searchForm = select('#search-form');
   const themePage = document.body.dataset.themePage;
   const initialCards = selectAll('[data-car]');
   const resultsStatus = select('#results-status');
   const notice = select('.toast');
   let saved = new Set();
+  const savedPrices = new Map();
   const currentListing = document.body.dataset.vehicle;
   const params = () => new URLSearchParams(location.search);
   const isSavedView = () => Boolean(searchForm) && params().get('view') === 'saved';
@@ -249,8 +251,50 @@
     try {
       const stored = JSON.parse(localStorage.getItem(storageKey) || '[]');
       if (Array.isArray(stored)) saved = new Set(stored.filter(id => typeof id === 'string'));
+      savedPrices.clear();
+      const prices = JSON.parse(localStorage.getItem(savedPricesKey) || '{}');
+      for (const id of saved) {
+        const price = prices?.[id];
+        if (Number.isSafeInteger(price) && price > 0) savedPrices.set(id, price);
+      }
     } catch {
       // Browser storage may be disabled. Keep the current session usable.
+    }
+  }
+
+  function toggleSaved(button) {
+    const id = button.dataset.save;
+    if (saved.has(id)) {
+      saved.delete(id);
+      savedPrices.delete(id);
+    } else {
+      saved.add(id);
+      // The public price includes the current margin. Older favorites have no baseline.
+      const displayed = button.closest('[data-car]')?.dataset.price
+        ?? select('.detail-price')?.firstChild?.textContent.replaceAll(',', '');
+      const price = Number(displayed);
+      if (Number.isSafeInteger(price) && price > 0) savedPrices.set(id, price);
+    }
+    try {
+      localStorage.setItem(storageKey, JSON.stringify([...saved]));
+      if (savedPrices.size) localStorage.setItem(savedPricesKey, JSON.stringify(Object.fromEntries(savedPrices)));
+      else localStorage.removeItem(savedPricesKey);
+    } catch { /* Continue in memory when storage is unavailable. */ }
+  }
+
+  function paintPriceChanges(grid, savedView) {
+    grid.querySelectorAll('.saved-change').forEach(note => note.remove());
+    if (!savedView || !savedPrices.size) return;
+    for (const card of grid.querySelectorAll('[data-car]:not([hidden])')) {
+      const before = savedPrices.get(card.dataset.car);
+      const current = Number(card.dataset.price);
+      if (!before || !Number.isSafeInteger(current) || current <= 0 || before === current) continue;
+      const note = document.createElement('span');
+      note.className = 'saved-change';
+      note.title = '저장 당시 ' + before.toLocaleString('ko-KR') + '만 원';
+      const difference = Math.abs(current - before).toLocaleString('ko-KR');
+      note.textContent = '저장 후 ' + difference + '만 원 ' + (current < before ? '하락' : '상승');
+      card.querySelector('.card-body').append(note);
     }
   }
 
@@ -340,6 +384,116 @@
     Object.assign(card.querySelector('[data-save]').dataset, {save: car.car, label: fullName(car)});
     return card;
   }
+
+  // Keep comparison separate from favorites and preserve picks across filters and pages.
+  const comparison = new Map();
+  const compareBar = select('#compare-bar');
+  const compareDialog = select('#compare-dialog');
+  const compareOpen = select('#compare-open');
+  const compareClear = select('#compare-clear');
+
+  function paintComparison() {
+    const count = comparison.size;
+    compareClear.hidden = !count;
+    compareOpen.disabled = count < 2;
+    select('#compare-status').textContent = !count ? '2~3대를 선택해 주세요'
+      : count === 1 ? '1대 더 선택해 주세요' : count + '대 선택 중';
+    for (const button of selectAll('[data-compare]')) {
+      const selected = comparison.has(button.dataset.compare);
+      button.setAttribute('aria-pressed', String(selected));
+      button.disabled = !selected && count >= 3;
+      button.textContent = selected ? '비교 선택됨' : '비교 선택';
+    }
+  }
+
+  function syncComparison(available) {
+    if (!compareBar || (compareBar.hidden && available.size < 2)) return;
+    for (const id of comparison.keys()) {
+      if (!available.has(id)) {
+        comparison.delete(id);
+        compareDialog.close();
+      }
+    }
+    compareBar.hidden = available.size < 2;
+    for (const card of selectAll('#cards [data-car]')) {
+      const button = card.querySelector('[data-compare]');
+      if (compareBar.hidden || card.hidden) {
+        button?.remove();
+        continue;
+      }
+      if (button) continue;
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.dataset.compare = card.dataset.car;
+      const label = [card.querySelector('[data-save]').dataset.label, optionNumber(card), '비교 선택'];
+      toggle.setAttribute('aria-label', label.filter(Boolean).join(' '));
+      toggle.addEventListener('click', () => {
+        const id = card.dataset.car;
+        if (comparison.has(id)) comparison.delete(id);
+        else if (comparison.size < 3) comparison.set(id, card);
+        paintComparison();
+      });
+      card.append(toggle);
+    }
+    if (!compareBar.hidden) paintComparison();
+  }
+
+  compareClear?.addEventListener('click', () => {
+    comparison.clear();
+    paintComparison();
+    (select('#cards [data-compare]') || select('#empty-reset')).focus();
+  });
+
+  compareOpen?.addEventListener('click', () => {
+    const cards = [...comparison.values()];
+    if (cards.length < 2) return;
+    const table = compareDialog.querySelector('table');
+    table.replaceChildren();
+    const header = table.createTHead().insertRow();
+    const heading = (row, scope, text) => {
+      const th = document.createElement('th');
+      th.scope = scope;
+      th.textContent = text;
+      row.append(th);
+      return th;
+    };
+    heading(header, 'row', '차량');
+    for (const card of cards) {
+      const th = heading(header, 'col', card.querySelector('h3').textContent);
+      const photo = card.querySelector('.vehicle-photo').cloneNode(true);
+      if (photo.tagName === 'IMG') photo.alt = '';
+      th.prepend(photo);
+      const trim = document.createElement('span');
+      trim.textContent = card.querySelector('.card-trim').textContent;
+      th.append(trim);
+    }
+    const body = table.createTBody();
+    const addRow = (label, render) => {
+      const row = body.insertRow();
+      heading(row, 'row', label);
+      for (const card of cards) row.insertCell().append(render(card.dataset, card));
+    };
+    const minimum = Math.min(...cards.map(card => Number(card.dataset.price)));
+    const money = price => Number(price).toLocaleString('ko-KR') + '만 원';
+    addRow('가격', car => money(car.price));
+    if (cards.some(card => Number(card.dataset.price) !== minimum)) {
+      addRow('가격 차이', car => Number(car.price) === minimum ? '최저가' : '+' + money(car.price - minimum));
+    }
+    addRow('연식', car => car.year ? car.year + '년식' : '미확인');
+    addRow('주행거리', car => Number(car.km).toLocaleString('ko-KR') + 'km');
+    addRow('연료', car => car.fuel || '미확인');
+    addRow('차종', car => car.body || '미확인');
+    addRow('매물번호', (_, card) => optionNumber(card) || '—');
+    addRow('상세', (_, card) => {
+      const link = card.querySelector('.card-link').cloneNode(false);
+      link.className = 'btn secondary';
+      if (optionNumber(card)) link.setAttribute('aria-label', optionNumber(card) + ' ' + link.getAttribute('aria-label'));
+      link.textContent = '상세 보기';
+      return link;
+    });
+    compareDialog.showModal();
+    compareDialog.scrollTop = 0;
+  });
 
   // Use the immutable link written by the publisher for the theme's outer limits.
   // URL options may only narrow these limits, even when someone edits a shared link.
@@ -523,12 +677,18 @@
     }
 
     const normalizedKeyword = normalize(keyword);
-    const matches = car => (!savedView || saved.has(car.car))
-      && (!kind || kind === car.body || kind === car.fuel)
-      && matchesSearch(car, normalizedKeyword)
-      && (!budget || Number(car.price) <= Number(budget))
-      && (!year || Number(car.year) >= Number(year))
-      && (!km || Number(car.km) <= Number(km));
+    const available = new Set();
+    const matches = car => {
+      if (savedView) {
+        if (!saved.has(car.car)) return false;
+        available.add(car.car);
+      }
+      return (!kind || kind === car.body || kind === car.fuel)
+        && matchesSearch(car, normalizedKeyword)
+        && (!budget || Number(car.price) <= Number(budget))
+        && (!year || Number(car.year) >= Number(year))
+        && (!km || Number(car.km) <= Number(km));
+    };
     const grid = select('#cards');
     const feedback = select('#inventory-feedback');
     const sorted = sort === 'price' || sort === 'km';
@@ -577,6 +737,7 @@
       }
     } catch {
       if (revision !== renderRevision) return;
+      syncComparison(new Set());
       feedback.hidden = false;
       feedback.textContent = '매물 정보를 가져오지 못했습니다. ';
       const retry = document.createElement('button');
@@ -585,6 +746,8 @@
       feedback.append(retry);
       return;
     }
+    paintPriceChanges(grid, savedView);
+    syncComparison(available);
     feedback.hidden = true;
     grid.hidden = false;
     const label = inventoryCount(found);
@@ -647,9 +810,7 @@
     const button = event.target.closest('[data-save]');
     if (!button) return;
     const id = button.dataset.save;
-    if (saved.has(id)) saved.delete(id);
-    else saved.add(id);
-    try { localStorage.setItem(storageKey, JSON.stringify([...saved])); } catch {}
+    toggleSaved(button);
     paintSavedButtons();
     recordEvent(saved.has(id) ? 'favorite_add' : 'favorite_remove', id);
     notice.textContent = button.dataset.label + (saved.has(id) ? ' 관심 매물에 저장했습니다.' : ' 관심 매물에서 삭제했습니다.');
@@ -716,7 +877,7 @@
   };
   window.addEventListener('pageshow', event => { if (event.persisted) sync(); });
   window.addEventListener('storage', (event) => {
-    if (!event.key || event.key === storageKey) sync();
+    if (!event.key || event.key === storageKey || event.key === savedPricesKey) sync();
   });
 
   const consult = select('#consult-dialog');

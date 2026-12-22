@@ -196,6 +196,13 @@ class StaticPublisherTest {
         assertEquals("2023", inventory.select(".card").attr("data-year"))
         assertFalse(inventory.select(".consult-picker").hasAttr("hidden"))
         assertEquals("기본순", inventory.select("#sort option").first()!!.text())
+        assertTrue(home.select("#compare-bar, #compare-dialog").isEmpty())
+        assertTrue(inventory.select("#compare-bar[hidden] #compare-open[disabled]").isNotEmpty())
+        val dialog = inventory.getElementById(inventory.select("#compare-open").attr("aria-controls"))!!
+        assertEquals("관심 매물 비교", inventory.getElementById(dialog.attr("aria-labelledby"))!!.text())
+        val comparison = dialog.select("table").single()
+        assertTrue(comparison.children().isEmpty())
+        assertTrue(dialog.select("button[data-close]").isNotEmpty())
     }
 
     @Test
