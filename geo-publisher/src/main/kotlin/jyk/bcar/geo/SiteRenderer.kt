@@ -66,7 +66,7 @@ internal class SiteRenderer(
                     ""
                 },
                 "empty" to if (catalog.listings.isEmpty()) "<p class=\"home-empty\">현재 공개된 매물이 없습니다.</p>" else "",
-                "catalogLabel" to escapedCatalogLabel,
+                "previewLabel" to if (publicSite) "" else "$escapedCatalogLabel · ",
                 "consultDisabled" to consultDisabled,
             ),
         )
@@ -488,7 +488,7 @@ internal class SiteRenderer(
 
     private companion object {
         const val HOME_CARD_COUNT = 12
-        const val SITE_NAME = "BCar 중고차"
+        const val SITE_NAME = "BCAR 중고차"
         const val SITE_LOCALITY = "수원"
         val consultSearch =
             """

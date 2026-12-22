@@ -771,11 +771,15 @@
     optionToggle.addEventListener('click', () => {
       expanded = !expanded;
       showOptions();
+      // Keep the remaining rows in view after collapsing a long list from its bottom.
+      if (!expanded && optionToggle.getBoundingClientRect().top < 0) {
+        select('.options-section').scrollIntoView({block: 'start'});
+      }
     });
     measureOptions();
     document.fonts?.ready.then(measureOptions);
     if ('ResizeObserver' in window) {
-      new ResizeObserver(measureOptions).observe(select('.options-heading'));
+      new ResizeObserver(measureOptions).observe(select('#options-title'));
     } else {
       window.addEventListener('resize', measureOptions);
     }

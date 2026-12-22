@@ -105,6 +105,7 @@ class StaticPublisherTest {
         val button = detail.select("button.options-toggle[hidden][aria-expanded=false]").single()
         assertEquals("더보기", button.text())
         val region = requireNotNull(detail.getElementById(button.attr("aria-controls")))
+        assertEquals(button, region.nextElementSibling())
         assertEquals(options, region.select(".vehicle-options li:not([hidden])").eachText())
     }
 
@@ -175,9 +176,11 @@ class StaticPublisherTest {
         val catalog = CatalogProjector().project(CatalogInput(site.copy(business = business), listOf(approved.copy(modelYear = 2023))))
         val renderer = SiteRenderer(catalog, jacksonObjectMapper(), publicSite = true)
         val home = Jsoup.parse(renderer.home())
-        assertEquals("BCar 중고차", home.select("#home-title").text())
+        assertEquals("BCAR 중고차", home.select("#home-title").text())
+        assertEquals("가격은 바로 보고, 상담은 원할 때만.", home.select(".home-copy p").text())
+        assertEquals("전체 1대", home.select(".home-listings-heading .sample").text())
         assertFalse("수원" in home.select(".home-copy").text())
-        assertEquals("BCar 중고차 매매 | 수원 더베스트자동차 <수원>", home.title())
+        assertEquals("BCAR 중고차 매매 | 수원 더베스트자동차 <수원>", home.title())
         val inventory = Jsoup.parse(renderer.inventory("../"))
         assertTrue(inventory.select("#inventory #search-form #keyword").isNotEmpty())
         assertEquals(listOf("1000", "1500", "2000", "3000"), inventory.select("#budget option").eachAttr("value").drop(1))

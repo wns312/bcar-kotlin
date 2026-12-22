@@ -234,6 +234,15 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
   letter-spacing: -.06em;
 }
 
+.home-copy p {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: clamp(16px,1.5vw,20px);
+  line-height: 1.5;
+  letter-spacing: -.03em;
+  word-break: keep-all;
+}
+
 .home-actions {
   margin-top: 24px;
   display: flex;
@@ -1195,19 +1204,16 @@ footer p span {
   text-align: center;
 }
 
-.inspection-report {
+.options-section,.inspection-report {
   scroll-margin-top: 18px;
 }
 
-.options-heading,.inspection-report summary {
+.inspection-report summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   min-height: 44px;
-}
-
-.inspection-report summary {
   cursor: pointer;
   list-style: none;
 }
@@ -1290,7 +1296,7 @@ footer p span {
   margin: 0 0 15px;
 }
 
-.options-heading h2,.inspection-report summary h2 {
+.inspection-report summary h2 {
   margin: 0;
 }
 
@@ -1321,17 +1327,20 @@ footer p span {
   font-weight: 630;
 }
 
-.options-heading {
-  margin-bottom: 10px;
-}
-
 .options-toggle {
+  display: flex;
+  justify-content: center;
+  width: 100%;
   min-height: 44px;
-  padding: 0 0 0 12px;
+  margin-top: 12px;
+  border-radius: 8px;
+  background: #f4f6f8;
+  color: var(--navy);
+  overflow-anchor: none;
 }
 
 .options-toggle:hover {
-  color: var(--action);
+  background: #e9edf1;
 }
 
 .vehicle-options {
