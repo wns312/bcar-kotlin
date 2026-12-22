@@ -1,3 +1,4 @@
+import { themePath } from "./themes.ts";
 import { error, RequestError } from "./http.ts";
 import type { Env } from "./http.ts";
 import { loadMargins, priceResponse } from "./margins.ts";
@@ -61,8 +62,13 @@ async function fromRelease(
   if (!regularPath.test(path) || path.split("/").some(part => !part || part === "." || part === "..")) {
     return error(404, "not_found");
   }
-  const urlWithoutSlash = /^(?:cars|reports)(?:\/[a-z][a-z0-9]{5,23})?$/.test(path) || path === "admin";
-  const key = urlWithoutSlash ? path + "/index.html" : path;
+  const isTheme = themePath.test(pathname);
+  if (pathname.startsWith("/cars/themes/") && !isTheme) return error(404, "not_found");
+  const urlWithoutSlash = (isTheme && !pathname.endsWith("/")) ||
+    /^(?:cars|reports)(?:\/[a-z][a-z0-9]{5,23})?$/.test(path) || path === "admin";
+  const file = urlWithoutSlash ? path + "/index.html" : path;
+  // Public theme HTML must only be served through the customer price transform.
+  const key = isTheme && prefix === publicPrefix ? file.replace("cars/themes/", "_geo-themes/") : file;
   let objectKey: unknown;
   if (isRecord(data.entrypoints) && Object.hasOwn(data.entrypoints, key)) {
     objectKey = data.entrypoints[key];
@@ -84,7 +90,7 @@ async function fromRelease(
   // Only the viewer pinned in this release is shared. Never follow the preview's current index.
   const viewer = /^reports\/v[a-f0-9]{21}\/index\.html$/.test(key);
   const priced = !head && prefix === publicPrefix && (
-    /^(?:cars\/(?:[a-z][a-z0-9]{5,23}\/)?)?index\.html$/.test(key) ||
+    isTheme || /^(?:cars\/(?:[a-z][a-z0-9]{5,23}\/)?)?index\.html$/.test(key) ||
     /^cars\/(?:catalog|pages\/\d+)\.json$/.test(key)
   );
   const [object, margins] = await Promise.all([
@@ -93,7 +99,7 @@ async function fromRelease(
   ]);
   if (!object) throw new RequestError(503, "preview_unavailable");
   const response = await objectResponse(object, head);
-  return margins ? priceResponse(response, key, margins.bands) : response;
+  return margins ? priceResponse(response, key, margins.bands, margins.editVersion) : response;
 }
 
 export async function photoResponse(bucket: R2Bucket, photo: RegExpExecArray, head: boolean): Promise<Response> {

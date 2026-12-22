@@ -1,19 +1,12 @@
+import policy from "./price-policy.json" with { type: "json" };
 import { error, json, readJson, RequestError } from "./http.ts";
 
 const key = "geo-public/margins.json";
 
 // Mirror UploadPolicy and CarCategory. Unknown companies use the domestic column.
-export const defaults = [
-  { maxPrice: 2000, domestic: 40, imported: 60 },
-  { maxPrice: 5000, domestic: 60, imported: 60 },
-  { maxPrice: 10000, domestic: 60, imported: 60 },
-];
+export const defaults = policy.bands;
 type Bands = typeof defaults;
-const importedCompanies = new Set([
-  "렉서스", "벤츠", "아우디", "미니", "테슬라", "포드", "캐딜락", "푸조", "지프", "포르쉐",
-  "혼다", "링컨", "도요타", "토요타", "벤틀리", "BMW", "크라이슬러", "랜드로버", "로버",
-  "닛산", "볼보", "폭스바겐", "인피니티",
-]);
+const importedCompanies = new Set(policy.imported);
 
 function valid(value: unknown): value is Bands {
   return Array.isArray(value) && value.length === defaults.length && value.every((band, i) =>
@@ -71,7 +64,7 @@ export async function saveMargins(request: Request, bucket: R2Bucket, actor: str
 const number = new Intl.NumberFormat("ko-KR");
 
 // R2 holds the original price. Only customer-facing responses are transformed.
-export async function priceResponse(response: Response, path: string, bands: Bands): Promise<Response> {
+export async function priceResponse(response: Response, path: string, bands: Bands, editVersion: string | null = null): Promise<Response> {
   if (path.endsWith(".json")) {
     const rows = await response.json<{ name: string; price: number }[]>();
     for (const row of rows) row.price = sellingPrice(row.price, row.name, bands);
@@ -102,6 +95,18 @@ export async function priceResponse(response: Response, path: string, bands: Ban
       },
     });
   } else {
+    // Never pair old eligibility decisions with newly edited customer prices.
+    let stale = false;
+    rewriter.on("body[data-margin-version]", {
+      element(body) {
+        stale = body.getAttribute("data-margin-version") !== (editVersion?.replaceAll('"', "") ?? "default");
+        body.removeAttribute("data-margin-version");
+      },
+    }).on("[data-price-bound]", {
+      element(element) {
+        if (stale) element.remove();
+      },
+    });
     rewriter.on("article.card", {
       element(card) {
         price = sellingPrice(Number(card.getAttribute("data-price")), card.getAttribute("data-keywords") ?? "", bands);

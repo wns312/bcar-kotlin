@@ -1,3 +1,4 @@
+import { themePath } from "../src/themes.ts";
 import { indexNowKey } from "../src/indexnow.ts";
 import { staffActor, staffSession } from "../src/staff.ts";
 import { recordAgent } from "../src/agents.ts";
@@ -50,6 +51,7 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
   if (!adminPage && asset.status === 200) {
     // The public renderer marks only live listing documents for indexing.
     if (env.GEO_PUBLIC_LIVE === "true" && (path === "/robots.txt" || path === "/sitemap.xml" ||
+        (themePath.test(path) && path.endsWith("/")) ||
         /^\/(?:cars\/(?:[a-z][a-z0-9]{5,23}\/)?)?$/.test(path))) {
       asset.headers.delete("X-Robots-Tag");
     }

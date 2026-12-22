@@ -87,7 +87,7 @@ def card_photo(client, bucket, fingerprint, extension, read_object):
 
 
 def prepare_home(site, covers, read_object, client, bucket):
-    """Inline just the hero and the first row. Other images keep their lazy URLs."""
+    """Inline only immediately visible covers. Other rounds keep their deferred URLs."""
     path = site / "index.html"
     if not covers:
         return set()

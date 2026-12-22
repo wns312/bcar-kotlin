@@ -110,7 +110,7 @@ class StaticPublisherTest {
     }
 
     @Test
-    fun `publishes a separate home with public listings separate from the hero and a root canonical URL`() {
+    fun `publishes a separate home with public listings and a root canonical URL`() {
         val candidates = (1..4).map { index ->
             approved.copy(publicId = "car42$index", verifiedAt = "2026-12-03T0$index:00:00Z")
         } + approved.copy(publicId = "hidden1", approvedForPublicDisplay = false)
@@ -127,7 +127,7 @@ class StaticPublisherTest {
         assertFalse("id=\"search-form\"" in home)
         assertTrue("id=\"search-form\"" in inventory)
         val listing = Regex("""data-car="([^"]+)"""")
-        assertEquals(listOf("car423", "car422", "car421"), listing.findAll(home).map { it.groupValues[1] }.toList())
+        assertEquals(listOf("car424", "car423", "car422", "car421"), listing.findAll(home).map { it.groupValues[1] }.toList())
         assertEquals(listOf("car424", "car423", "car422", "car421"), listing.findAll(inventory).map { it.groupValues[1] }.toList())
         assertTrue("<loc>https://example.test/catalog/</loc>" in output.resolve("sitemap.xml").readText())
     }
@@ -176,13 +176,11 @@ class StaticPublisherTest {
         val catalog = CatalogProjector().project(CatalogInput(site.copy(business = business), listOf(approved.copy(modelYear = 2023))))
         val renderer = SiteRenderer(catalog, jacksonObjectMapper(), publicSite = true)
         val home = Jsoup.parse(renderer.home())
-        assertEquals("가격은 바로 보고 상담은 원할 때만.", home.select("#home-title").text())
-        assertEquals(1, home.select("#home-title br").size)
-        assertEquals("중고차 매물 보기", home.select(".home-actions a").text())
-        assertEquals("./cars/", home.select(".home-actions a").attr("href"))
-        assertTrue(home.select(".home-copy p").isEmpty())
-        assertEquals("전체 1대", home.select(".home-listings-heading .sample").text())
-        assertFalse("수원" in home.select(".home-copy").text())
+        assertEquals("중고차 고르기, 더 쉽게.", home.select("#home-title").text())
+        assertEquals("./cars/#inventory", home.select("form[role=search]").attr("action"))
+        assertEquals("q", home.select("form[role=search] input").attr("name"))
+        assertEquals("전체 1대", home.select(".all-stock span").text())
+        assertTrue(home.select(".theme-tile").isEmpty())
         assertEquals("BCAR 중고차 매매 | 수원 더베스트자동차 <수원>", home.title())
         val inventory = Jsoup.parse(renderer.inventory("../"))
         assertTrue(inventory.select("#inventory #search-form #keyword").isNotEmpty())
@@ -245,62 +243,188 @@ class StaticPublisherTest {
     }
 
     @Test
-    fun `the hero prefers a qualified direct sale and falls back to an attractive brokered car`() {
-        val base = CatalogProjector().project(CatalogInput(site, listOf(approved))).listings.single()
-        val direct = base.copy(
-            seller = mapOf("trade" to "직접매도"),
-            photos = List(8) { base.photos.single().copy(file = "photo$it.jpg") },
-            accidentStatus = AccidentStatus.NO_ACCIDENT,
-            hasMortgage = false,
-            hasSeizure = false,
+    fun `preserve source grades and keep generation names attached to the model`() {
+        val cases = listOf(
+            Triple("기아", "올 뉴모닝(JA)", "가솔린 럭셔리"),
+            Triple("기아", "모닝 어반", "프레스티지"),
+            Triple("기아", "신형 카니발(KA4)", "9인승 디젤 프레스티지"),
+            Triple("기아", "카니발 R", "11인승 디젤 GLX 프리미엄"),
+            Triple("기아", "모하비 더 마스터", "3.0 디젤 4WD 마스터즈"),
+            Triple("현대", "포터II", "CRDi 슈퍼캡 초장축 스마트"),
+            Triple("제네시스", "뉴 GV80", "2.5 가솔린 AWD 기본형"),
+            Triple("쉐보레(대우)", "더 넥스트 스파크", "LT 플러스"),
         )
-        val brokered = direct.copy(
-            id = "car001",
-            seller = mapOf("trade" to "매매알선", "ownerDealer" to "다른상사"),
-            mileageKm = 10000,
-            modelYear = 2025,
-        )
-        val home = selectPublicHome(listOf(brokered, direct))
-        assertEquals(direct, home.featured)
-        assertEquals(listOf(brokered), home.cards)
-        for (poor in listOf(
-            direct.copy(accidentStatus = AccidentStatus.UNKNOWN),
-            direct.copy(hasMortgage = true),
-            direct.copy(hasSeizure = true),
-            direct.copy(photos = direct.photos.take(7)),
-            direct.copy(modelYear = 2015),
-            direct.copy(mileageKm = 120001),
-        )) {
-            assertEquals(brokered, selectPublicHome(listOf(poor, brokered)).featured)
+        for ((make, model, trim) in cases) {
+            assertEquals(model to trim, modelAndTrim(make, "$model $trim", ""))
         }
-        assertEquals(brokered, selectPublicHome(listOf(brokered)).featured)
-        val sedan = brokered.copy(id = "car002", body = "중형차", model = "K5")
-        val van = brokered.copy(id = "car003", body = "화물차", model = "밴")
-        val compact = brokered.copy(id = "car004", body = "경차", model = "모닝")
-        val suv = brokered.copy(id = "car005", body = "SUV", model = "쏘렌토")
-        val fallback = selectPublicHome(listOf(van, compact, suv, sedan))
-        assertEquals(sedan, fallback.featured)
-        assertEquals(listOf(compact, suv, van), fallback.cards)
-        assertEquals(null, selectPublicHome(listOf(base, direct.copy(photos = emptyList()))).featured)
+        assertEquals("모닝 어반" to "", modelAndTrim("기아", "모닝 어반", ""))
+        assertEquals("모닝 어반" to "럭셔리", modelAndTrim("기아", "모닝 어반", " 럭셔리 "))
+        assertEquals("카니발2X 리미티드" to "", modelAndTrim("기아", "카니발2X 리미티드", ""))
+        assertEquals("포터II 슈퍼캡" to "", modelAndTrim("다른 상표", "포터II 슈퍼캡", ""))
+        assertEquals("포터II 기타" to "", modelAndTrim("현대", "포터II 기타", ""))
+        assertEquals("모닝 미확인" to "", modelAndTrim("기아", "모닝 미확인", ""))
     }
 
     @Test
-    fun `home interleaves both sources without repeating vehicles and fills from remaining stock`() {
+    fun `source titles retain the full configuration in search consultation and structured data`() {
+        val raw = approved.copy(
+            manufacturer = "기아",
+            model = "올 뉴모닝(JA) 가솔린 럭셔리",
+            body = "경차",
+            priceManwon = 680,
+            seller = mapOf("trade" to "매매알선"),
+            modelYear = 2021,
+        )
+        val direct = raw.copy(publicId = "car002", seller = mapOf("trade" to "직접매도"), priceManwon = 690)
+        val catalog = CatalogProjector().project(CatalogInput(site, listOf(raw, direct)))
+        val first = catalog.listings.first()
+        assertEquals("기아 올 뉴모닝(JA)", first.name)
+        assertEquals("가솔린 럭셔리", first.trim)
+        assertEquals(
+            "car002",
+            selectThemes(catalog.listings)
+                .single()
+                .picks
+                .first()
+                .id,
+        )
+        val json = jacksonObjectMapper()
+        val renderer = SiteRenderer(catalog, json)
+        val inventory = Jsoup.parse(renderer.inventory("../"))
+        val title = "기아 올 뉴모닝(JA) 가솔린 럭셔리"
+        assertTrue(
+            inventory
+                .select("[data-keywords]")
+                .first()!!
+                .attr("data-keywords")
+                .startsWith(title),
+        )
+        assertTrue(title in inventory.select("#consult-vehicle").text())
+        val detail = Jsoup.parse(renderer.detail(first))
+        assertTrue(title in detail.title())
+        val car = json.readTree(detail.select("script[type=application/ld+json]").single().data())
+        assertEquals(title, car["name"].asText())
+        assertEquals(first.model, car["model"].asText())
+        assertEquals(first.trim, car["vehicleConfiguration"].asText())
+        val unknown = listOf(raw, direct).map { it.copy(model = "모닝") }
+        val empty = CatalogProjector().project(CatalogInput(site, unknown))
+        assertEquals(
+            raw.publicId,
+            selectThemes(empty.listings)
+                .single()
+                .picks
+                .first()
+                .id,
+        )
+    }
+
+    @Test
+    fun `direct priority requires a top score and a comparable vehicle without a source quota`() {
         val base = CatalogProjector().project(CatalogInput(site, listOf(approved))).listings.single()
-        val cars = List(24) { index ->
-            base.copy(
-                id = "car" + index.toString().padStart(3, '0'),
-                registrationNumber = "12가" + (1000 + index),
-                model = "세단$index",
-                seller = if (index < 8) mapOf("trade" to "직접매도") else mapOf("trade" to "매매알선", "ownerDealer" to "다른상사"),
-            )
+        val best = base.copy(
+            id = "car001",
+            body = "경차",
+            model = "모닝",
+            trim = "럭셔리",
+            mileageKm = 20000,
+            modelYear = 2022,
+            priceManwon = 630,
+            seller = mapOf("trade" to "매매알선"),
+        )
+        val direct = best.copy(
+            id = "car002",
+            seller = mapOf("trade" to "직접매도"),
+            priceManwon = 730,
+            modelYear = 2021,
+            mileageKm = 45000,
+        )
+
+        fun first(other: PublicListing) = selectThemes(listOf(best, other)).single().picks.first()
+        assertEquals(direct, first(direct))
+        for (other in listOf(
+            direct.copy(priceManwon = 731),
+            direct.copy(modelYear = 2020),
+            direct.copy(mileageKm = 45001),
+            direct.copy(trim = "스탠다드"),
+            direct.copy(fuel = "LPG"),
+            direct.copy(model = "레이"),
+            direct.copy(photos = emptyList()),
+            direct.copy(hasSeizure = true),
+            direct.copy(hasMortgage = true),
+            direct.copy(seller = emptyMap()),
+        )) {
+            assertEquals(best, first(other))
         }
-        val home = selectPublicHome(cars + cars.first().copy(id = "dup001"))
-        assertEquals(List(12) { if (it % 2 == 0) "직접매도" else "매매알선" }, home.cards.map { it.seller["trade"] })
-        assertEquals(13, (listOfNotNull(home.featured) + home.cards).distinctBy { it.registrationNumber }.size)
-        val sparse = selectPublicHome(cars.take(3) + cars.drop(8))
-        assertEquals(12, sparse.cards.size)
-        assertEquals(2, sparse.cards.count { it.seller["trade"] == "직접매도" })
+        val expensive = best.copy(priceManwon = 700)
+        assertEquals(expensive, selectThemes(listOf(expensive, direct.copy(priceManwon = 751))).single().picks.first())
+        val brokers = List(9) { best.copy(id = "car10$it", registrationNumber = "12가200$it") }
+        assertEquals(brokers.take(6), selectThemes(brokers + direct).single().picks)
+        val groups = selectThemes(brokers + brokers.first().copy(id = "dup001") + direct.copy(trim = "다른 트림"))
+        assertEquals(brokers.take(6), groups.single().picks)
+        assertEquals(6, homeRounds(groups + groups).flatten().size)
+    }
+
+    @Test
+    fun `cargo vans and camping conversions stay searchable but are not first car or family picks`() {
+        val base = CatalogProjector().project(CatalogInput(site, listOf(approved))).listings.single()
+        val compact = base.copy(body = "경차", model = "레이", priceManwon = 770)
+        val family = base.copy(id = "family1", body = "RV", model = "카니발", trim = "9인승")
+        val van = compact.copy(id = "van001", trim = "밴 스탠다드", priceManwon = 600)
+        val camper = family.copy(id = "camp001", trim = "캠핑 카", priceManwon = 1500)
+        val groups = selectThemes(listOf(van, compact, camper, family))
+        assertEquals(listOf(2, 2), groups.map { it.total })
+        assertEquals(listOf(compact, family), groups.flatMap { it.picks })
+        assertTrue(selectThemes(listOf(van)).single().picks.isEmpty())
+    }
+
+    @Test
+    fun `theme eligibility uses the selling price and independent point thresholds`() {
+        val base = CatalogProjector().project(CatalogInput(site, listOf(approved.copy(sellingPriceManwon = 2001)))).listings.single()
+        assertFalse(Theme.SUV.matches(base.copy(body = "SUV")))
+        for (theme in Theme.entries) {
+            val car = base.copy(
+                model = theme.keyword.ifEmpty { "차량" },
+                body = theme.kind.ifEmpty { "기타" },
+                sellingPriceManwon = theme.pricePoint.toLong(),
+                modelYear = theme.yearPoint,
+                mileageKm = theme.kmPoint,
+            )
+            assertTrue(theme.matches(car))
+            assertEquals(3, theme.score(car))
+            assertEquals(0, theme.score(car.copy(sellingPriceManwon = car.salePrice + 1, mileageKm = car.mileageKm + 1, modelYear = null)))
+            assertTrue(theme.matches(car.copy(sellingPriceManwon = theme.budget.toLong(), mileageKm = theme.maxKm ?: 300000)))
+            assertFalse(theme.matches(car.copy(sellingPriceManwon = theme.budget + 1L)))
+            theme.maxKm?.let { assertFalse(theme.matches(car.copy(mileageKm = it + 1))) }
+        }
+    }
+
+    @Test
+    fun `only active themes have crawlable pages and real recommendations`() {
+        val rows = (0..7).map {
+            approved.copy(publicId = "car00$it", modelYear = 2020, model = "투싼", body = "SUV", priceManwon = 1250 + it)
+        }
+        val catalog = CatalogProjector().project(CatalogInput(site, rows))
+        val output = directory.resolve("themed")
+        StaticPublisher(jacksonObjectMapper()) { byteArrayOf(1).inputStream() }.write(catalog, output)
+        val home = Jsoup.parse(output.resolve("index.html").readText())
+        assertEquals("./cars/themes/weekend-suv/", home.select("a[data-theme]").single().attr("href"))
+        assertEquals("8대 ›", home.select(".theme-count").text())
+        assertEquals(6, home.select(".pick-grid").size)
+        assertEquals(5, home.select(".pick-grid[hidden]").size)
+        assertEquals(5, home.select(".pick-grid img[data-src]").size)
+        val page = Jsoup.parse(output.resolve("cars/themes/weekend-suv/index.html").readText())
+        val url = "https://example.test/catalog/cars/themes/weekend-suv/"
+        assertEquals(url, page.select("link[rel=canonical]").attr("href"))
+        assertTrue("CollectionPage" in page.select("script[type=application/ld+json]").single().data())
+        assertEquals("../../../cars/car000/", page.select(".card-link").first()!!.attr("href"))
+        assertEquals(6, page.select(".pick-reason").size)
+        assertEquals("추천 6대 정렬", page.select(".pick-sort").single().ownText())
+        assertEquals("전체 8대 보기 ›", page.select(".theme-filter a").text())
+        assertEquals(page.select("[data-all-theme]").attr("href"), page.select(".theme-filter a").attr("href"))
+        assertEquals("../../../cars/?kind=SUV&budget=2000&km=100000#inventory", page.select("[data-all-theme]").attr("href"))
+        val sitemap = output.resolve("sitemap.xml").readText()
+        assertTrue(url in sitemap)
+        assertFalse("first-car" in sitemap)
     }
 
     @Test
@@ -336,8 +460,8 @@ class StaticPublisherTest {
         val home = target.resolve("index.html").readText()
         val ids = Regex("""data-car="([^"]+)"""").findAll(home).map { it.groupValues[1] }.toList()
         assertEquals(12, ids.distinct().size)
-        assertEquals("car006", ids.first())
-        assertFalse("car001" in ids || "최근 확인한 매물" in home)
+        assertEquals("car001", ids.first())
+        assertFalse("car002" in ids || "최근 확인한 매물" in home)
         assertTrue("매물 둘러보기" in home && "전체 32대</span>" in home)
         assertEquals(9, Regex("data-src=").findAll(home).count())
         assertTrue("<style>" in home && "pretendard.woff2" !in home)

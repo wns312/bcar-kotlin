@@ -15,7 +15,7 @@ internal class SiteRenderer(
     private val publicSite: Boolean = false,
 ) {
     private val checkedTime = DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm").withZone(ZoneId.of("Asia/Seoul"))
-    private val templateNames = listOf("page", "home", "inventory", "card", "detail", "inspection-report")
+    private val templateNames = listOf("page", "home", "theme", "recommendations", "inventory", "card", "detail", "inspection-report")
     private val templates = templateNames.associateWith { resource("templates/$it.html").use { stream -> stream.reader().readText() } }
     private val assetVersion = MessageDigest.getInstance("SHA-256").run {
         for (file in listOf("app.js", "styles.css")) resource("static/$file").use { update(it.readBytes()) }
@@ -26,50 +26,107 @@ internal class SiteRenderer(
         publicSite -> SITE_NAME
         else -> "공개 검토본"
     }
-    private val homeSelection by lazy {
-        if (publicSite) selectPublicHome(catalog.listings) else previewHome()
-    }
+    val themes by lazy { selectThemes(catalog.listings) }
     private val paged = catalog.listings.size > INVENTORY_PAGE_SIZE
     private val inventoryCount = number(catalog.listings.size)
     private val dealer = if (publicSite) catalog.business["name"]?.takeIf { it.isNotBlank() } ?: "BCAR" else "BCAR"
     private val consultDisabled = if (catalog.listings.isEmpty()) " disabled" else ""
 
-    private fun previewHome(): HomeSelection {
-        val featured = if (catalog.sample) {
-            catalog.listings.firstOrNull { it.id == "p4c8w2" }
-        } else {
-            catalog.listings.firstOrNull { it.photos.isNotEmpty() }
+    private fun filterLabel(theme: Theme): String = "${number(theme.budget)}만 원 이하" +
+        (theme.maxKm?.let { " · ${it / 10000}만 km 이하" } ?: "")
+
+    private fun themeLinks(base: String): String {
+        if (themes.isEmpty()) return ""
+        val links = themes.joinToString("") { (theme, total) ->
+            """
+            <a href="$base${theme.path}" data-theme="${theme.slug}" class="theme-tile">
+              <span class="theme-count" data-price-bound>${number(total)}대 ›</span>
+              <span><strong>${theme.title}</strong><small>${filterLabel(theme)}</small></span>
+            </a>
+            """.trimIndent()
         }
-        val others = catalog.listings.filterNot { it.id == featured?.id }
-        val names = mutableSetOf<String>()
-        featured?.let { names.add(it.name) }
-        val variety = others
-            .asSequence()
-            .filter { names.add(it.name) }
-            .take(HOME_CARD_COUNT)
-            .toList()
-        val cards = (variety.asSequence() + others.asSequence()).distinctBy { it.id }.take(HOME_CARD_COUNT).toList()
-        return HomeSelection(featured, cards)
+        return """
+            <section class="wrap theme-section" id="themes" aria-labelledby="theme-heading">
+              <div class="discovery-heading"><h2 id="theme-heading">테마관</h2>
+                <a href="${base}cars/#inventory">전체 매물 ›</a></div>
+              <div class="grid theme-grid">$links</div>
+              <small class="art-note">테마 사진은 연출 이미지입니다.</small>
+            </section>
+            """.trimIndent()
+    }
+
+    private fun recommendations(base: String, group: ThemeSelection? = null): String {
+        val batches = if (group == null) {
+            homeRounds(themes)
+        } else {
+            listOf(group.picks.map { group.theme to it }).filter { it.isNotEmpty() }
+        }
+        if (batches.isEmpty()) return ""
+        val rounds = batches.mapIndexed { index, batch ->
+            val items = batch.joinToString("") { (theme, car) ->
+                val properties = vehicle(car, base, card = true, deferred = index > 0)
+                render(
+                    "card",
+                    base,
+                    properties + mapOf(
+                        "discovery" to """ data-pick="${theme.slug}"""",
+                        "reason" to """<p class="pick-reason">✓ ${escape(theme.reason(car))}</p>""",
+                    ),
+                )
+            }
+            val hidden = if (index > 0) " hidden" else ""
+            """<div class="grid pick-grid"$hidden>$items</div>"""
+        }
+        val rules = (group?.let { listOf(it) } ?: themes).joinToString("") { (t) ->
+            val note = when (t) {
+                Theme.FIRST -> " · 밴 제외"
+                Theme.FAMILY -> " · 캠핑카 제외"
+                else -> ""
+            }
+            "<p><b>${t.title}</b> ${number(t.pricePoint)}만 원 이하 · ${t.yearPoint}년식 이상 · ${t.kmPoint / 10000}만 km 이하$note</p>"
+        }
+        val more = if (rounds.size > 1) {
+            """<button type="button" class="btn secondary pick-more" hidden>다른 추천 보기 <span aria-live="polite">1 / ${rounds.size}</span></button>"""
+        } else {
+            ""
+        }
+        val sort = if (group == null) {
+            ""
+        } else {
+            """
+            <label class="pick-sort" hidden>추천 ${group.picks.size}대 정렬
+              <select><option value="best">추천순</option><option value="price">가격 낮은 순</option><option value="km">주행거리 짧은 순</option></select>
+            </label>
+            """.trimIndent()
+        }
+        return render(
+            "recommendations",
+            base,
+            mapOf("rules" to rules, "rounds" to rounds.joinToString(""), "more" to more, "sort" to sort),
+        )
     }
 
     fun home(): String {
         val base = "./"
         val description = "$SITE_LOCALITY $dealer 중고차 매물. 차량별 판매가, 연식, 주행거리와 점검 정보를 제공합니다."
+        val content = recommendations(base).ifEmpty {
+            val fallback = fallbackListings(catalog.listings)
+            if (fallback.isEmpty()) {
+                ""
+            } else {
+                val grid = cards(fallback, base, home = true)
+                """<section class="wrap recommendations"><h2>매물 둘러보기</h2><div class="grid home-grid">$grid</div></section>"""
+            }
+        }
         val contents = render(
             "home",
             base,
             mapOf(
-                "homeFeature" to homeFeature(base),
-                "cards" to cards(homeSelection.cards, base, home = true),
+                "themes" to themeLinks(base),
+                "recommendations" to content,
                 "total" to inventoryCount,
-                "allListings" to if (catalog.listings.size > HOME_CARD_COUNT) {
-                    """<a class="btn secondary home-all" href="${base}cars/#inventory">전체 매물 보기</a>"""
-                } else {
-                    ""
-                },
                 "empty" to if (catalog.listings.isEmpty()) "<p class=\"home-empty\">현재 공개된 매물이 없습니다.</p>" else "",
                 "previewLabel" to if (publicSite) "" else "$escapedCatalogLabel · ",
-                "consultDisabled" to consultDisabled,
             ),
         )
         return page(
@@ -78,7 +135,48 @@ internal class SiteRenderer(
             description,
             "",
             contents,
-            mapOf("@type" to "WebSite", "name" to SITE_NAME, "url" to canonical(""), "description" to description),
+            mapOf(
+                "@type" to "WebSite",
+                "name" to SITE_NAME,
+                "alternateName" to "비카",
+                "url" to canonical(""),
+                "description" to description,
+            ),
+        )
+    }
+
+    fun themePage(group: ThemeSelection): String {
+        val theme = group.theme
+        val base = "../../../"
+        val title = "${theme.title} 중고차 | ${filterLabel(theme)}"
+        val description = "$SITE_LOCALITY $dealer · $title. ${theme.buyingTip}"
+        val contents = render(
+            "theme",
+            base,
+            mapOf(
+                "title" to theme.title,
+                "criteria" to filterLabel(theme),
+                "count" to number(group.total),
+                "slug" to theme.slug,
+                "tip" to theme.buyingTip,
+                "query" to escape(theme.query),
+                "recommendations" to recommendations(base, group),
+            ),
+        )
+        return page(
+            base,
+            title,
+            description,
+            theme.path,
+            contents,
+            mapOf(
+                "@type" to "CollectionPage",
+                "name" to title,
+                "url" to canonical(theme.path),
+                "description" to description,
+                "isPartOf" to mapOf("@type" to "WebSite", "name" to SITE_NAME, "url" to canonical("")),
+            ),
+            theme = theme,
         )
     }
 
@@ -101,7 +199,7 @@ internal class SiteRenderer(
             ),
         )
         val items = catalog.listings.take(INVENTORY_PAGE_SIZE).mapIndexed { index, listing ->
-            mapOf("@type" to "ListItem", "position" to index + 1, "name" to listing.name, "url" to canonical(listing.path))
+            mapOf("@type" to "ListItem", "position" to index + 1, "name" to listing.fullName, "url" to canonical(listing.path))
         }
         val title = "$SITE_LOCALITY 중고차 매물"
         return page(
@@ -133,7 +231,8 @@ internal class SiteRenderer(
         val url = canonical(listing.path)
         val product = buildMap<String, Any> {
             put("@type", listOf("Car", "Product"))
-            put("name", listing.name)
+            put("name", listing.fullName)
+            if (listing.trim.isNotBlank()) put("vehicleConfiguration", listing.trim)
             put("brand", mapOf("@type" to "Brand", "name" to listing.manufacturer))
             put("model", listing.model)
             put("url", url)
@@ -162,11 +261,11 @@ internal class SiteRenderer(
             "차량 사진과 기본 정보"
         }
         // Only the serving layer knows the selling price after the current margin is applied.
-        val description = "$SITE_LOCALITY 중고차 · $year${listing.name}, 주행거리 $mileage, " +
+        val description = "$SITE_LOCALITY 중고차 · $year${listing.fullName}, 주행거리 $mileage, " +
             "최초 등록 ${registered.year}년 ${registered.monthValue}월. $documents."
         return page(
             base,
-            "$year${listing.name} · $mileage",
+            "$year${listing.fullName} · $mileage",
             description,
             listing.path,
             render("detail", base, values),
@@ -189,7 +288,7 @@ internal class SiteRenderer(
     fun sitemap(): String = buildString {
         appendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
         appendLine("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">")
-        for (path in listOf("", "cars/") + catalog.listings.map(PublicListing::path)) {
+        for (path in listOf("", "cars/") + themes.map { it.theme.path } + catalog.listings.map(PublicListing::path)) {
             appendLine("  <url><loc>${escape(canonical(path))}</loc></url>")
         }
         appendLine("</urlset>")
@@ -203,6 +302,7 @@ internal class SiteRenderer(
         contents: String,
         schema: Map<String, Any>,
         detail: PublicListing? = null,
+        theme: Theme? = null,
     ): String = render(
         "page",
         base,
@@ -221,16 +321,27 @@ internal class SiteRenderer(
             "structuredData" to json.writeValueAsString(mapOf("@context" to "https://schema.org") + schema).replace("<", "\\u003c"),
             "bodyClass" to when {
                 path.isEmpty() -> "home-page"
+                theme != null -> "theme-page"
                 detail == null -> "catalog"
                 else -> "detail-page"
             },
             "bodyAttributes" to buildString {
+                if (publicSite && (path.isEmpty() || theme != null)) {
+                    append("""data-margin-version="${escape(catalog.marginVersion)}" """)
+                }
+                theme?.let { append("""data-theme-page="${it.slug}" """) }
                 detail?.let { append("data-vehicle=\"${it.id}\" ") }
                 if (detail == null && paged) {
                     append("data-inventory-size=\"${catalog.listings.size}\" data-page-size=\"$INVENTORY_PAGE_SIZE\" ")
                 }
                 if (catalog.analyticsEnabled) append("data-geo-events")
             }.trim(),
+            "discoveryLinks" to if (path.isEmpty() && themes.isNotEmpty()) {
+                """<a class="nav-discover" href="#themes">테마관</a>""" +
+                    if (themes.any { it.picks.isNotEmpty() }) """<a class="nav-discover" data-price-bound href="#picks">추천 매물</a>""" else ""
+            } else {
+                ""
+            },
             "homeCurrent" to if (path.isEmpty()) " aria-current=\"page\"" else "",
             "consultSearch" to if (paged && detail == null) consultSearch else "",
             "consultLocked" to if (detail != null) " hidden" else "",
@@ -266,29 +377,13 @@ internal class SiteRenderer(
                 render("card", base, vehicle(listing, base, card = true, deferred = home && index >= 3))
             }.joinToString("\n")
 
-    private fun homeFeature(base: String): String {
-        val listing = homeSelection.featured ?: return ""
-        val name = escape(listing.name)
-        val image = if (catalog.sample) {
-            "<img class=\"vehicle-photo vehicle-image\" src=\"${base}assets/hero.webp\" alt=\"$name\" width=\"1536\" height=\"1024\" fetchpriority=\"high\">"
-        } else {
-            primaryPhoto(listing, base)
-        }
-        return """
-            <a class="home-image" href="$base${listing.path}" aria-label="$name 상세 보기">
-              $image
-              <span class="home-image-caption"><span>$name</span> <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></span>
-            </a>
-            """.trimIndent()
-    }
-
     private fun displayNumber(listing: PublicListing): String =
         catalog.listingNumbers[listing.id]?.let { it.take(3) + "-" + it.drop(3) } ?: listing.id
 
     private fun consultOptions(detail: PublicListing?): String = buildString {
         if (detail == null) append("<option value=\"\">문의할 차를 선택해 주세요</option>")
         for (listing in detail?.let(::listOf) ?: catalog.listings.take(INVENTORY_PAGE_SIZE)) {
-            val name = escape(listing.name)
+            val name = escape(listing.fullName)
             val year = listing.modelYear?.let { "${it}년식" } ?: "연식 미확인"
             val mileage = "${number(listing.mileageKm)}km"
             val number = catalog.listingNumbers[listing.id].orEmpty()
@@ -307,8 +402,11 @@ internal class SiteRenderer(
         "listingNumber" to catalog.listingNumbers[listing.id].orEmpty(),
         "displayNumber" to displayNumber(listing),
         "name" to escape(listing.name),
+        "fullName" to escape(listing.fullName),
         "trim" to escape(listing.trim),
         "keywords" to escape("${listing.name} ${listing.trim} ${listing.body} ${listing.fuel}"),
+        "discovery" to "",
+        "reason" to "",
         "priceRaw" to listing.priceManwon.toString(),
         "modelYear" to listing.modelYear?.toString().orEmpty(),
         "price" to number(listing.priceManwon),

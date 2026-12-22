@@ -32,6 +32,13 @@
     price: '낮은 가격순', km: '낮은 주행거리순', recent: '최근 등록순',
     none: '결과 없음', few: '결과 1~9대', many: '결과 10대 이상',
     unavailable: '매물 없음', unconfirmed: '응답 미확인'};
+  const themes = {'first-car': '경차', 'weekend-suv': 'SUV', 'family-carnival': '카니발', 'work-porter': '포터'};
+  for (const [slug, title] of Object.entries(themes)) {
+    details['theme_seen:' + slug] = title + ' 테마 노출';
+    details['theme_click:' + slug] = title + ' 테마 클릭';
+    details['pick_seen:' + slug] = title + ' 추천 노출';
+    details['pick:' + slug] = title + ' 추천 클릭';
+  }
   let nextPage = null;
   let inboxRequest;
   let reportRequest;
@@ -376,6 +383,20 @@
 
   const format = count => (count ?? 0).toLocaleString('ko-KR');
 
+  function renderDiscovery(rows) {
+    const report = $('#discovery-report');
+    if (!report) return;
+    report.hidden = !rows.length;
+    report.querySelector('tbody').replaceChildren(...rows.map(item => {
+      const row = element('tr', '');
+      row.append(element('th', themes[item.theme]));
+      for (const key of ['impressions', 'clicks', 'pickImpressions', 'pickClicks', 'receipts']) {
+        row.append(element('td', format(item[key])));
+      }
+      return row;
+    }));
+  }
+
   function renderActions(totals) {
     const names = ['search_submit', 'gallery_open', 'inspection_view', 'favorite_add', 'consultation_open', 'consultation_submit'];
     const max = Math.max(1, ...names.map(name => totals[name] ?? 0));
@@ -709,6 +730,7 @@
         totals.listing_view, totals.consultation_received];
       $('#totals').querySelectorAll('strong').forEach((value, i) => { value.textContent = format(metrics[i]); });
       renderActions(totals);
+      renderDiscovery(result.discovery ?? []);
       renderSources(result.topSources ?? result.acquisition, result.status.visits);
       renderListings(result.listings);
       $('#listing-caption').textContent = listingFilter ? '선택한 매물의 건수' : '활동 건수 상위 25개 매물 · 상세 조회순';

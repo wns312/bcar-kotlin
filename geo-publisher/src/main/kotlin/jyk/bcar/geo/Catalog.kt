@@ -17,6 +17,7 @@ internal data class SiteInput(
     val consultationInbox: Boolean = false,
     val analyticsEnabled: Boolean = false,
     val business: Map<String, String> = emptyMap(),
+    val marginVersion: String = "default",
 )
 
 internal data class ListingInput(
@@ -49,6 +50,7 @@ internal data class ListingInput(
     val hasSeizure: Boolean? = null,
     val hasMortgage: Boolean? = null,
     val seller: Map<String, String> = emptyMap(),
+    val sellingPriceManwon: Long? = null,
 )
 
 internal data class InspectionReportInput(
@@ -100,6 +102,7 @@ internal data class PublicCatalog(
     val analyticsEnabled: Boolean,
     val business: Map<String, String> = emptyMap(),
     val listingNumbers: Map<String, String> = emptyMap(),
+    val marginVersion: String = "default",
 )
 
 internal data class PublicListing(
@@ -129,8 +132,10 @@ internal data class PublicListing(
     val hasSeizure: Boolean? = null,
     val hasMortgage: Boolean? = null,
     val seller: Map<String, String> = emptyMap(),
+    val sellingPriceManwon: Long? = null,
 ) {
     val name: String get() = "$manufacturer $model"
+    val fullName: String get() = if (trim.isEmpty()) name else "$name $trim"
     val priceKrw: Long get() = priceManwon.toLong() * 10_000
     val path: String get() = "cars/$id/"
 
@@ -192,7 +197,17 @@ internal class CatalogProjector(
             require(numbers.values.toSet().size == numbers.size) { "Duplicate listing number" }
             require(listings.all { it.id in numbers }) { "Missing listing number" }
         }
-        return PublicCatalog(url, listings, sample, consultationUrl, consultationInbox, analyticsEnabled, site.business, numbers)
+        return PublicCatalog(
+            url,
+            listings,
+            sample,
+            consultationUrl,
+            consultationInbox,
+            analyticsEnabled,
+            site.business,
+            numbers,
+            site.marginVersion,
+        )
     }
 
     private fun parseConsultationUrl(value: String): URI {
@@ -207,7 +222,8 @@ internal class CatalogProjector(
         if (!input.active || !input.approvedForPublicDisplay) return null
         val id = input.publicId?.takeIf(publicIdPattern::matches) ?: return null
         val manufacturer = input.manufacturer.nonBlank() ?: return null
-        val model = input.model.nonBlank() ?: return null
+        val title = input.model.nonBlank() ?: return null
+        val (model, trim) = modelAndTrim(manufacturer, title, input.trim)
         val fuel = input.fuel.nonBlank() ?: return null
         val body = input.body.nonBlank() ?: return null
         val price = input.priceManwon?.takeIf { it > 0 } ?: return null
@@ -221,7 +237,7 @@ internal class CatalogProjector(
             id,
             manufacturer,
             model,
-            input.trim.trim(),
+            trim,
             price,
             mileage,
             firstRegistration,
@@ -248,6 +264,7 @@ internal class CatalogProjector(
             input.hasSeizure,
             input.hasMortgage,
             input.seller,
+            input.sellingPriceManwon,
         )
     }
 

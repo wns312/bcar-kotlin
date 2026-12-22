@@ -60,26 +60,23 @@ internal class StaticPublisher(
 
             // All shared pages, structured data and consultation IDs must use the final set.
             val catalog = if (publicR2) {
-                input.copy(
-                    listings = input.listings.filter { entry ->
-                        val tradeReady = when (entry.seller["trade"]) {
-                            "직접매도" -> !input.business["name"].isNullOrBlank()
-                            "매매알선" -> !entry.seller["ownerDealer"].isNullOrBlank()
-                            else -> false
-                        }
-                        val disclosuresReady = !entry.registrationNumber.isNullOrBlank() &&
-                            !entry.presentationNumber.isNullOrBlank() &&
-                            entry.modelYear != null &&
-                            entry.options.isNotEmpty() &&
-                            entry.disclosureCheckedAt != null &&
-                            entry.hasSeizure != null &&
-                            entry.hasMortgage != null
-                        tradeReady &&
-                            disclosuresReady &&
-                            entry.inspectionArchive?.snapshot != null &&
-                            renderReport(entry).inspectionArchive != null
-                    },
-                )
+                val eligible = input.listings.filter { entry ->
+                    val tradeReady = when (entry.seller["trade"]) {
+                        "직접매도" -> !input.business["name"].isNullOrBlank()
+                        "매매알선" -> !entry.seller["ownerDealer"].isNullOrBlank()
+                        else -> false
+                    }
+                    val disclosuresReady = !entry.registrationNumber.isNullOrBlank() &&
+                        !entry.presentationNumber.isNullOrBlank() &&
+                        entry.modelYear != null &&
+                        entry.options.isNotEmpty() &&
+                        entry.disclosureCheckedAt != null &&
+                        entry.hasSeizure != null &&
+                        entry.hasMortgage != null
+                    tradeReady && disclosuresReady && entry.inspectionArchive?.snapshot != null
+                }
+                // Decide before rendering any report so a held vehicle has no public assets.
+                input.copy(listings = screenPublicPrices(eligible).filter { renderReport(it).inspectionArchive != null })
             } else {
                 input
             }
@@ -97,6 +94,9 @@ internal class StaticPublisher(
                 }
             }
             writeText(stage, "index.html", renderer.home())
+            for (group in renderer.themes) {
+                writeText(stage, group.theme.path + "index.html", renderer.themePage(group))
+            }
             writeText(stage, "cars/index.html", renderer.inventory("../"))
             if (catalog.listings.size > INVENTORY_PAGE_SIZE) writeInventoryIndex(stage, catalog)
             val writeListing = { entry: PublicListing ->
@@ -206,6 +206,7 @@ internal class StaticPublisher(
             "assets/pretendard.woff2",
             "assets/pretendard-license.txt",
             "assets/bcar-heading.woff2",
+            "assets/bcar-themes.webp",
         )
         val staffAssets = listOf(
             "staff/login.html",

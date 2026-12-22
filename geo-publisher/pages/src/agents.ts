@@ -1,3 +1,4 @@
+import { themePath } from "./themes.ts";
 import type { Env } from "./http.ts";
 
 // These are self-reported product tokens, not authenticated identities.
@@ -21,12 +22,12 @@ export function agentName(request: Request): string | undefined {
 export function recordAgent(request: Request, env: Env, path: string): Promise<unknown> | undefined {
   if (env.GEO_EVENTS_ENABLED !== "true" || !env.GEO_DB || request.method !== "GET") return;
   const match = /^\/(?:cars\/(?:([a-z][a-z0-9]{5,23})\/)?)?(?:index\.html)?$/.exec(path);
-  if (!match) return;
+  if (!match && !themePath.test(path)) return;
   const agent = agentName(request);
   if (!agent) return;
-  const page = match[1] ? "detail" : path.startsWith("/cars/") ? "inventory" : "home";
+  const page = match?.[1] ? "detail" : path.startsWith("/cars/") ? "inventory" : "home";
   return env.GEO_DB.prepare(`INSERT INTO events
     (source, event_id, schema_version, name, page, listing_id, received_at, detail)
     VALUES ('agent', ?, 2, 'agent_view', ?, ?, ?, ?)`)
-    .bind(crypto.randomUUID(), page, match[1] ?? null, Date.now(), agent).run();
+    .bind(crypto.randomUUID(), page, match?.[1] ?? null, Date.now(), agent).run();
 }

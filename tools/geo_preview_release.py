@@ -212,6 +212,10 @@ def publish(
 
     def index_file(path):
         name = path.relative_to(site).as_posix()
+        # Older Pages Functions serve unknown /cars/* files without applying margins.
+        # Keep these source documents private even during a rolling deployment.
+        if prefix == "geo-public/inventory" and name.startswith("cars/themes/"):
+            name = "_geo-themes/" + name.removeprefix("cars/themes/")
         content_type = ("application/manifest+json" if name.endswith(".webmanifest")
                         else mimetypes.guess_type(name)[0] or "application/octet-stream")
         if content_type.startswith("text/") or content_type in ("application/javascript", "application/json"):
@@ -255,7 +259,7 @@ def publish(
     # Resolve shared assets straight from the current release, without loading
     # a large photo partition for each request. Keep routes for older readers.
     common = ("index.html", "cars/index.html", "cars/catalog.json", "styles.css", "app.js",
-              "assets/pretendard.woff2", "assets/bcar-heading.woff2",
+              "assets/pretendard.woff2", "assets/bcar-heading.woff2", "assets/bcar-themes.webp",
               "admin/index.html", "admin.css", "admin.js", "_geo-listings.json")
     entrypoints = {}
     for name in (*common, *sorted(hot_paths)):

@@ -1,3 +1,4 @@
+import { themeSlugs } from "./themes.ts";
 import { acquisitionReport, topSources } from "./acquisition.ts";
 import { agentName } from "./agents.ts";
 import { error, isSiteOrigin, json, listingIdPattern, readJson, uuidPattern } from "./http.ts";
@@ -29,8 +30,9 @@ const pageEvents: Record<string, string[]> = {
   consultation_failed: publicPages,
 };
 const details: Record<string, string[]> = {
-  navigation: ["home", "inventory", "saved"],
-  listing_click: ["card", "feature"],
+  navigation: ["home", "inventory", "saved", ...themeSlugs.flatMap(slug =>
+    ["theme_seen:" + slug, "theme_click:" + slug, "pick_seen:" + slug])],
+  listing_click: ["card", "feature", ...themeSlugs.map(slug => "pick:" + slug)],
   consultation_open: ["header", "hero", "summary"],
   filter_change: ["all", "sedan", "suv", "compact", "electric"],
   sort_change: ["price", "km", "recent"],
@@ -86,8 +88,9 @@ export async function reportEvents(request: Request, db: D1Database): Promise<Re
   if (query.get("view") === "log" || query.get("view") === "visitors") return activityLog(db, query, bounds, listing);
   if (query.get("view") === "acquisition") return acquisitionReport(db, query, since, until);
   const byListing = listing === null ? "listing_id IS NOT NULL" : "listing_id = ?";
-  const [summary, listings, status, acquisition, agents, sources] = await db.batch([
-    db.prepare(`SELECT name, COUNT(*) AS count FROM report_events WHERE received_at >= ? AND received_at < ? GROUP BY name`).bind(...bounds),
+  const [summary, listings, status, acquisition, agents, sources, discovery] = await db.batch([
+    db.prepare(`SELECT name, COUNT(*) AS count FROM report_events WHERE received_at >= ? AND received_at < ?
+      AND (detail IS NULL OR detail NOT GLOB '*_seen:*') GROUP BY name`).bind(...bounds),
     db.prepare(`WITH top_listings AS (
       SELECT listing_id FROM report_events WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND ${byListing}
       GROUP BY listing_id ORDER BY COUNT(*) DESC, listing_id LIMIT 25
@@ -108,8 +111,27 @@ export async function reportEvents(request: Request, db: D1Database): Promise<Re
       FROM report_events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
       GROUP BY detail ORDER BY count DESC, detail`).bind(...bounds),
     topSources(db, since, until),
+    // Attribute a receipt only to earlier clicks on that listing in the same visit.
+    // Count it once even if the visitor returned to the recommendation several times.
+    db.prepare(`WITH actions AS (
+      SELECT id, visit_id, step, listing_id, name, detail, substr(detail, instr(detail, ':') + 1) AS theme
+      FROM report_events WHERE received_at >= ? AND received_at < ?
+        AND ((name = 'navigation' AND (detail GLOB 'theme_*:*' OR detail GLOB 'pick_seen:*'))
+          OR (name = 'listing_click' AND detail GLOB 'pick:*'))
+    ), receipts AS (
+      SELECT DISTINCT a.theme, r.id FROM actions a JOIN report_events r
+        ON r.visit_id = a.visit_id AND r.listing_id = a.listing_id AND r.step > a.step
+      WHERE a.name = 'listing_click' AND r.name = 'consultation_received' AND r.received_at >= ? AND r.received_at < ?
+    )
+    SELECT a.theme, SUM(detail GLOB 'theme_seen:*') AS impressions, SUM(detail GLOB 'theme_click:*') AS clicks,
+      SUM(detail GLOB 'pick_seen:*') AS pickImpressions, SUM(name = 'listing_click') AS pickClicks,
+      (SELECT COUNT(*) FROM receipts WHERE theme = a.theme) AS receipts
+    FROM actions a GROUP BY a.theme ORDER BY a.theme`).bind(...bounds, ...bounds),
   ]);
-  return json({ topSources: sources.results, agents: agents.results, since, until, totals: summary.results, listings: listings.results, status: status.results[0], acquisition: acquisition.results });
+  return json({
+    topSources: sources.results, agents: agents.results, since, until, totals: summary.results, listings: listings.results,
+    status: status.results[0], acquisition: acquisition.results, discovery: discovery.results,
+  });
 }
 
 async function activityLog(db: D1Database, query: URLSearchParams, bounds: number[], listing: string | null) {

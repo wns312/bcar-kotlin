@@ -3,6 +3,7 @@
   const selectAll = (query) => [...document.querySelectorAll(query)];
   const storageKey = 'bcar-geo-preview-saved-v1';
   const searchForm = select('#search-form');
+  const themePage = document.body.dataset.themePage;
   const initialCards = selectAll('[data-car]');
   const resultsStatus = select('#results-status');
   const notice = select('.toast');
@@ -10,7 +11,7 @@
   const currentListing = document.body.dataset.vehicle;
   const params = () => new URLSearchParams(location.search);
   const isSavedView = () => Boolean(searchForm) && params().get('view') === 'saved';
-  const page = () => currentListing ? 'detail' : !searchForm ? 'home' : isSavedView() ? 'saved' : 'inventory';
+  const page = () => currentListing ? 'detail' : !searchForm && !themePage ? 'home' : isSavedView() ? 'saved' : 'inventory';
   const visitorKey = 'bcar-browser-v1';
   const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
   const visitKey = 'bcar-geo-visit-v2';
@@ -172,7 +173,9 @@
       return;
     }
     const listing = link.pathname.match(/^\/cars\/([a-z][a-z0-9]{5,23})\/$/);
-    if (listing) recordEvent('listing_click', listing[1], link.matches('.card-link') ? 'card' : 'feature');
+    const pick = link.closest('[data-pick]')?.dataset.pick;
+    if (link.dataset.theme) recordEvent('navigation', undefined, 'theme_click:' + link.dataset.theme);
+    else if (listing) recordEvent('listing_click', listing[1], pick ? 'pick:' + pick : 'card');
     else if (link.pathname === '/cars/') recordEvent('navigation', currentListing, link.matches('.nav-saved') ? 'saved' : 'inventory');
     else if (link.pathname === '/' && !link.hash) recordEvent('navigation', currentListing, 'home');
   });
@@ -220,7 +223,7 @@
     document.body.classList.toggle('saved', savedView);
     if (searchForm) select('.saved-help').hidden = !savedView;
     for (const link of selectAll('.header-inner nav a')) {
-      const active = !home && savedView === link.classList.contains('nav-saved');
+      const active = !home && !themePage && savedView === link.classList.contains('nav-saved');
       link.classList.toggle('current', active);
       if (active) link.setAttribute('aria-current', 'location');
       else link.removeAttribute('aria-current');
@@ -229,7 +232,7 @@
 
   const pageSize = Number(document.body.dataset.pageSize);
   const totalCars = Number(document.body.dataset.inventorySize);
-  const inventoryBase = new URL(searchForm ? './' : 'cars/', location.href);
+  const inventoryBase = new URL(themePage ? '../../' : searchForm ? './' : 'cars/', location.href);
   const template = initialCards[0]?.cloneNode(true);
   let catalogRequest;
   let renderRevision = 0;
@@ -256,13 +259,15 @@
     return normalize(car.keywords ?? [car.name, car.trim, car.body, car.fuel].join(' ')).includes(text);
   }
 
+  const fullName = car => [car.name, car.trim].filter(Boolean).join(' ');
+
   function carCard(car) {
     const card = template.cloneNode(true);
     const keywords = [car.name, car.trim, car.body, car.fuel].join(' ');
     Object.assign(card.dataset, {car: car.car, number: car.number || '', body: car.body, fuel: car.fuel, price: car.price, km: car.km, year: car.year ?? '', keywords});
     const link = card.querySelector('.card-link');
     link.href = new URL(car.car + '/', inventoryBase);
-    link.setAttribute('aria-label', car.name + ' 상세 보기');
+    link.setAttribute('aria-label', fullName(car) + ' 상세 보기');
     card.querySelector('h3').textContent = car.name;
     card.querySelector('.card-trim').textContent = car.trim;
     const specs = card.querySelectorAll('.card-specs li');
@@ -282,7 +287,7 @@
       photo.textContent = '차량 사진 준비 중';
     }
     card.querySelector('.card-photo').replaceChildren(photo);
-    Object.assign(card.querySelector('[data-save]').dataset, {save: car.car, label: car.name});
+    Object.assign(card.querySelector('[data-save]').dataset, {save: car.car, label: fullName(car)});
     return card;
   }
 
@@ -584,7 +589,7 @@
       if (++count > 50) continue;
       const option = new Option('', car.car);
       Object.assign(option.dataset, {
-        number: car.number || '', name: car.name, year: car.year ? car.year + '년식' : '연식 미확인',
+        number: car.number || '', name: fullName(car), year: car.year ? car.year + '년식' : '연식 미확인',
         price: car.price.toLocaleString('ko-KR') + '만 원', km: car.km.toLocaleString('ko-KR') + 'km'
       });
       optionLabel(option);
@@ -858,7 +863,57 @@
     }, settings);
     targets.forEach(target => observer.observe(target));
   }
-  deferUntilVisible(selectAll('.home-grid img[data-src]'), {rootMargin: '220px 0px'});
+  const rounds = selectAll('.pick-grid');
+  const more = select('.pick-more');
+  if (more && rounds.length > 1) {
+    let index = 0;
+    more.hidden = false;
+    more.addEventListener('click', () => {
+      rounds[index].hidden = true;
+      index = (index + 1) % rounds.length;
+      rounds[index].hidden = false;
+      more.querySelector('span').textContent = (index + 1) + ' / ' + rounds.length;
+      if (rounds[index].getBoundingClientRect().top < 0) select('#picks').scrollIntoView();
+    });
+  }
+  const sort = select('.pick-sort');
+  if (sort && rounds.length) {
+    const ranked = [...rounds[0].children];
+    sort.hidden = false;
+    sort.querySelector('select').addEventListener('change', event => {
+      const key = event.target.value;
+      const ordered = [...ranked];
+      if (key === 'price' || key === 'km') {
+        ordered.sort((a, b) => Number(a.dataset[key]) - Number(b.dataset[key]) || a.dataset.car.localeCompare(b.dataset.car));
+        recordEvent('sort_change', undefined, key);
+      }
+      rounds[0].append(...ordered);
+    });
+  }
+  const explanation = select('.pick-explanation');
+  if (explanation) {
+    document.addEventListener('click', event => {
+      if (!explanation.contains(event.target)) explanation.open = false;
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && explanation.open) {
+        explanation.open = false;
+        explanation.querySelector('summary').focus();
+      }
+    });
+  }
+  if ('IntersectionObserver' in window && document.body.hasAttribute('data-geo-events')) {
+    const seen = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || entry.intersectionRatio < 0.5) continue;
+        const {theme, pick} = entry.target.dataset;
+        recordEvent('navigation', undefined, theme ? 'theme_seen:' + theme : 'pick_seen:' + pick);
+        seen.unobserve(entry.target);
+      }
+    }, {threshold: 0.5});
+    selectAll('[data-theme], [data-pick]').forEach(card => seen.observe(card));
+  }
+  deferUntilVisible(selectAll('.home-grid img[data-src], .pick-grid img[data-src]'), {rootMargin: '220px 0px'});
   deferUntilVisible(selectAll('.gallery-thumbnail img[data-src]'), {root: select('.gallery-thumbnails'), rootMargin: '0px 48px'});
   deferUntilVisible(selectAll('.inspection-sheet'), {rootMargin: '120px'}, loadInspection);
 

@@ -1,23 +1,23 @@
 <main id="main">
-  <section class="home-hero" aria-labelledby="home-title">
-    <div class="wrap home-hero-inner">
-      <div class="home-copy">
-        <h1 id="home-title">가격은 바로 보고<br> 상담은 원할 때만.</h1>
-        <div class="home-actions">
-          <a class="btn primary" href="{{base}}cars/">중고차 매물 보기 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></a>
-          <button class="btn secondary" type="button" data-consult{{consultDisabled}}>구매 상담</button>
-        </div>
-      </div>
-      {{homeFeature}}
+  <section class="wrap discovery-search" aria-labelledby="home-title">
+    <h1 id="home-title">중고차 고르기, 더 쉽게<span>.</span></h1>
+    <form action="{{base}}cars/#inventory" role="search">
+      <input name="q" type="search" aria-label="차량명 또는 매물번호" placeholder="차량명 또는 매물번호로 검색" autocomplete="off">
+      <a href="{{base}}cars/" aria-label="상세 검색"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.1"/><circle cx="15" cy="17" r="2.1"/></svg><span>상세 검색</span></a>
+      <button type="submit" aria-label="매물 검색"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="7.2"/><path d="m16 16 5 5"/></svg></button>
+    </form>
+    <div class="quick-links">
+      <a href="{{base}}cars/?budget=1000#inventory">1,000만 원 이하</a>
+      <a href="{{base}}cars/?km=50000#inventory">5만 km 이하</a>
+      <a href="{{base}}cars/?kind=SUV#inventory">SUV</a>
+      <a href="{{base}}cars/?kind=전기#inventory">전기차</a>
     </div>
   </section>
-  <section class="wrap home-listings" aria-labelledby="home-listings-title">
-    <div class="home-listings-heading">
-      <div><h2 id="home-listings-title">매물 둘러보기</h2><span class="sample">{{previewLabel}}전체 {{total}}대</span></div>
-      <a href="{{base}}cars/#inventory" class="home-listings-link">전체 매물 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></a>
-    </div>
-    <div class="grid home-grid">{{cards}}</div>
+  {{themes}}
+  {{recommendations}}
+  <div class="wrap all-stock">
     {{empty}}
-    {{allListings}}
-  </section>
+    <a class="btn secondary" href="{{base}}cars/#inventory">전체 매물 보기 <span>{{previewLabel}}전체 {{total}}대</span></a>
+    <p>가격은 바로 보고, 상담은 원할 때만.</p>
+  </div>
 </main>

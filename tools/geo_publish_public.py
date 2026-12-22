@@ -226,6 +226,29 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
     }
 
 
+def apply_discovery_prices(client, bucket, catalog):
+    """Rank by the price a visitor sees. Raw prices still feed the serving layer."""
+    policy = json.loads(BUSINESS_DEFAULTS.with_name("price-policy.json").read_text(encoding="utf-8"))
+    response = retry_connection(lambda: get_optional(client, bucket, "geo-public/margins.json"))
+    bands = policy["bands"]
+    version = "default"
+    if response is not None:
+        saved = json.loads(read_body(response))
+        version = response["ETag"].strip('"')
+        bands = saved.get("bands")
+        if (saved.get("version") != 1 or not isinstance(bands, list) or len(bands) != len(policy["bands"])
+                or not all(isinstance(band, dict) and set(band) == {"maxPrice", "domestic", "imported"}
+                           and all(type(n) is int and 0 <= n <= 2147483647 for n in band.values())
+                           and band["maxPrice"] > (bands[i-1]["maxPrice"] if i else 0)
+                           for i, band in enumerate(bands))):
+            raise ValueError("Invalid GEO margin bands")
+    catalog["site"]["marginVersion"] = version
+    for row in catalog["listings"]:
+        price = row["priceManwon"]
+        column = "imported" if row["manufacturer"].strip().split(" ", 1)[0] in policy["imported"] else "domestic"
+        row["sellingPriceManwon"] = price + next((b[column] for b in bands if price <= b["maxPrice"]), 0)
+
+
 def direct_sale_counts(vehicles, catalog, published):
     """Summarize home inventory in a dry run without logging plates, IDs or dealer names."""
     business = catalog["site"]["business"]["name"]
@@ -324,6 +347,7 @@ def publish_inventory(options, client, bucket):
             for public_id in catalog["reusedInspectionViews"]
             for path in [f"reports/{public_id}/index.html"]
         }
+        apply_discovery_prices(client, bucket, catalog)
         rendered_input = release_input(catalog, report_routes, {"cardProfile": CARD_DIR})
         rendered_input["listingNumbers"] = digest(registry)
         if not dry_run and rendered_input == prior_input:
@@ -345,8 +369,12 @@ def publish_inventory(options, client, bucket):
         subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
         published = set(json.loads((output / "_geo-listings.json").read_bytes()))
         listing_count = len(published)
+        # Reused report pages bypass the renderer. Only keep routes for cars that
+        # survived the same publication checks as fresh detail pages.
+        expected_viewers = {f"reports/{public_id}/index.html" for public_id in published}
+        report_routes = {key: value for key, value in report_routes.items() if key in expected_viewers}
         viewers = set(report_routes) | {file.relative_to(output).as_posix() for file in (output / "reports").glob("*/index.html")}
-        if viewers != {f"reports/{public_id}/index.html" for public_id in published}:
+        if viewers != expected_viewers:
             raise ValueError("Every public listing must have exactly one verified ZIP viewer")
         reports = len(viewers)
         if dry_run:

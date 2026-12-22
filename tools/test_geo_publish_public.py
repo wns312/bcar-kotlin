@@ -17,7 +17,7 @@ from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
 from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, publish, switch_release
 from geo_publish_public import (
-    APPROVALS, NUMBER_FILE, PREFIX, direct_sale_counts, listing_numbers, prepare_catalog, publish_inventory, read_approvals, trade_details,
+    APPROVALS, NUMBER_FILE, PREFIX, apply_discovery_prices, direct_sale_counts, listing_numbers, prepare_catalog, publish_inventory, read_approvals, trade_details,
 )
 from geo_refresh_preview import public_listing_id, report_renderer_digest, report_view
 from test_geo_refresh_preview import Bucket, car
@@ -45,6 +45,26 @@ FORM = """<table>
 
 
 class PublicLaunchTest(unittest.TestCase):
+    def test_discovery_uses_the_active_customer_price_without_changing_raw_prices(self):
+        bucket = Bucket()
+        catalog = {"site": {}, "listings": [
+            {"manufacturer": "기아", "priceManwon": 960}, {"manufacturer": "BMW", "priceManwon": 2000},
+            {"manufacturer": "기타", "priceManwon": 10001},
+        ]}
+        apply_discovery_prices(bucket, "objects", catalog)
+        self.assertEqual(catalog["site"]["marginVersion"], "default")
+        self.assertEqual([r["sellingPriceManwon"] for r in catalog["listings"]], [1000, 2060, 10001])
+        key = "geo-public/margins.json"
+        bands = [{"maxPrice": n, "domestic": 45, "imported": 70} for n in (1000, 3000, 5000)]
+        bucket.objects[key] = json.dumps({"version": 1, "bands": bands}).encode()
+        apply_discovery_prices(bucket, "objects", catalog)
+        self.assertEqual(catalog["site"]["marginVersion"], bucket.get_object(key)["ETag"].strip('"'))
+        self.assertEqual([r["sellingPriceManwon"] for r in catalog["listings"]], [1005, 2070, 10001])
+        self.assertEqual([r["priceManwon"] for r in catalog["listings"]], [960, 2000, 10001])
+        bucket.objects[key] = b'{"version":1,"bands":[]}'
+        with self.assertRaises(ValueError):
+            apply_discovery_prices(bucket, "objects", catalog)
+
     def test_listing_numbers_reserve_live_and_historical_ids_across_collisions_and_relisting(self):
         storage = Bucket()
         live, sold, new, later = [f"v{n * 9_000_000 - 1:021x}" for n in range(1, 5)]
@@ -457,8 +477,12 @@ class PublicLaunchTest(unittest.TestCase):
         fingerprint = digest(photo_bytes)
         storage.objects[f"assets/sha256/{fingerprint[:2]}/{fingerprint}"] = photo_bytes
         photos = [fingerprint + ".jpg", "b" * 64 + ".jpg"]
-        catalog = {"site": {"business": business}, "reusedInspectionViews": [], "listings": [
-            {"publicId": key, "photos": [{"file": photo, "approvedForPublicDisplay": True}]} for key, photo in zip(ids, photos)
+        held_viewer = f"reports/{ids[1]}/index.html"
+        with tempfile.TemporaryDirectory() as directory:
+            publish(storage, "private", Path(directory), report_routes={held_viewer: "c" * 64})
+        catalog = {"site": {"business": business}, "reusedInspectionViews": ids[1:], "listings": [
+            {"publicId": key, "manufacturer": "기아", "priceManwon": 960,
+             "photos": [{"file": photo, "approvedForPublicDisplay": True}]} for key, photo in zip(ids, photos)
         ]}
 
         def render(command, **_):
@@ -490,8 +514,22 @@ class PublicLaunchTest(unittest.TestCase):
         self.assertIn(NUMBER_FILE, release.routes)
         self.assertIn("photos/" + photos[0], release.routes)
         self.assertNotIn("photos/" + photos[1], release.routes)
+        self.assertNotIn(held_viewer, release.routes)
+        self.assertIn(held_viewer, current_release(storage, "private").routes)
         self.assertIn(f"photos/cards-v1/{fingerprint}.webp", release.routes)
         self.assertNotIn(f"photos/cards-v1/{'b' * 64}.webp", release.routes)
+
+    def test_public_themes_are_never_served_by_a_legacy_unpriced_car_route(self):
+        storage = Bucket()
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            theme = site / "cars/themes/first-car/index.html"
+            theme.parent.mkdir(parents=True)
+            theme.write_text("private HTML with original prices")
+            publish(storage, "private", site, prefix=PREFIX)
+            release = current_release(storage, "private", prefix=PREFIX)
+            self.assertIn("_geo-themes/first-car/index.html", release.routes)
+            self.assertNotIn("cars/themes/first-car/index.html", release.routes)
 
     def test_fresh_reports_and_pinned_reports_share_only_immutable_viewer_files(self):
         bucket = Bucket()

@@ -948,9 +948,11 @@ test("saving margins changes existing HTML, offers, search and pagination withou
       { name: "벤츠 E", price: 2001 }, { name: "기아 K5", price: 5000 }, { name: "기아 K9", price: 5001 },
       { name: "포르쉐 911", price: 10000 }, { name: "렉서스 LS", price: 10001 }, { name: "미분류 모델", price: 1200 },
     ];
-    const cards = rows.slice(0, 2).map(row => card.replace("{{keywords}}", row.name)
+    const cards = rows.slice(0, 2).map(row => card.replace("{{discovery}}", "").replace("{{reason}}", "").replace("{{keywords}}", row.name)
       .replace("{{priceRaw}}", String(row.price)).replace("{{price}}", "2,000")).join("");
     const files = {
+      "_geo-themes/first-car/index.html": '<body data-margin-version="default"><h1>경차</h1><span data-price-bound>2대</span>' +
+        '<section data-price-bound>' + cards + '</section></body>',
       "index.html": cards, "cars/index.html": cards, "cars/test001/index.html": detailPage(),
       "cars/pages/2.json": JSON.stringify(rows), "cars/catalog.json": JSON.stringify(rows),
     };
@@ -997,6 +999,17 @@ test("saving margins changes existing HTML, offers, search and pagination withou
     assert.equal((await app.dispatchFetch(path, {method: "POST"})).status, 401);
     const { bands, editVersion } = await read();
     assert.equal(editVersion, null);
+    const theme = host + "/cars/themes/first-car/";
+    const canonical = await app.dispatchFetch(theme);
+    assert.equal(canonical.status, 200);
+    assert.equal(canonical.headers.get("X-Robots-Tag"), null);
+    const visible = await canonical.text();
+    assert.ok(visible.includes('data-price="2040"') && visible.includes('data-price="2060"') && visible.includes("2대"));
+    assert.ok(!visible.includes("data-margin-version") && !visible.includes("2,000"));
+    assert.equal((await app.dispatchFetch(theme + "index.html")).status, 404);
+    assert.equal((await app.dispatchFetch(host + "/_geo-themes/first-car/index.html")).status, 404);
+    assert.equal((await app.dispatchFetch(host + "/cars/themes/not-a-theme/")).status, 404);
+    assert.equal((await app.dispatchFetch(theme.slice(0, -1), { redirect: "manual" })).status, 308);
     await check([2040, 2060, 2061, 5060, 5061, 10060, 10001, 1240]);
     assert.equal((await save(bands, null, "https://foreign.test")).status, 403);
     for (const bad of [{domestic: -1}, {imported: 0.1}, {domestic: "3"}, {maxPrice: 5000}, {maxPrice: 0}]) {
@@ -1007,6 +1020,8 @@ test("saving margins changes existing HTML, offers, search and pagination withou
       { maxPrice: 5001, domestic: 30, imported: 65 }, { maxPrice: 10000, domestic: 55, imported: 80 }];
     assert.equal((await save(edited, null)).status, 200);
     assert.equal((await save(bands, null)).status, 409);
+    const stale = await (await app.dispatchFetch(theme)).text();
+    assert.ok(stale.includes("경차") && !stale.includes("2대") && !stale.includes("data-price") && !stale.includes("만 원"), stale);
     await check([2000, 2075, 2066, 5030, 5031, 10080, 10001, 1200]);
     const editedVersion = (await read()).editVersion;
     assert.equal((await save(bands, editedVersion)).status, 200);
@@ -1087,4 +1102,30 @@ test("admin detail uses time-specific private history and only that listing's ph
   assert.match(await (await read(endpoint)).text(),/2,400/);
   assert.match(await (await read(endpoint + "&at=3500")).text(),/수정 정보/);
   assert.match(await (await read(endpoint)).text(),/현재 공개 중/);
+});
+
+
+test("theme and pick traffic only credits the matching car after the click", async () => {
+  const visit = { id: crypto.randomUUID(), channel: "direct", medium: "unknown", entryPage: "home" };
+  const send = (detail: string, step: number, car?: string) => post("/api/events", {
+    version: 2, id: crypto.randomUUID(), visit: { ...visit, step }, page: "home", detail,
+    name: car ? "listing_click" : "navigation", listingId: car,
+  });
+  assert.equal((await send("theme_seen:unexpected", 1)).status, 400);
+  assert.equal((await send("theme_seen:first-car", 1)).status, 202);
+  assert.equal((await send("theme_click:first-car", 2)).status, 202);
+  assert.equal((await send("pick_seen:first-car", 3)).status, 202);
+  assert.equal((await send("pick:first-car", 4, otherListing)).status, 202);
+  assert.equal((await send("pick:first-car", 5, otherListing)).status, 202);
+  assert.equal((await send("pick:weekend-suv", 6, listing)).status, 202);
+  assert.equal((await send("pick:work-porter", 8, otherListing)).status, 202);
+  await db.prepare(`INSERT INTO events (source,event_id,schema_version,name,page,listing_id,visit_id,step,received_at)
+    VALUES ('server',?,2,'consultation_received','receipt',?,?,7,?)`)
+    .bind(crypto.randomUUID(), otherListing, visit.id, Date.now()).run();
+  const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const result = await (await runtime.dispatchFetch(host + "/api/admin/events?days=7", { headers })).json();
+  assert.deepEqual(result.discovery[0], {
+    theme: "first-car", impressions: 1, clicks: 1, pickImpressions: 1, pickClicks: 2, receipts: 1,
+  });
+  assert.deepEqual(result.discovery.map(row => row.receipts), [1, 0, 0]);
 });
