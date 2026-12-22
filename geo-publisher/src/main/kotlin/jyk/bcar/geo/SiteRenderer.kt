@@ -26,18 +26,20 @@ internal class SiteRenderer(
         publicSite -> SITE_NAME
         else -> "공개 검토본"
     }
-    private val featured = if (catalog.sample) {
-        catalog.listings.firstOrNull { it.id == "p4c8w2" }
-    } else {
-        catalog.listings.firstOrNull { it.photos.isNotEmpty() }
+    private val homeSelection by lazy {
+        if (publicSite) selectPublicHome(catalog.listings) else previewHome()
     }
     private val paged = catalog.listings.size > INVENTORY_PAGE_SIZE
     private val inventoryCount = number(catalog.listings.size)
     private val dealer = if (publicSite) catalog.business["name"]?.takeIf { it.isNotBlank() } ?: "BCAR" else "BCAR"
     private val consultDisabled = if (catalog.listings.isEmpty()) " disabled" else ""
 
-    // Keep the hero separate. Prefer a mix of models, then fill any remaining places in catalog order.
-    private fun homeListings(): List<PublicListing> {
+    private fun previewHome(): HomeSelection {
+        val featured = if (catalog.sample) {
+            catalog.listings.firstOrNull { it.id == "p4c8w2" }
+        } else {
+            catalog.listings.firstOrNull { it.photos.isNotEmpty() }
+        }
         val others = catalog.listings.filterNot { it.id == featured?.id }
         val names = mutableSetOf<String>()
         featured?.let { names.add(it.name) }
@@ -46,7 +48,8 @@ internal class SiteRenderer(
             .filter { names.add(it.name) }
             .take(HOME_CARD_COUNT)
             .toList()
-        return (variety.asSequence() + others.asSequence()).distinctBy { it.id }.take(HOME_CARD_COUNT).toList()
+        val cards = (variety.asSequence() + others.asSequence()).distinctBy { it.id }.take(HOME_CARD_COUNT).toList()
+        return HomeSelection(featured, cards)
     }
 
     fun home(): String {
@@ -56,9 +59,8 @@ internal class SiteRenderer(
             "home",
             base,
             mapOf(
-                "siteName" to SITE_NAME,
                 "homeFeature" to homeFeature(base),
-                "cards" to cards(homeListings(), base, home = true),
+                "cards" to cards(homeSelection.cards, base, home = true),
                 "total" to inventoryCount,
                 "allListings" to if (catalog.listings.size > HOME_CARD_COUNT) {
                     """<a class="btn secondary home-all" href="${base}cars/#inventory">전체 매물 보기</a>"""
@@ -265,9 +267,9 @@ internal class SiteRenderer(
             }.joinToString("\n")
 
     private fun homeFeature(base: String): String {
-        val listing = featured ?: catalog.listings.firstOrNull() ?: return ""
+        val listing = homeSelection.featured ?: return ""
         val name = escape(listing.name)
-        val image = if (catalog.sample && listing == featured) {
+        val image = if (catalog.sample) {
             "<img class=\"vehicle-photo vehicle-image\" src=\"${base}assets/hero.webp\" alt=\"$name\" width=\"1536\" height=\"1024\" fetchpriority=\"high\">"
         } else {
             primaryPhoto(listing, base)
@@ -487,7 +489,6 @@ internal class SiteRenderer(
     private fun number(value: Int): String = NumberFormat.getIntegerInstance(Locale.KOREA).format(value)
 
     private companion object {
-        const val HOME_CARD_COUNT = 12
         const val SITE_NAME = "BCAR 중고차"
         const val SITE_LOCALITY = "수원"
         val consultSearch =

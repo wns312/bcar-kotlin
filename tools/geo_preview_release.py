@@ -255,7 +255,8 @@ def publish(
     # Resolve shared assets straight from the current release, without loading
     # a large photo partition for each request. Keep routes for older readers.
     common = ("index.html", "cars/index.html", "cars/catalog.json", "styles.css", "app.js",
-              "assets/pretendard.woff2", "admin/index.html", "admin.css", "admin.js", "_geo-listings.json")
+              "assets/pretendard.woff2", "assets/bcar-heading.woff2",
+              "admin/index.html", "admin.css", "admin.js", "_geo-listings.json")
     entrypoints = {}
     for name in (*common, *sorted(hot_paths)):
         partition = buckets.get(digest(name.encode())[:2], {})

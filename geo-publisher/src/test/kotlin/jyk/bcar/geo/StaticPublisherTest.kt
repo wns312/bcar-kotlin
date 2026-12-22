@@ -176,8 +176,11 @@ class StaticPublisherTest {
         val catalog = CatalogProjector().project(CatalogInput(site.copy(business = business), listOf(approved.copy(modelYear = 2023))))
         val renderer = SiteRenderer(catalog, jacksonObjectMapper(), publicSite = true)
         val home = Jsoup.parse(renderer.home())
-        assertEquals("BCAR 중고차", home.select("#home-title").text())
-        assertEquals("가격은 바로 보고, 상담은 원할 때만.", home.select(".home-copy p").text())
+        assertEquals("가격은 바로 보고 상담은 원할 때만.", home.select("#home-title").text())
+        assertEquals(1, home.select("#home-title br").size)
+        assertEquals("중고차 매물 보기", home.select(".home-actions a").text())
+        assertEquals("./cars/", home.select(".home-actions a").attr("href"))
+        assertTrue(home.select(".home-copy p").isEmpty())
         assertEquals("전체 1대", home.select(".home-listings-heading .sample").text())
         assertFalse("수원" in home.select(".home-copy").text())
         assertEquals("BCAR 중고차 매매 | 수원 더베스트자동차 <수원>", home.title())
@@ -242,6 +245,58 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `the hero prefers a qualified direct sale and falls back to an attractive brokered car`() {
+        val base = CatalogProjector().project(CatalogInput(site, listOf(approved))).listings.single()
+        val direct = base.copy(
+            seller = mapOf("trade" to "직접매도"),
+            photos = List(8) { base.photos.single().copy(file = "photo$it.jpg") },
+            accidentStatus = AccidentStatus.NO_ACCIDENT,
+            hasMortgage = false,
+            hasSeizure = false,
+        )
+        val brokered = direct.copy(
+            id = "car001",
+            seller = mapOf("trade" to "매매알선", "ownerDealer" to "다른상사"),
+            mileageKm = 10000,
+            modelYear = 2025,
+        )
+        val home = selectPublicHome(listOf(brokered, direct))
+        assertEquals(direct, home.featured)
+        assertEquals(listOf(brokered), home.cards)
+        for (poor in listOf(
+            direct.copy(accidentStatus = AccidentStatus.UNKNOWN),
+            direct.copy(hasMortgage = true),
+            direct.copy(hasSeizure = true),
+            direct.copy(photos = direct.photos.take(7)),
+            direct.copy(modelYear = 2015),
+            direct.copy(mileageKm = 120001),
+        )) {
+            assertEquals(brokered, selectPublicHome(listOf(poor, brokered)).featured)
+        }
+        assertEquals(brokered, selectPublicHome(listOf(brokered)).featured)
+        assertEquals(null, selectPublicHome(listOf(base, direct.copy(photos = emptyList()))).featured)
+    }
+
+    @Test
+    fun `home interleaves both sources without repeating vehicles and fills from remaining stock`() {
+        val base = CatalogProjector().project(CatalogInput(site, listOf(approved))).listings.single()
+        val cars = List(24) { index ->
+            base.copy(
+                id = "car" + index.toString().padStart(3, '0'),
+                registrationNumber = "12가" + (1000 + index),
+                model = "세단$index",
+                seller = if (index < 8) mapOf("trade" to "직접매도") else mapOf("trade" to "매매알선", "ownerDealer" to "다른상사"),
+            )
+        }
+        val home = selectPublicHome(cars + cars.first().copy(id = "dup001"))
+        assertEquals(List(12) { if (it % 2 == 0) "직접매도" else "매매알선" }, home.cards.map { it.seller["trade"] })
+        assertEquals(13, (listOfNotNull(home.featured) + home.cards).distinctBy { it.registrationNumber }.size)
+        val sparse = selectPublicHome(cars.take(3) + cars.drop(8))
+        assertEquals(12, sparse.cards.size)
+        assertEquals(2, sparse.cards.count { it.seller["trade"] == "직접매도" })
+    }
+
+    @Test
     fun `home features twelve different listings without personalized history and cards use prebuilt thumbnails`() {
         val listings = (1..32).map { index ->
             val file = index.toString().padStart(64, '0') + ".jpg"
@@ -249,7 +304,7 @@ class StaticPublisherTest {
                 publicId = "car" + index.toString().padStart(3, '0'),
                 modelYear = 2023,
                 presentationNumber = "제시-$index",
-                registrationNumber = "12가3456",
+                registrationNumber = "12가" + (1000 + index),
                 disclosureCheckedAt = "2026-12-18T16:00:00Z",
                 options = listOf("열선"),
                 hasSeizure = false,
