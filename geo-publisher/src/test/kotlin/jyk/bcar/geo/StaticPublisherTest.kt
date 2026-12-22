@@ -309,7 +309,7 @@ class StaticPublisherTest {
         val unknown = listOf(raw, direct).map { it.copy(model = "모닝") }
         val empty = CatalogProjector().project(CatalogInput(site, unknown))
         assertEquals(
-            raw.publicId,
+            direct.publicId,
             selectThemes(empty.listings)
                 .single()
                 .picks
@@ -319,7 +319,7 @@ class StaticPublisherTest {
     }
 
     @Test
-    fun `direct priority requires a top score and a comparable vehicle without a source quota`() {
+    fun `direct priority breaks ties before the cutoff and never overrides score or eligibility`() {
         val base = CatalogProjector().project(CatalogInput(site, listOf(approved))).listings.single()
         val best = base.copy(
             id = "car001",
@@ -341,13 +341,12 @@ class StaticPublisherTest {
 
         fun first(other: PublicListing) = selectThemes(listOf(best, other)).single().picks.first()
         assertEquals(direct, first(direct))
+        val different = direct.copy(model = "레이", trim = "", fuel = "LPG", modelYear = 2019, priceManwon = 750, mileageKm = 50000)
+        assertEquals(different, first(different))
         for (other in listOf(
-            direct.copy(priceManwon = 731),
-            direct.copy(modelYear = 2020),
-            direct.copy(mileageKm = 45001),
-            direct.copy(trim = "스탠다드"),
-            direct.copy(fuel = "LPG"),
-            direct.copy(model = "레이"),
+            direct.copy(priceManwon = 751),
+            direct.copy(modelYear = 2018),
+            direct.copy(mileageKm = 50001),
             direct.copy(photos = emptyList()),
             direct.copy(hasSeizure = true),
             direct.copy(hasMortgage = true),
@@ -355,12 +354,16 @@ class StaticPublisherTest {
         )) {
             assertEquals(best, first(other))
         }
-        val expensive = best.copy(priceManwon = 700)
-        assertEquals(expensive, selectThemes(listOf(expensive, direct.copy(priceManwon = 751))).single().picks.first())
         val brokers = List(9) { best.copy(id = "car10$it", registrationNumber = "12가200$it") }
-        assertEquals(brokers.take(6), selectThemes(brokers + direct).single().picks)
-        val groups = selectThemes(brokers + brokers.first().copy(id = "dup001") + direct.copy(trim = "다른 트림"))
-        assertEquals(brokers.take(6), groups.single().picks)
+        val lower = direct.copy(priceManwon = 751)
+        assertEquals(brokers.take(6), selectThemes(brokers + lower).single().picks)
+        val groups = selectThemes(brokers + brokers.first().copy(id = "dup001") + different)
+        assertEquals(listOf(different) + brokers.take(5), groups.single().picks)
+        val cutoff = brokers.take(5) + brokers.drop(5).map { it.copy(priceManwon = 751) }
+        assertEquals(brokers.take(5) + lower, selectThemes(cutoff.reversed() + lower).single().picks)
+        val newer = different.copy(id = "car003", modelYear = 2022)
+        val cheaper = newer.copy(id = "car004", priceManwon = 720)
+        assertEquals(listOf(cheaper, newer, different, best), selectThemes(listOf(best, different, newer, cheaper)).single().picks)
         assertEquals(6, homeRounds(groups + groups).flatten().size)
     }
 
@@ -415,10 +418,10 @@ class StaticPublisherTest {
         val page = Jsoup.parse(output.resolve("cars/themes/weekend-suv/index.html").readText())
         for (document in listOf(home, page)) {
             val summary = document.select(".pick-explanation > div > p").text()
-            assertTrue("각 1점" in summary && "압류·저당" in summary && "자사 매물" in summary)
+            assertTrue("각 1점" in summary && "압류·저당" in summary && "동점이면 자사 매물을 우선해요." in summary)
             val rules = document.select(".pick-explanation details").single()
             assertFalse(rules.hasAttr("open"))
-            assertTrue("1,500만 원 이하" in rules.text() && "2만 5천 km" in rules.text())
+            assertTrue("1,500만 원 이하" in rules.text() && "최신 연식, 낮은 가격" in rules.text())
         }
         val url = "https://example.test/catalog/cars/themes/weekend-suv/"
         assertEquals(url, page.select("link[rel=canonical]").attr("href"))

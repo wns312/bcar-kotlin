@@ -119,22 +119,6 @@ internal data class ThemeSelection(
     val picks: List<PublicListing>,
 )
 
-// Never add points for dealer identity. Compare to the unboosted leader once, not pairwise
-// in the comparator: pairwise tolerances would make the ordering non-transitive.
-private fun PublicListing.canLeadInsteadOf(leader: PublicListing): Boolean =
-    seller["trade"] == "직접매도" &&
-        leader.seller["trade"] == "매매알선" &&
-        name == leader.name &&
-        trim.isNotBlank() &&
-        trim == leader.trim &&
-        body == leader.body &&
-        fuel == leader.fuel &&
-        modelYear != null &&
-        leader.modelYear != null &&
-        kotlin.math.abs(modelYear - leader.modelYear) <= 1 &&
-        kotlin.math.abs(salePrice - leader.salePrice) <= 100 &&
-        kotlin.math.abs(mileageKm - leader.mileageKm) <= 25_000
-
 internal fun selectThemes(listings: List<PublicListing>): List<ThemeSelection> = Theme.entries.mapNotNull { theme ->
     val matches = listings.filter(theme::matches)
     if (matches.isEmpty()) return@mapNotNull null
@@ -145,6 +129,8 @@ internal fun selectThemes(listings: List<PublicListing>): List<ThemeSelection> =
         .map { it to theme.score(it) }
         .sortedWith(
             compareByDescending<Pair<PublicListing, Int>> { it.second }
+                // Prefer verified direct stock only within the same score, before selecting six.
+                .thenByDescending { it.first.seller["trade"] == "직접매도" }
                 .thenByDescending { it.first.modelYear }
                 .thenBy { it.first.salePrice }
                 .thenBy { it.first.id },
@@ -152,12 +138,7 @@ internal fun selectThemes(listings: List<PublicListing>): List<ThemeSelection> =
         // Membership stays the same when the user switches to an explicit sort.
         .take(THEME_PICK_COUNT)
         .toList()
-    val leader = ranked.firstOrNull()
-    val priority = leader?.let { (car, score) ->
-        ranked.firstOrNull { it.second == score && it.first.canLeadInsteadOf(car) }
-    }
-    val selected = if (priority == null) ranked else listOf(priority) + (ranked - priority)
-    ThemeSelection(theme, matches.size, selected.map { it.first })
+    ThemeSelection(theme, matches.size, ranked.map { it.first })
 }
 
 internal fun homeRounds(themes: List<ThemeSelection>): List<List<Pair<Theme, PublicListing>>> {

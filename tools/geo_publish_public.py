@@ -141,6 +141,18 @@ def trade_details(detail, business_name):
     return {}
 
 
+def listing_trade(vehicle, business_name):
+    """Resolve the advertiser's trade without changing the mirror's trade or approval source."""
+    detail = vehicle.get("detail") or {}
+    if detail.get("ownDealer") is None:
+        return trade_details(detail, business_name)
+    # The Best confirmed that stock matched by both the draft and selling dealer is sold
+    # directly. Never carry a stale marker across a transfer or advertiser change.
+    if detail["ownDealer"] == "".join(business_name.split()) and own_dealer_match(vehicle, business_name):
+        return {"trade": "직접매도"}
+    return {}
+
+
 def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None, *,
                     preview=None, cached=None, sellers=None, business=None):
     vehicles, pointers, photos, reports = inventory
@@ -172,7 +184,7 @@ def prepare_catalog(inventory, approvals, read_object, assets, salt, groups=None
         if listing is None:
             return None
         detail = vehicle["detail"]
-        listing["seller"] = trade_details(detail, profile["name"])
+        listing["seller"] = listing_trade(vehicle, profile["name"])
         if not listing["seller"]:
             return missing_trade
         presentation = detail.get("presentationNumber")
@@ -250,7 +262,7 @@ def apply_discovery_prices(client, bucket, catalog):
 
 
 def direct_sale_counts(vehicles, catalog, published):
-    """Summarize home inventory in a dry run without logging plates, IDs or dealer names."""
+    """Summarize the final inventory without logging plates, IDs or dealer names."""
     business = catalog["site"]["business"]["name"]
     direct = [
         row["detail"] for row in vehicles.values()
@@ -287,7 +299,7 @@ def dealer_source_counts(vehicles, business):
         row["active"] += 1
         dealer = "".join(str(detail.get("sellingDealer") or "").split())
         matches = bool(name) and dealer == name
-        if detail.get("ownDealer") == name and own_dealer_match(vehicle, business):
+        if detail.get("ownDealer") and listing_trade(vehicle, business):
             row["collected_own"] += 1
         if detail.get("tradeType") == "직접매도":
             row["direct"] += 1
@@ -406,9 +418,9 @@ def publish_inventory(options, client, bucket):
         if viewers != expected_viewers:
             raise ValueError("Every public listing must have exactly one verified ZIP viewer")
         reports = len(viewers)
+        print("GEO home inventory:", direct_sale_counts(inventory[0], catalog, published), flush=True)
         if dry_run:
             check_approvals()
-            print("GEO home inventory:", direct_sale_counts(inventory[0], catalog, published))
             print("GEO dealer sources:", dealer_source_counts(inventory[0], catalog["site"]["business"]["name"]))
             before = (previous.pointer or {}).get("listingCount", 0)
             print(f"Dry run: {before} current, {listing_count} eligible, {reports} ZIP viewers. No changes published.")

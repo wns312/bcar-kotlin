@@ -17,7 +17,7 @@ from geo_attach_inspection_archives import REPORT, SNAPSHOT
 from geo_approval_candidates import approved_group_members, prepare_candidates
 from geo_preview_release import POINTER, PREFIX as PREVIEW, Release, current_release, digest, fingerprint, publish, switch_release
 from geo_publish_public import (
-    APPROVALS, NUMBER_FILE, PREFIX, apply_discovery_prices, dealer_source_counts, direct_sale_counts, listing_numbers, prepare_catalog, publish_inventory, read_approvals, trade_details,
+    APPROVALS, NUMBER_FILE, PREFIX, apply_discovery_prices, dealer_source_counts, direct_sale_counts, listing_numbers, listing_trade, prepare_catalog, publish_inventory, read_approvals, trade_details,
 )
 from geo_refresh_preview import public_listing_id, report_renderer_digest, report_view, stage_reused_reports
 from test_geo_refresh_preview import Bucket, car
@@ -203,11 +203,18 @@ class PublicLaunchTest(unittest.TestCase):
             return dealer_source_counts({1: current}, "더베스트자동차").get("unattributed", {}).get("collected_own", 0)
 
         self.assertEqual(1, count(vehicle))
+        self.assertEqual({"trade": "직접매도"}, listing_trade(vehicle, "더베스트자동차"))
+        self.assertEqual({}, listing_trade(vehicle, "다른상사"))
+        self.assertEqual("매매알선", vehicle["detail"]["tradeType"])
         for change in (dict(isActive=False), dict(agency="더베스트자동차2"), dict(detailPageNum="98765432")):
-            self.assertEqual(0, count(dict(vehicle, **change)))
-        for change in (dict(tradeType=None), dict(presentationNumber="-"), dict(ownDealer=None), dict(sellingDealer="타사")):
-            self.assertEqual(0, count(dict(vehicle, detail=dict(vehicle["detail"], **change))))
-        self.assertEqual({}, trade_details(vehicle["detail"], "더베스트자동차"))
+            current = dict(vehicle, **change)
+            self.assertEqual(0, count(current))
+            self.assertEqual({}, listing_trade(current, "더베스트자동차"))
+        for change in (dict(tradeType=None), dict(presentationNumber="-"), dict(ownDealer=None),
+                       dict(ownDealer="다른상사"), dict(sellingDealer="타사"), dict(registerNumber="2")):
+            current = dict(vehicle, detail=dict(vehicle["detail"], **change))
+            self.assertEqual(0, count(current))
+            self.assertEqual({}, listing_trade(current, "더베스트자동차"))
 
     def test_missing_business_details_stop_publication(self):
         for key in ("name", "address", "phone", "association", "associationAddress", "associationPhone", "agent", "card"):
@@ -297,6 +304,12 @@ class PublicLaunchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             assets = Path(directory)
             self.assertEqual(1, len(prepare_catalog(inventory("1" * 64), {}, read, assets, salt, grants)["listings"]))
+            vehicle.update(agency="더베스트자동차")
+            vehicle["detail"].update(tradeType="매매알선", registerNumber="333", ownDealer="더베스트자동차")
+            own, = prepare_catalog(inventory("1" * 64), {}, read, assets, salt, grants)["listings"]
+            self.assertEqual({"trade": "직접매도"}, own["seller"])
+            self.assertEqual(listing["publicId"], own["publicId"])
+            self.assertEqual("매매알선", vehicle["detail"]["tradeType"])
             listing["photos"] = [{"file": "2" * 64 + ".jpg"}]
             prepare_candidates(bucket, "private", [listing], groups)
             self.assertEqual([], prepare_catalog(inventory("2" * 64), {}, read, assets, salt, grants)["listings"])
@@ -305,6 +318,9 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual([], prepare_catalog(inventory("1" * 64), revoked, read, assets, salt, grants)["listings"])
             vehicle["detail"]["sourceKey"] = "carmodoo:no1-kcar"
             self.assertEqual([], prepare_catalog(inventory("1" * 64), {}, read, assets, salt, grants)["listings"])
+            mirror_grants = {"carmodoo:no1-kcar": grants["thebestcar"]}
+            mirror, = prepare_catalog(inventory("1" * 64), {}, read, assets, salt, mirror_grants)["listings"]
+            self.assertEqual(own["seller"], mirror["seller"])
 
     @patch("geo_publish_public.report_view", side_effect=verified_view)
     def test_auto_publication_tracks_photo_review_and_honors_withdrawals(self, _view):
@@ -532,7 +548,7 @@ class PublicLaunchTest(unittest.TestCase):
             preview.write_text("pinned detail")
             publish(storage, "private", Path(directory), report_routes={held_viewer: "c" * 64})
         catalog = {"site": {"business": business}, "reusedInspectionViews": ids[1:], "listings": [
-            {"publicId": key, "manufacturer": "기아", "priceManwon": 960,
+            {"publicId": key, "manufacturer": "기아", "priceManwon": 960, "seller": {"trade": "직접매도"},
              "photos": [{"file": photo, "approvedForPublicDisplay": True}]} for key, photo in zip(ids, photos)
         ]}
 
