@@ -351,7 +351,7 @@ test("production routes use only the approved release and restrict admin access"
     const candidates = await production.dispatchFetch(approvalPath, { headers: adminHeaders });
     const [candidate] = (await candidates.json() as { candidates: { approved: boolean; saleManwon: number }[] }).candidates;
     assert.equal(candidate.approved, false);
-    assert.equal(candidate.saleManwon, 740);
+    assert.equal(candidate.saleManwon, 700);
     assert.equal((await approval({confirmed: false})).status, 400);
     assert.equal((await approval({revision: hidden})).status, 409);
     assert.equal((await approval({scope: "listings", page: 0, ids: ["v" + "b".repeat(21)]})).status, 409);
@@ -1076,8 +1076,8 @@ test("saving margins changes existing HTML, offers, search and pagination withou
       for (const page of ["/cars/test001/", "/cars/test001/index.html"]) {
         const html = await (await app.dispatchFetch(host + page)).text();
         assert.ok(html.includes('class="detail-price">' + prices[1].toLocaleString("ko-KR") + "<small>만 원</small>"), html);
-        assert.ok(html.includes('"price":' + prices[1] * 10000 + ','));
-        assert.ok(!html.includes("20000000") && !html.includes("<예시>"));
+        assert.deepEqual([...html.matchAll(/"price":(\d+)/g)].map(m => Number(m[1])), [prices[1] * 10000]);
+        assert.ok(!html.includes("<예시>"));
       }
       for (const page of ["/cars/catalog.json", "/cars/pages/2.json", "/cars/themes/first-car/catalog.json"]) {
         const result = await app.dispatchFetch(host + page);
@@ -1097,13 +1097,14 @@ test("saving margins changes existing HTML, offers, search and pagination withou
     assert.equal(canonical.status, 200);
     assert.equal(canonical.headers.get("X-Robots-Tag"), null);
     const visible = await canonical.text();
-    assert.ok(visible.includes('data-price="2040"') && visible.includes('data-price="2060"') && visible.includes("2대"));
-    assert.ok(!visible.includes("data-margin-version") && !visible.includes("2,000"));
+    assert.equal(visible.match(/data-price="2000"/g)?.length, 2);
+    assert.equal(visible.match(/class="price">2,000</g)?.length, 2);
+    assert.ok(visible.includes("2대") && !visible.includes("data-margin-version"));
     assert.equal((await app.dispatchFetch(theme + "index.html")).status, 404);
     assert.equal((await app.dispatchFetch(host + "/_geo-themes/first-car/index.html")).status, 404);
     assert.equal((await app.dispatchFetch(host + "/cars/themes/not-a-theme/")).status, 404);
     assert.equal((await app.dispatchFetch(theme.slice(0, -1), { redirect: "manual" })).status, 308);
-    await check([2040, 2060, 2061, 5060, 5061, 10060, 10001, 1240]);
+    await check(rows.map(row => row.price));
     assert.equal((await save(bands, null, "https://foreign.test")).status, 403);
     for (const bad of [{domestic: -1}, {imported: 0.1}, {domestic: "3"}, {maxPrice: 5000}, {maxPrice: 0}]) {
       assert.equal((await save([{ ...bands[0], ...bad }, ...bands.slice(1)], null)).status, 400);
@@ -1118,6 +1119,7 @@ test("saving margins changes existing HTML, offers, search and pagination withou
     await check([2000, 2075, 2066, 5030, 5031, 10080, 10001, 1200]);
     const editedVersion = (await read()).editVersion;
     assert.equal((await save(bands, editedVersion)).status, 200);
+    await check(rows.map(row => row.price));
     assert.equal((await save(edited, editedVersion)).status, 409);
     assert.equal(await (await bucket.get(prefix + "current.json"))!.text(), pointer);
     assert.equal(await bucket.get("geo-public/approvals.json"), null);
@@ -1182,7 +1184,7 @@ test("admin detail uses time-specific private history and only that listing's ph
   assert.doesNotMatch(html,/<iframe/);
   assert.doesNotMatch(await (await read(endpoint)).text(),/이전 상사/);
   assert.match(html,/공개 종료/);
-  assert.match(html,/2,060/);
+  assert.match(html,/2,000/);
   assert.match(html,/photo=0/);
   assert.doesNotMatch(html,/수정 정보|2,400|<script|구매 상담|<dialog|src="..\/..\/photos/);
   assert.match(await (await read(endpoint + "&at=2000")).text(),/수정 정보/);

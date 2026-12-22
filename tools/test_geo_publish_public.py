@@ -115,7 +115,7 @@ class PublicLaunchTest(unittest.TestCase):
         ]}
         apply_discovery_prices(bucket, "objects", catalog)
         self.assertEqual(catalog["site"]["marginVersion"], "default")
-        self.assertEqual([r["sellingPriceManwon"] for r in catalog["listings"]], [1000, 2060, 10001])
+        self.assertEqual([r["sellingPriceManwon"] for r in catalog["listings"]], [960, 2000, 10001])
         key = "geo-public/margins.json"
         bands = [{"maxPrice": n, "domestic": 45, "imported": 70} for n in (1000, 3000, 5000)]
         bucket.objects[key] = json.dumps({"version": 1, "bands": bands}).encode()

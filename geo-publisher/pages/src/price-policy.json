@@ -2,18 +2,18 @@
   "bands": [
     {
       "maxPrice": 2000,
-      "domestic": 40,
-      "imported": 60
+      "domestic": 0,
+      "imported": 0
     },
     {
       "maxPrice": 5000,
-      "domestic": 60,
-      "imported": 60
+      "domestic": 0,
+      "imported": 0
     },
     {
       "maxPrice": 10000,
-      "domestic": 60,
-      "imported": 60
+      "domestic": 0,
+      "imported": 0
     }
   ],
   "imported": [

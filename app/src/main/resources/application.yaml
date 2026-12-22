@@ -35,14 +35,14 @@ upload:
   # 가격이 max-price 이하인 첫 구간의 마진을 얹어 올린다
   margins:
     - max-price: 2000
-      domestic: 40
-      imported: 60
+      domestic: 0
+      imported: 0
     - max-price: 5000
-      domestic: 60
-      imported: 60
+      domestic: 0
+      imported: 0
     - max-price: 10000
-      domestic: 60
-      imported: 60
+      domestic: 0
+      imported: 0
 
 assign:
   ratio:
