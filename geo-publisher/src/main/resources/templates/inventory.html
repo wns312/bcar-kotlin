@@ -45,21 +45,44 @@
   <div class="trim-actions"><button type="button" class="btn primary" id="trim-apply"></button></div>
 </dialog>
 </div>
-<div class="wrap inventory"><div class="inventory-heading"><h2><span id="list-title">전체 매물</span><span class="inventory-count" id="count">{{count}}대</span></h2><label class="sort"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h15M4 12h10M4 18h5"/></svg><span class="sr-only">매물 정렬</span><select id="sort"><option value="recent">기본순</option><option value="price">가격 낮은 순</option><option value="km">주행거리 짧은 순</option></select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></label></div>
-<p class="saved-help" hidden>관심 매물과 저장 당시 가격은 이 브라우저에만 남아요.</p>
+<div class="wrap inventory">
+<div id="saved-toolbar" hidden>
+  <div class="saved-heading"><h2>관심 매물</h2><button type="button" id="compare-start" hidden>비교하기</button></div>
+  <div id="saved-filters"></div>
+</div>
+<div class="inventory-heading"><h2><span id="list-title">전체 매물</span><span class="inventory-count" id="count">{{count}}대</span></h2><label class="sort"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h15M4 12h10M4 18h5"/></svg><span class="sr-only">매물 정렬</span><select id="sort"><option value="recent">기본순</option><option value="price">가격 낮은 순</option><option value="km">주행거리 짧은 순</option></select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></label></div>
 <div id="inventory-loading" role="status" hidden><span class="sr-only">매물 검색 중</span></div>
 <p id="inventory-feedback" role="status" hidden></p>
+<dialog id="saved-filter" aria-labelledby="saved-filter-title"></dialog>
 <div id="compare-bar" hidden>
-<span role="status" id="compare-status">2~3대를 선택해 주세요</span>
-<button type="button" id="compare-clear" hidden>선택 해제</button>
-<button type="button" id="compare-open" class="btn primary" aria-haspopup="dialog" aria-controls="compare-dialog" disabled>비교하기</button>
+  <div class="wrap"><div id="compare-picks" role="group" aria-label="비교할 매물"></div>
+  <span role="status" id="compare-status" class="sr-only"></span>
+  <button type="button" id="compare-open" aria-haspopup="dialog" aria-controls="compare-dialog" disabled>2~3대 선택</button></div>
 </div>
 <dialog id="compare-dialog" aria-labelledby="compare-title">
-<div class="compare-heading"><h2 id="compare-title">관심 매물 비교</h2>
-<button class="dialog-close" type="button" aria-label="비교 닫기" data-close><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
-<table aria-labelledby="compare-title"></table>
+  <div class="compare-inner">
+    <div class="compare-head">
+      <div class="compare-heading">
+        <button class="compare-back" type="button" aria-label="선택 변경" data-close autofocus><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 4-8 8 8 8"/></svg></button>
+        <h2 id="compare-title">매물 비교</h2>
+        <button id="compare-diff" type="button" role="switch" aria-checked="false">다른 항목만<span></span></button>
+      </div>
+      <div id="compare-products"></div>
+      <nav id="compare-tabs" aria-label="비교 항목">
+        <button type="button" data-group="all" aria-pressed="true">전체</button>
+        <button type="button" data-group="basic" aria-pressed="false">기본 정보</button>
+        <button type="button" data-group="history" aria-pressed="false">사고·수리</button>
+        <button type="button" data-group="lien" aria-pressed="false">압류·저당</button>
+        <button type="button" data-group="options" aria-pressed="false">옵션</button>
+      </nav>
+    </div>
+    <div id="compare-feedback" role="status"></div>
+    <div id="compare-groups"></div>
+  </div>
 </dialog>
 <div class="grid" id="cards">{{cards}}</div>
 <div id="origin-cards" hidden>{{originCards}}</div>
 <nav id="pagination" aria-label="매물 페이지" hidden></nav>
-<div id="empty" class="empty"{{initialEmpty}}><div class="empty-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.1 15.1 5 5"/></svg></div><h3 id="empty-title">공개된 매물이 없어요</h3><p id="empty-desc"></p><a id="empty-reset" href="{{base}}cars/#inventory" class="btn secondary">전체 매물 보기 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></a></div><p class="sr-only" id="results-status" aria-live="polite"></p></div></section></main>
+<div id="empty" class="empty"{{initialEmpty}}><div class="empty-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.1 15.1 5 5"/></svg></div><h3 id="empty-title">공개된 매물이 없어요</h3><p id="empty-desc"></p><a id="empty-reset" href="{{base}}cars/#inventory" class="btn secondary">전체 매물 보기 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></a></div>
+<p class="saved-help" hidden>관심 매물과 저장 당시 가격은 이 브라우저에만 남아요.</p>
+<p class="sr-only" id="results-status" aria-live="polite"></p></div></section></main>

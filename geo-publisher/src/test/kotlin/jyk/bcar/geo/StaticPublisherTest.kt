@@ -205,9 +205,14 @@ class StaticPublisherTest {
         assertTrue(home.select("#compare-bar, #compare-dialog").isEmpty())
         assertTrue(inventory.select("#compare-bar[hidden] #compare-open[disabled]").isNotEmpty())
         val dialog = inventory.getElementById(inventory.select("#compare-open").attr("aria-controls"))!!
-        assertEquals("관심 매물 비교", inventory.getElementById(dialog.attr("aria-labelledby"))!!.text())
-        val comparison = dialog.select("table").single()
-        assertTrue(comparison.children().isEmpty())
+        assertEquals("매물 비교", inventory.getElementById(dialog.attr("aria-labelledby"))!!.text())
+        assertTrue(inventory.select("#saved-toolbar[hidden] #compare-start[hidden]").isNotEmpty())
+        assertTrue(inventory.select("[data-compare]").isEmpty())
+        assertEquals(5, dialog.select("#compare-tabs [data-group]").size)
+        assertTrue(dialog.select("#compare-products, #compare-groups").all { it.children().isEmpty() })
+        assertTrue(inventory.select("script[src*=saved.js][defer]").isNotEmpty())
+        assertTrue(inventory.select("link[href*=saved.css]").isNotEmpty())
+        assertTrue(home.select("script[src*=saved.js], link[href*=saved.css]").isEmpty())
         assertTrue(dialog.select("button[data-close]").isNotEmpty())
     }
 
@@ -318,6 +323,8 @@ class StaticPublisherTest {
         assertEquals(1, document.select("#origin-cards[hidden] [data-car]").size)
         assertTrue(document.select("#origin-cards img[src]").isEmpty())
         assertEquals("1", document.select("#make [value=BMW]").attr("data-count"))
+        assertTrue(output.resolve("assets/saved.js").exists())
+        assertTrue(output.resolve("assets/saved.css").exists())
         assertTrue(output.resolve("assets/makes/bmw.png").exists())
         assertTrue("data-inventory-size=\"49\"" in inventory && "id=\"pagination\"" in inventory)
         assertFalse("car049" in home || "hidden1" in inventory)
@@ -485,6 +492,7 @@ class StaticPublisherTest {
         assertEquals(8, cards.size)
         assertEquals(listOf("car001", "suv001"), cards.take(2).map { it.attr("data-car") })
         assertEquals(4, home.select(".pick-grid[hidden] img[data-src]").size)
+        assertEquals("다른 추천 매물 보기 1 / 2", home.select("button.pick-more").text())
         assertEquals(
             12,
             home

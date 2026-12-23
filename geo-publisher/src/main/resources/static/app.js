@@ -443,116 +443,6 @@
     return card;
   }
 
-  // Keep comparison separate from favorites and preserve picks across filters and pages.
-  const comparison = new Map();
-  const compareBar = select('#compare-bar');
-  const compareDialog = select('#compare-dialog');
-  const compareOpen = select('#compare-open');
-  const compareClear = select('#compare-clear');
-
-  function paintComparison() {
-    const count = comparison.size;
-    compareClear.hidden = !count;
-    compareOpen.disabled = count < 2;
-    select('#compare-status').textContent = !count ? '2~3대를 선택해 주세요'
-      : count === 1 ? '1대 더 선택해 주세요' : count + '대 선택 중';
-    for (const button of selectAll('[data-compare]')) {
-      const selected = comparison.has(button.dataset.compare);
-      button.setAttribute('aria-pressed', String(selected));
-      button.disabled = !selected && count >= 3;
-      button.textContent = selected ? '비교 선택됨' : '비교 선택';
-    }
-  }
-
-  function syncComparison(available) {
-    if (!compareBar || (compareBar.hidden && available.size < 2)) return;
-    for (const id of comparison.keys()) {
-      if (!available.has(id)) {
-        comparison.delete(id);
-        compareDialog.close();
-      }
-    }
-    compareBar.hidden = available.size < 2;
-    for (const card of selectAll('#cards [data-car]')) {
-      const button = card.querySelector('[data-compare]');
-      if (compareBar.hidden || card.hidden) {
-        button?.remove();
-        continue;
-      }
-      if (button) continue;
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.dataset.compare = card.dataset.car;
-      const label = [card.querySelector('[data-save]').dataset.label, optionNumber(card), '비교 선택'];
-      toggle.setAttribute('aria-label', label.filter(Boolean).join(' '));
-      toggle.addEventListener('click', () => {
-        const id = card.dataset.car;
-        if (comparison.has(id)) comparison.delete(id);
-        else if (comparison.size < 3) comparison.set(id, card);
-        paintComparison();
-      });
-      card.append(toggle);
-    }
-    if (!compareBar.hidden) paintComparison();
-  }
-
-  compareClear?.addEventListener('click', () => {
-    comparison.clear();
-    paintComparison();
-    (select('#cards [data-compare]') || select('#empty-reset')).focus();
-  });
-
-  compareOpen?.addEventListener('click', () => {
-    const cards = [...comparison.values()];
-    if (cards.length < 2) return;
-    const table = compareDialog.querySelector('table');
-    table.replaceChildren();
-    const header = table.createTHead().insertRow();
-    const heading = (row, scope, text) => {
-      const th = document.createElement('th');
-      th.scope = scope;
-      th.textContent = text;
-      row.append(th);
-      return th;
-    };
-    heading(header, 'row', '차량');
-    for (const card of cards) {
-      const th = heading(header, 'col', card.querySelector('h3').textContent);
-      const photo = card.querySelector('.vehicle-photo').cloneNode(true);
-      if (photo.tagName === 'IMG') photo.alt = '';
-      th.prepend(photo);
-      const trim = document.createElement('span');
-      trim.textContent = card.querySelector('.card-trim').textContent;
-      th.append(trim);
-    }
-    const body = table.createTBody();
-    const addRow = (label, render) => {
-      const row = body.insertRow();
-      heading(row, 'row', label);
-      for (const card of cards) row.insertCell().append(render(card.dataset, card));
-    };
-    const minimum = Math.min(...cards.map(card => Number(card.dataset.price)));
-    const money = price => Number(price).toLocaleString('ko-KR') + '만 원';
-    addRow('가격', car => money(car.price));
-    if (cards.some(card => Number(card.dataset.price) !== minimum)) {
-      addRow('가격 차이', car => Number(car.price) === minimum ? '최저가' : '+' + money(car.price - minimum));
-    }
-    addRow('연식', car => car.year ? car.year + '년식' : '미확인');
-    addRow('주행거리', car => Number(car.km).toLocaleString('ko-KR') + 'km');
-    addRow('연료', car => car.fuel || '미확인');
-    addRow('차종', car => car.body || '미확인');
-    addRow('매물번호', (_, card) => optionNumber(card) || '—');
-    addRow('상세', (_, card) => {
-      const link = card.querySelector('.card-link').cloneNode(false);
-      link.className = 'btn secondary';
-      if (optionNumber(card)) link.setAttribute('aria-label', optionNumber(card) + ' ' + link.getAttribute('aria-label'));
-      link.textContent = '상세 보기';
-      return link;
-    });
-    compareDialog.showModal();
-    compareDialog.scrollTop = 0;
-  });
-
   // Use the immutable link written by the publisher for the theme's outer limits.
   // URL options may only narrow these limits, even when someone edits a shared link.
   function themeFacets() {
@@ -904,12 +794,29 @@
     return query;
   }
 
+  // Apply the same constraints to the inventory, the saved filter count and the paged results.
+  function matchesFilters(car, {origin, kind, fuel, normalizedKeyword, budget, year, km}) {
+    return (!origin || origins.get(car.make) === origin)
+      && (!kind || kind === car.body)
+      && (!fuel || fuel === car.fuel)
+      && matchesSearch(car, normalizedKeyword)
+      && (!budget || Number(car.price) <= Number(budget))
+      && (!year || Number(car.year) >= Number(year))
+      && (!km || Number(car.km) <= Number(km));
+  }
+
+  const savedTools = searchForm && window.bcarSaved?.({
+    modelName, origins, normalize, matchesFilters, updateQuery, recordEvent, inventoryBase,
+    detailHash: () => 'list?' + listQuery(params()).toString()
+  });
+
   async function renderInventory() {
     if (!searchForm) return;
     const revision = ++renderRevision;
     if (trimDialog.open) trimDialog.close();
     const query = inventoryParams();
     const savedView = isSavedView();
+    savedTools?.show(savedView);
     const origin = originButtons.find(button => button.dataset.origin === query.get('origin'))?.dataset.origin || '';
     const make = query.get('make') || '';
     const model = make && (query.get('model') || '');
@@ -920,6 +827,9 @@
     const budget = query.get('budget') || '';
     const km = query.get('km') || '';
     const year = query.get('year') || '';
+    const newest = select('#sort option[value="newest"]');
+    if (savedView && !newest) select('#sort').add(new Option('최신 연식순', 'newest'));
+    if (!savedView) newest?.remove();
     const sort = query.get('sort') || 'recent';
     select('#keyword').value = keyword;
     select('#budget').value = budget;
@@ -945,20 +855,14 @@
     for (const field of selectAll('.range-filters select')) {
       field.parentElement.dataset.picked = field.value ? field.selectedOptions[0].text.replace('년식부터', '년식~') : '';
     }
-    const normalizedKeyword = normalize(keyword);
-    const available = new Set();
+    const conditions = {origin, kind, fuel, normalizedKeyword: normalize(keyword), budget, year, km};
+    const available = new Map();
     const matches = car => {
       if (savedView) {
         if (!saved.has(car.car)) return false;
-        available.add(car.car);
+        available.set(car.car, car);
       }
-      return (!origin || origins.get(car.make) === origin)
-        && (!kind || kind === car.body)
-        && (!fuel || fuel === car.fuel)
-        && matchesSearch(car, normalizedKeyword)
-        && (!budget || Number(car.price) <= Number(budget))
-        && (!year || Number(car.year) >= Number(year))
-        && (!km || Number(car.km) <= Number(km));
+      return matchesFilters(car, conditions);
     };
     const matchesModel = car => (!make || car.make === make) && (!model || modelName(car) === model);
     const matchesVehicle = car => matchesModel(car) && (!trims.size || trims.has(car.trim));
@@ -981,7 +885,8 @@
 
     const grid = select('#cards');
     const feedback = select('#inventory-feedback');
-    const sorted = sort === 'price' || sort === 'km';
+    const sorted = sort === 'price' || sort === 'km' || (savedView && sort === 'newest');
+    const bySort = (a, b) => sort === 'newest' ? Number(b.year || 0) - Number(a.year || 0) : Number(a[sort]) - Number(b[sort]);
     const requested = Math.max(1, Math.floor(Number(query.get('page'))) || 1);
     let found;
     let current = 1;
@@ -1013,7 +918,7 @@
         if (revision !== renderRevision) return;
         vehicleChoices(candidates);
         const rows = candidates?.filter(matchesVehicle);
-        if (sorted) rows.sort((a, b) => a[sort] - b[sort]);
+        if (sorted) rows.sort(bySort);
         found = originPage ? availableMakes.reduce((total, entry) => total + entry.count, 0) : rows?.length ?? totalCars;
         const pages = Math.ceil(found / pageSize);
         current = Math.max(1, Math.min(requested, pages));
@@ -1033,7 +938,7 @@
       } else {
         const cards = [...initialCards];
         vehicleChoices(cards.map(card => card.dataset).filter(matches));
-        if (sorted) cards.sort((a, b) => Number(a.dataset[sort]) - Number(b.dataset[sort]));
+        if (sorted) cards.sort((a, b) => bySort(a.dataset, b.dataset));
         found = 0;
         for (const card of cards) {
           card.hidden = !matches(card.dataset) || !matchesVehicle(card.dataset);
@@ -1043,7 +948,7 @@
       }
     } catch {
       if (revision !== renderRevision) return;
-      syncComparison(new Set());
+      savedTools?.sync(savedView, new Map(), query);
       feedback.hidden = false;
       feedback.textContent = '매물 정보를 가져오지 못했습니다. ';
       const retry = document.createElement('button');
@@ -1060,7 +965,6 @@
     const filters = listQuery(query).toString();
     for (const link of grid.querySelectorAll('.card-link')) link.hash = filters ? 'list?' + filters : '';
     paintPriceChanges(grid, savedView);
-    syncComparison(available);
     feedback.hidden = true;
     grid.hidden = false;
     const label = inventoryCount(found);
@@ -1074,7 +978,17 @@
     select('#empty-desc').textContent = noSaved ? '사진의 하트를 누르면 관심 매물에 저장됩니다.'
       : withdrawn ? '' : '검색어나 조건을 바꿔 보세요.';
     select('#empty-reset').textContent = withdrawn ? '다른 매물 보기' : '전체 매물 보기';
+    const resetSaved = savedView && hasConditions && saved.size > 0;
+    const reset = select('#empty-reset');
+    reset.href = (resetSaved ? '?view=saved' : './') + '#inventory';
+    if (resetSaved) reset.textContent = '필터 초기화';
+    reset.onclick = resetSaved && savedTools ? event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      updateQuery(savedTools.reset(), true);
+    } : null;
     paintNav();
+    savedTools?.sync(savedView, available, query);
     return found;
   }
 
@@ -1226,7 +1140,7 @@
     }
     select('#sort').addEventListener('change', (event) => {
       const value = event.target.value;
-      updateQuery({...searchValues(), sort: value === 'recent' ? '' : value});
+      updateQuery({...(isSavedView() ? {} : searchValues()), sort: value === 'recent' ? '' : value});
       recordEvent('sort_change', undefined, value);
     });
     window.addEventListener('popstate', () => { renderInventory(); recordView(); });

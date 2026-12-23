@@ -16,6 +16,7 @@ import java.util.concurrent.Executors
 import java.util.zip.ZipException
 
 internal const val INVENTORY_PAGE_SIZE = 24
+internal val savedAssets = listOf("assets/saved.css", "assets/saved.js")
 
 internal class StaticPublisher(
     private val json: ObjectMapper,
@@ -241,7 +242,7 @@ internal class StaticPublisher(
             "assets/bcar-heading.woff2",
             "assets/bcar-themes.webp",
             "assets/makes/license.txt",
-        ) + makeLogos.values.distinct().map { "assets/makes/$it.png" }
+        ) + savedAssets + makeLogos.values.distinct().map { "assets/makes/$it.png" }
         val staffAssets = listOf(
             "staff/login.html",
             "staff/login.js",

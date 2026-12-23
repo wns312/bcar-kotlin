@@ -33,6 +33,7 @@ internal class SiteRenderer(
     private val assetVersion = MessageDigest.getInstance("SHA-256").run {
         resource("static/app.js").use { update(it.readBytes()) }
         update(siteStyles.toByteArray())
+        for (asset in savedAssets) resource("static/$asset").use { update(it.readBytes()) }
         HexFormat.of().formatHex(digest(), 0, 8)
     }
     private val escapedCatalogLabel = when {
@@ -142,7 +143,7 @@ internal class SiteRenderer(
             """<div class="grid pick-grid"$hidden>$items</div>"""
         }
         val more = if (rounds.size > 1) {
-            """<button type="button" class="btn secondary pick-more" hidden>다른 추천 보기 <span aria-live="polite">1 / ${rounds.size}</span></button>"""
+            """<button type="button" class="btn secondary pick-more" hidden>다른 추천 매물 보기 <span aria-live="polite">1 / ${rounds.size}</span></button>"""
         } else {
             ""
         }
@@ -421,7 +422,13 @@ internal class SiteRenderer(
                 // Home can paint from its first response without blocking on a second authenticated request.
                 "<style>$siteStyles</style>"
             } else {
-                """<link rel="stylesheet" href="${base}styles.css?v=$assetVersion">"""
+                buildString {
+                    append("""<link rel="stylesheet" href="${base}styles.css?v=$assetVersion">""")
+                    if (path == "cars/") {
+                        append("""<link rel="stylesheet" href="${base}assets/saved.css?v=$assetVersion">""")
+                        append("""<script src="${base}assets/saved.js?v=$assetVersion" defer></script>""")
+                    }
+                }
             },
             "pageTitle" to if (path.isEmpty()) escape(title) else "${escape(title)} | BCAR",
             "description" to escape(description),
