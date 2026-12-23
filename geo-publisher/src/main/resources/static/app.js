@@ -29,7 +29,7 @@
   const isSavedView = () => Boolean(searchForm) && params().get('view') === 'saved';
   const page = () => currentListing ? 'detail' : !searchForm && !themePage ? 'home' : isSavedView() ? 'saved' : 'inventory';
   // Carry only inventory filters in the fragment. No arbitrary return URLs or tracking parameters.
-  const listFilters = ['origin', 'make', 'model', 'trim', 'q', 'kind', 'budget', 'km', 'year', 'sort', 'page', 'view'];
+  const listFilters = ['origin', 'make', 'model', 'trim', 'q', 'kind', 'fuel', 'budget', 'km', 'year', 'sort', 'page', 'view'];
   function listQuery(source) {
     const query = new URLSearchParams();
     for (const key of listFilters) {
@@ -45,7 +45,7 @@
     back.textContent = previous.get('view') === 'saved' ? '관심 매물' : '검색 결과';
     for (const link of selectAll('.breadcrumbs a:not(#back-to-list)')) {
       const url = new URL(link.href);
-      for (const key of ['origin', 'kind', 'budget', 'km', 'year', 'sort']) {
+      for (const key of ['origin', 'kind', 'fuel', 'budget', 'km', 'year', 'sort']) {
         if (previous.has(key)) url.searchParams.set(key, previous.get(key));
       }
       link.href = url.href;
@@ -720,6 +720,7 @@
   }));
   const origins = new Map(makes.map(make => [make.name, make.origin]));
   const originButtons = selectAll('.origin-switch button');
+  const filterGroups = selectAll('.finder-panel [data-filter]');
   const modelName = car => car.name.slice(car.make.length + 1);
   const makeDialog = select('#make-dialog');
   let availableMakes = makes;
@@ -890,11 +891,24 @@
     }
   }
 
+  function inventoryParams() {
+    const url = new URL(location.href);
+    const query = url.searchParams;
+    // Old links used kind for both body types and electric cars.
+    const legacy = query.get('kind');
+    if (legacy && (legacy === '전기' || selectAll('#fuel-options button').some(button => button.dataset.fuel === legacy))) {
+      if (!query.has('fuel')) query.set('fuel', legacy);
+      query.delete('kind');
+      history.replaceState(history.state, '', url);
+    }
+    return query;
+  }
+
   async function renderInventory() {
     if (!searchForm) return;
     const revision = ++renderRevision;
     if (trimDialog.open) trimDialog.close();
-    const query = params();
+    const query = inventoryParams();
     const savedView = isSavedView();
     const origin = originButtons.find(button => button.dataset.origin === query.get('origin'))?.dataset.origin || '';
     const make = query.get('make') || '';
@@ -902,6 +916,7 @@
     const trims = new Set(query.getAll('trim').filter(Boolean));
     const keyword = query.get('q') || '';
     const kind = query.get('kind') || '';
+    const fuel = query.get('fuel') || '';
     const budget = query.get('budget') || '';
     const km = query.get('km') || '';
     const year = query.get('year') || '';
@@ -911,8 +926,11 @@
     select('#distance').value = km;
     select('#year').value = year;
     select('#sort').value = sort;
-    for (const chip of selectAll('[data-kind]')) {
-      chip.setAttribute('aria-pressed', String(chip.dataset.kind === kind));
+    for (const group of filterGroups) {
+      const key = group.dataset.filter;
+      for (const chip of group.querySelectorAll('.filter-options button')) {
+        chip.setAttribute('aria-pressed', String(chip.dataset[key] === (query.get(key) || '')));
+      }
     }
 
     for (const button of originButtons) {
@@ -935,7 +953,8 @@
         available.add(car.car);
       }
       return (!origin || origins.get(car.make) === origin)
-        && (!kind || kind === car.body || kind === car.fuel)
+        && (!kind || kind === car.body)
+        && (!fuel || fuel === car.fuel)
         && matchesSearch(car, normalizedKeyword)
         && (!budget || Number(car.price) <= Number(budget))
         && (!year || Number(car.year) >= Number(year))
@@ -966,7 +985,7 @@
     const requested = Math.max(1, Math.floor(Number(query.get('page'))) || 1);
     let found;
     let current = 1;
-    const otherFilters = Boolean(make || trims.size || keyword || kind || budget || km || year);
+    const otherFilters = Boolean(make || trims.size || keyword || kind || fuel || budget || km || year);
     const hasConditions = Boolean(origin || otherFilters);
     const loading = select('#inventory-loading');
     loading.hidden = true;
@@ -1116,7 +1135,7 @@
       });
     }
     select('#filter-reset').addEventListener('click', () => {
-      updateQuery({q: '', budget: '', km: '', kind: '', year: '', origin: '', make: '', model: '', trim: ''});
+      updateQuery({q: '', budget: '', km: '', kind: '', fuel: '', year: '', origin: '', make: '', model: '', trim: ''});
       recordEvent('filter_reset');
     });
     select('#make-toggle').addEventListener('click', () => {
@@ -1183,12 +1202,27 @@
       if (found === undefined) return;
       recordEvent('search_submit', undefined, found === 0 ? 'none' : found < 10 ? 'few' : 'many');
     });
-    for (const chip of selectAll('[data-kind]')) {
-      chip.addEventListener('click', () => {
-        updateQuery({...searchValues(), kind: chip.dataset.kind});
-        const kinds = {'': 'all', '세단': 'sedan', SUV: 'suv', '경차': 'compact', '전기': 'electric'};
-        recordEvent('filter_change', undefined, kinds[chip.dataset.kind]);
+    const filterEvents = new Map(Object.entries({
+      '': 'all', '세단': 'sedan', SUV: 'suv', '경차': 'compact', '화물차': 'truck', '특장차': 'special',
+      '전기': 'electric', '하이브리드': 'hybrid', '휘발유': 'gasoline', '경유': 'diesel', LPG: 'lpg', '수소': 'hydrogen'
+    }));
+    for (const group of filterGroups) {
+      const key = group.dataset.filter;
+      const expand = group.querySelector('.filter-expand');
+      expand.addEventListener('click', () => {
+        const open = expand.getAttribute('aria-expanded') !== 'true';
+        const label = open ? '접기' : '더보기';
+        expand.setAttribute('aria-expanded', String(open));
+        expand.setAttribute('aria-label', group.getAttribute('aria-label') + ' ' + label);
+        expand.querySelector('span').textContent = label;
       });
+      for (const chip of group.querySelectorAll('.filter-options button')) {
+        chip.addEventListener('click', () => {
+          const value = chip.getAttribute('aria-pressed') === 'true' ? '' : chip.dataset[key];
+          updateQuery({...searchValues(), [key]: value});
+          recordEvent('filter_change', undefined, filterEvents.get(value));
+        });
+      }
     }
     select('#sort').addEventListener('change', (event) => {
       const value = event.target.value;

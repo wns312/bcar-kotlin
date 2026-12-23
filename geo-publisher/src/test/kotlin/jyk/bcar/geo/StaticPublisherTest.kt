@@ -278,6 +278,30 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `home and finder use separate body and fuel filters from the whole published inventory`() {
+        val rows = (1..25).map {
+            approved.copy(publicId = "car" + it.toString().padStart(3, '0'), body = "SUV", fuel = "하이브리드")
+        } + listOf(
+            approved.copy(publicId = "car026", body = "픽업", fuel = "전기"),
+            approved.copy(publicId = "car027", body = "RV", fuel = "수소"),
+            approved.copy(publicId = "car028", body = "A & B", fuel = "기타"),
+            approved.copy(publicId = "hidden1", body = "경차", fuel = "LPG", active = false),
+        )
+        val renderer = SiteRenderer(CatalogProjector().project(CatalogInput(site, rows)), jacksonObjectMapper())
+        val inventory = Jsoup.parse(renderer.inventory("../"))
+        assertEquals(listOf("전체", "SUV", "RV", "픽업트럭", "A & B"), inventory.select("#kind-options button").eachText())
+        assertEquals(listOf("전체", "전기차", "하이브리드", "수소차", "기타"), inventory.select("#fuel-options button").eachText())
+        assertEquals("픽업", inventory.select("#kind-options button:contains(픽업트럭)").attr("data-kind"))
+        assertEquals("전기", inventory.select("#fuel-options button:contains(전기차)").attr("data-fuel"))
+        assertEquals(2, inventory.select(".filter-options [aria-pressed=true]").size)
+        val links = Jsoup.parse(renderer.home()).select(".quick-links a").associate { it.text() to it.attr("href") }
+        assertEquals("./cars/?kind=SUV#inventory", links["SUV"])
+        assertEquals("./cars/?fuel=전기#inventory", links["전기차"])
+        assertEquals("./cars/?fuel=하이브리드#inventory", links["하이브리드"])
+        assertFalse("경차" in links || "화물차" in links)
+    }
+
+    @Test
     fun `inventory embeds first pages by origin and limits the searchable file to public fields`() {
         val candidates = (1..48).map { approved.copy(publicId = "car" + it.toString().padStart(3, '0'), model = "모델 $it") } +
             approved.copy(publicId = "car049", manufacturer = "BMW", model = "X1", trim = "xDrive") +

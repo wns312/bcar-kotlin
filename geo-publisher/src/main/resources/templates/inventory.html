@@ -27,7 +27,7 @@
 <label class="finder-field" for="distance"><span>주행거리</span><span class="field-control"><select name="km" id="distance"><option value="">제한 없음</option><option value="30000">3만 km 이하</option><option value="50000">5만 km 이하</option><option value="100000">10만 km 이하</option><option value="150000">15만 km 이하</option></select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></label>
 <label class="finder-field" for="year"><span>연식</span><span class="field-control"><select name="year" id="year"{{yearDisabled}}><option value="">전체 연식</option>{{yearOptions}}</select><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></label>
 </div>
-<div class="chips" aria-label="매물 빠른 필터"><button type="button" data-kind="" aria-pressed="true">전체 차종</button><button type="button" data-kind="세단" aria-pressed="false"{{sedanHidden}}>세단</button><button type="button" data-kind="SUV" aria-pressed="false">SUV</button><button type="button" data-kind="경차" aria-pressed="false">경차</button><button type="button" data-kind="전기" aria-pressed="false">전기차</button></div>
+<div class="chips" role="group" aria-label="매물 빠른 필터">{{vehicleFilters}}</div>
 </div>
 </form>
 <dialog class="picker" id="make-dialog" aria-labelledby="make-title">

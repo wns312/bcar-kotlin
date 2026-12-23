@@ -46,6 +46,52 @@ internal class SiteRenderer(
     private val dealer = if (publicSite) catalog.business["name"]?.takeIf { it.isNotBlank() } ?: "BCAR" else "BCAR"
     private val consultDisabled = if (catalog.listings.isEmpty()) " disabled" else ""
 
+    private val bodyTypes by lazy {
+        val priority = listOf("SUV", "경차", "RV", "세단", "소형차", "준중형차", "중형차", "대형차", "스포츠카", "픽업", "승합차", "화물차", "특장차", "버스")
+        filterOptions(priority) { it.body }
+    }
+    private val fuels by lazy {
+        filterOptions(listOf("전기", "하이브리드", "휘발유", "경유", "LPG", "수소", "겸용", "CNG")) { it.fuel }
+    }
+
+    private fun filterOptions(priority: List<String>, value: (PublicListing) -> String): List<String> {
+        val available = catalog.listings.mapTo(mutableSetOf(), value)
+        return priority.filter { it in available } + (available - priority).sorted()
+    }
+
+    private fun optionLabel(value: String): String = when (value) {
+        "전기" -> "전기차"
+        "수소" -> "수소차"
+        "픽업" -> "픽업트럭"
+        else -> escape(value)
+    }
+
+    private fun quickLinks(base: String): String {
+        val shortcuts = listOf("SUV", "전기", "경차", "하이브리드", "RV", "화물차")
+        return shortcuts.filter { it in bodyTypes || it in fuels }.joinToString("") { value ->
+            val key = if (value in fuels) "fuel" else "kind"
+            """<a href="${base}cars/?$key=$value#inventory">${optionLabel(value)}</a>"""
+        }
+    }
+
+    private fun vehicleFilter(key: String, label: String, options: List<String>): String {
+        if (options.isEmpty()) return ""
+        val buttons = options.joinToString("") { value ->
+            """<button type="button" data-$key="${escape(value)}" aria-pressed="false">${optionLabel(value)}</button>"""
+        }
+        return """
+            <div class="filter-group" role="group" aria-label="$label" data-filter="$key">
+              <span>$label</span>
+              <div id="$key-options" class="filter-options">
+                <button type="button" data-$key="" aria-pressed="true">전체</button>$buttons
+              </div>
+              <button type="button" class="filter-expand" aria-label="$label 더보기" aria-expanded="false" aria-controls="$key-options">
+                <span>더보기</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </div>
+            """.trimIndent()
+    }
+
     private fun filterLabel(theme: Theme): String = "${number(theme.budget)}만 원 이하" +
         (theme.maxKm?.let { " · ${it / 10000}만 km 이하" } ?: "")
 
@@ -133,6 +179,7 @@ internal class SiteRenderer(
             base,
             mapOf(
                 "themes" to themeLinks(base),
+                "quickLinks" to quickLinks(base),
                 "recommendations" to content,
                 "total" to inventoryCount,
                 "empty" to if (catalog.listings.isEmpty()) "<p class=\"home-empty\">현재 공개된 매물이 없습니다.</p>" else "",
@@ -235,7 +282,7 @@ internal class SiteRenderer(
                     """<option value="$label" data-origin="$origin" data-count="$count"$logo>$label</option>"""
                 },
                 "yearOptions" to years.joinToString("") { """<option value="$it">${it}년식부터</option>""" },
-                "sedanHidden" to if (catalog.listings.any { it.body == "세단" }) "" else " hidden",
+                "vehicleFilters" to vehicleFilter("kind", "차종", bodyTypes) + vehicleFilter("fuel", "연료", fuels),
                 "yearDisabled" to if (years.isEmpty()) " disabled" else "",
                 "initialEmpty" to if (catalog.listings.isEmpty()) "" else " hidden",
             ),
@@ -247,7 +294,7 @@ internal class SiteRenderer(
         return page(
             base,
             title,
-            "${dealer}의 $title ${inventoryCount}대. 국산차·수입차, 제조사, 모델, 트림, 가격, 연식, 주행거리로 검색할 수 있습니다.",
+            "${dealer}의 $title ${inventoryCount}대. 국산차·수입차, 차종, 연료, 제조사, 모델, 트림, 가격, 연식, 주행거리로 검색할 수 있습니다.",
             "cars/",
             contents,
             mapOf(
