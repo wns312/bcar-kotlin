@@ -357,10 +357,14 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 
 ## 운영 사이트의 검색 수집
 
-운영 홈, 테마, 매물 목록과 공개 상세 페이지는 색인과 링크 탐색을 허용한다. [robots.txt](https://bcarmotors.com/robots.txt)에서 [사이트맵](https://bcarmotors.com/sitemap.xml)을 안내한다. 공개본을 갱신하면 사이트맵도 함께 갱신한다. 관리자·담당자·API·별도 기록부 경로(`/reports/`)·매매 정보 경로(`/cars/disclosures/`)·내부 데이터는 수집 대상에서 제외한다. 매매 정보 문서에는 `noindex,nofollow,nosnippet`을 지정하며 사이트맵에 넣지 않는다. 이 지시는 접근을 제한하지 않으므로 브라우저처럼 하위 문서를 읽는 도구는 해당 정보를 볼 수 있다. 공개 상세 본문의 성능기록부는 상세와 함께 수집할 수 있다. 인증과 권한 검사는 그대로 유지한다. 미리보기는 전체 수집을 차단한다.
+운영 홈, 테마, 매물 목록과 공개 상세 페이지는 색인과 링크 탐색을 허용한다. [robots.txt](https://chakeycatch.com/robots.txt)에서 [사이트맵](https://chakeycatch.com/sitemap.xml)을 안내한다. 공개본을 갱신하면 사이트맵도 함께 갱신한다. 관리자·담당자·API·별도 기록부 경로(`/reports/`)·매매 정보 경로(`/cars/disclosures/`)·내부 데이터는 수집 대상에서 제외한다. 매매 정보 문서에는 `noindex,nofollow,nosnippet`을 지정하며 사이트맵에 넣지 않는다. 이 지시는 접근을 제한하지 않으므로 브라우저처럼 하위 문서를 읽는 도구는 해당 정보를 볼 수 있다. 공개 상세 본문의 성능기록부는 상세와 함께 수집할 수 있다. 인증과 권한 검사는 그대로 유지한다. 미리보기는 전체 수집을 차단한다.
 
 테마는 이미 공개된 `/cars/*` 아래 `/cars/themes/{slug}/`를 사용한다. 로그인으로 연결되는 별도 `/themes/*` 경로는 사용하지 않는다. 원본 HTML은 운영 R2 경로표에서 `_geo-themes/` 아래에만 둔다. 이전 버전의 Pages가 가격 변환 없이 원본을 제공하지 않게 하기 위해서다. 최초 적용 시 Pages Functions를 먼저 배포하고 게시본을 갱신한다. 각 테마의 정규 주소, 슬래시 이동, 판매가와 상세 링크를 비로그인 상태에서 점검한다. 테마별 필터 쿼리는 사이트맵에 추가하지 않는다.
 
-Google은 [사이트맵 경로 자동 발견 또는 Search Console API](https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap?hl=ko)를 지원한다. 네이버와 빙은 [IndexNow](https://searchadvisor.naver.com/guide/indexnow-about)로 추가·수정·삭제된 공개 주소를 통지할 수 있다. 별도의 API 제출과 소유권 인증은 사이트맵 자동 갱신과 구분한다. 관리자 경로나 성능기록부 주소를 제출하지 않는다.
+Google은 [robots.txt의 사이트맵 경로를 통해 URL을 발견할 수 있다](https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap?hl=ko). 도메인 이전 때는 Google Search Console에서 새 속성의 소유권을 확인하고 사이트맵을 제출한 뒤 기존 속성에서 주소 변경을 신청한다. 네이버 서치어드바이저와 Bing 웹마스터 도구도 계정별 소유권 확인과 사이트맵 등록 절차가 따로 있다.
 
-IndexNow 키 파일은 운영 Pages에서만 제공한다. 키를 교체한다면 Cloudflare Access의 기존 공개 예외 중 해당 키 파일 경로 하나만 변경한다. 임의의 텍스트 파일 경로를 일괄 허용하지 않는다. 사이트맵에서 공개 홈·테마·목록·상세 주소만 검증해 한 요청에 1만 개 이하로 제출한다. 200은 접수 성공을 뜻하며 색인이나 검색 노출은 별도다.
+차키캐치 운영 게시 명령은 공개본 전환에 성공하면 이전 버전과 HTML 파일의 해시를 비교한다. 홈·테마·목록·상세 중 추가·수정·삭제된 주소만 최대 1만 개씩 [네이버 IndexNow](https://searchadvisor.naver.com/guide/indexnow-about)에 전송한다. [참여 검색엔진 간에 공유](https://www.indexnow.org/faq)되므로 같은 변경을 Bing에 중복 전송하지 않는다. 미리보기, 모의 실행, 게시 실패, 변경이 없는 경우에는 전송하지 않는다. 관리자 경로나 성능기록부 주소도 제출하지 않는다.
+
+IndexNow 키와 테마 목록은 `geo-publisher/pages/src/indexnow.json`에서 관리한다. 키 파일은 운영 Pages에서만 제공한다. 키를 교체할 때는 Cloudflare Access의 공개 예외 중 키 파일 경로 하나만 교체하고 양쪽 도메인에서 해당 파일의 응답을 확인한다. 임의의 텍스트 파일 경로를 일괄 허용하지 않는다.
+
+HTTP 200은 접수 성공, 202는 키 검증 대기를 뜻한다. 실제 색인과 검색 노출은 검색엔진이 결정한다. 통지 오류는 게시 로그에 남기고 공개본은 유지한다. 오류가 발생하면 로그, 키 파일, 사이트맵과 해당 게시본에서 변경된 경로를 확인한다.

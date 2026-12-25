@@ -15,6 +15,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from geo_attach_inspection_archives import connect_storage, object_reader
 from geo_disclosures import checked_liens, own_dealer_match, vehicle_options
+from geo_indexnow import CUSTOMER_ORIGIN, notify_changes
 from geo_thumbnails import CARD_DIR, approved_covers, card_routes, prepare_home
 from geo_approval_candidates import SOURCE, approved_group_members, listing_source
 from geo_preview_release import (
@@ -28,7 +29,7 @@ from geo_refresh_preview import (
 # Shared by scheduled, approval-triggered and manual builds. Switch the default
 # only after the new Pages custom domain has passed HTTPS verification.
 DEFAULT_CHAKEY_MODE = "live"
-ORIGIN = "https://chakeycatch.com/" if os.environ.get("GEO_CHAKEY_MODE", DEFAULT_CHAKEY_MODE) == "live" else "https://bcarmotors.com/"
+ORIGIN = CUSTOMER_ORIGIN if os.environ.get("GEO_CHAKEY_MODE", DEFAULT_CHAKEY_MODE) == "live" else "https://bcarmotors.com/"
 BUSINESS_DEFAULTS = Path(__file__).resolve().parents[1] / "geo-publisher/pages/src/business.json"
 PREFIX = "geo-public/inventory"
 APPROVALS = "geo-public/approvals.json"
@@ -351,10 +352,10 @@ def main():
     _, _, client, bucket = connect_storage(
         options.region, options.cars_table, options.reference_table, options.r2_secret, for_writes=not options.dry_run,
     )
-    publish_inventory(options, client, bucket)
+    publish_inventory(options, client, bucket, after_switch=notify_changes)
 
 
-def publish_inventory(options, client, bucket):
+def publish_inventory(options, client, bucket, *, after_switch=None):
     dry_run = getattr(options, "dry_run", False)
     approvals, groups, revision, business, sellers = read_approvals(client, bucket)
     requested = os.environ.get("GEO_APPROVAL_REVISION")
@@ -471,6 +472,7 @@ def publish_inventory(options, client, bucket):
                 photo_routes=photo_routes, report_routes=report_routes, before_switch=check_approvals,
                 derived_routes=thumbnails, derived_count=len(covers), hot_paths=hot_paths,
                 approval_revision=revision, listing_count=listing_count,
+                after_switch=after_switch if ORIGIN == CUSTOMER_ORIGIN else None,
                 progress=lambda done, total: progress("publishing", count=listing_count, done=done, total=total),
             )
     print(f"ChaKey Catch release has {listing_count} approved listings and {reports} ZIP viewers ({len(report_routes)} reused).")

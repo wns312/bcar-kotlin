@@ -7,7 +7,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from botocore.exceptions import ClientError
 from PIL import Image
@@ -586,9 +586,11 @@ class PublicLaunchTest(unittest.TestCase):
         storage = Bucket()
         storage.objects[APPROVALS] = b'{"version":1,"listings":{}}'
         args = SimpleNamespace(dry_run=True)
+        notify = Mock()
         before = storage.objects.copy()
         with self.assertRaisesRegex(ValueError, "ID key"):
-            publish_inventory(args, storage, "private")
+            publish_inventory(args, storage, "private", after_switch=notify)
+        notify.assert_not_called()
         self.assertEqual(before, storage.objects)
         storage.objects[ID_KEY] = b"a" * 32
         before = storage.objects.copy()
@@ -599,7 +601,8 @@ class PublicLaunchTest(unittest.TestCase):
             (site / "_geo-listings.json").write_text("[]")
 
         with patch("geo_publish_public.subprocess.run", side_effect=render):
-            self.assertEqual(0, publish_inventory(args, storage, "private"))
+            self.assertEqual(0, publish_inventory(args, storage, "private", after_switch=notify))
+        notify.assert_not_called()
         self.assertEqual(before, storage.objects)
 
     def test_only_rendered_listings_keep_photo_routes_and_mismatched_viewers_block_release(self):
