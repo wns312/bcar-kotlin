@@ -80,6 +80,12 @@ export async function recordEvent(request: Request, env: Env): Promise<Response>
 const day = 24 * 60 * 60 * 1000;
 const kstOffset = 9 * 60 * 60 * 1000;
 
+function parseDay(value: string | null) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+  const time = Date.parse(value + "T00:00:00Z");
+  return Number.isFinite(time) && new Date(time).toISOString().startsWith(value) ? time - kstOffset : NaN;
+}
+
 export async function reportEvents(request: Request, env: Env): Promise<Response> {
   const db = env.GEO_DB!;
   const query = new URL(request.url).searchParams;
@@ -88,8 +94,13 @@ export async function reportEvents(request: Request, env: Env): Promise<Response
   if (!["1", "7", "30"].includes(period) || (listing !== null && !listingIdPattern.test(listing))) {
     return error(400, "invalid_filter");
   }
-  const until = Math.floor((Date.now() + kstOffset) / day) * day - kstOffset + day;
-  const since = until - Number(period) * day;
+  const tomorrow = Math.floor((Date.now() + kstOffset) / day) * day - kstOffset + day;
+  const custom = query.has("from") || query.has("to");
+  const until = custom ? parseDay(query.get("to")) + day : tomorrow;
+  const since = custom ? parseDay(query.get("from")) : until - Number(period) * day;
+  if ((custom && query.has("days")) || !(since >= 0 && since < until && until <= tomorrow)) {
+    return error(400, "invalid_filter");
+  }
   const bounds = [since, until];
   if (query.get("view") === "log" || query.get("view") === "visitors") return activityLog(env, query, bounds, listing);
   if (query.get("view") === "acquisition") return acquisitionReport(env, query, since, until);
@@ -179,7 +190,8 @@ async function activityLog(env: Env, query: URLSearchParams, bounds: number[], l
       bindings.push(value);
     }
   }
-  if (grouped) return visitorGroups(db, conditions, bindings, cursor);
+  const size = query.get("export") === "1" ? 500 : 30;
+  if (grouped) return visitorGroups(db, conditions, bindings, cursor, size);
   if (visitor) {
     conditions.push("COALESCE(v.visitor_id, v.id) = ?");
     bindings.push(visitor);
@@ -191,7 +203,27 @@ async function activityLog(env: Env, query: URLSearchParams, bounds: number[], l
     conditions.push(`(${position}, e.id) ${visit ? ">" : "<"} (?, ?)`);
     bindings.push(...cursor.split("-").map(Number));
   }
-  const size = 30;
+  let crawlerUnavailable = false;
+  let resume: number[] | undefined;
+  let hits: { id: number; receivedAt: number; detail: string; page: string; listingId: string | null }[] = [];
+  if (!visit && !visitor && !channel && !chatGptReads && (!name || name === "agent_view")) {
+    try {
+      const archive = await crawlerLog(env)?.history(bounds[0], bounds[1], agent, listing,
+        cursor?.split("-").map(Number) ?? [], size + 1);
+      hits = archive?.hits ?? [];
+      resume = archive?.resume;
+      // Avoid repeatedly reading older D1 rows while paging through a crawler burst.
+      if (resume) {
+        conditions.push("(e.received_at, e.id) >= (?, ?)");
+        bindings.push(...resume);
+        bindings[0] = Math.max(bounds[0], resume[0]);
+      } else if (hits.length > size) bindings[0] = Math.max(bounds[0], hits[size].receivedAt);
+    } catch {
+      console.error("GEO crawler log unavailable");
+      crawlerUnavailable = true;
+    }
+  }
+  if (!visit && cursor) bindings[1] = Math.min(bounds[1], Number(cursor.split("-")[0]) + 1);
   const { results } = await db.prepare(`SELECT e.id, ${position} AS position, e.received_at AS receivedAt, e.name, e.page, e.is_internal AS internal,
     e.listing_id AS listingId, e.detail, e.action_count AS actionCount, e.last_photo AS lastPhoto, e.visit_id AS visitId, v.channel, v.medium, v.campaign,
     v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal,
@@ -199,34 +231,24 @@ async function activityLog(env: Env, query: URLSearchParams, bounds: number[], l
     FROM classified_events e LEFT JOIN visits v ON v.id = e.visit_id
     WHERE ${conditions.join(" AND ")} ORDER BY position ${direction}, e.id ${direction} LIMIT ?`)
     .bind(...bindings, size + 1).all<{ id: number; position: number }>();
-  let crawlerUnavailable = false;
-  if (!visit && !visitor && !channel && !chatGptReads && (!name || name === "agent_view")) {
-    const hits = await crawlerLog(env)?.log(bounds[0], bounds[1], agent, listing, cursor?.split("-").map(Number) ?? [], size + 1)
-      .catch(() => {
-        console.error("GEO crawler log unavailable");
-        crawlerUnavailable = true;
-        return [];
-      });
-    if (hits?.length) {
-      results.push(...hits.map(hit => ({
-        ...hit, position: hit.receivedAt, name: "agent_view", internal: 0, visitId: null, actionCount: 1, lastPhoto: null,
-      })));
-      results.sort((a, b) => b.position - a.position || b.id - a.id);
-    }
+  if (hits.length) {
+    results.push(...hits.map(hit => ({
+      ...hit, position: hit.receivedAt, name: "agent_view", internal: 0, visitId: null, actionCount: 1, lastPhoto: null,
+    })));
+    results.sort((a, b) => b.position - a.position || b.id - a.id);
   }
   const events = results.slice(0, size);
   const last = events.at(-1);
   return json({
     ...(crawlerUnavailable ? { crawlerUnavailable } : {}),
     events: events.map(({position, ...item}) => item),
-    next: results.length > size && last ? `${last.position}-${last.id}` : null,
+    next: results.length > size && last ? `${last.position}-${last.id}` : resume?.join("-") ?? null,
   });
 }
 
 // Choose the latest matching action per browser *before* paginating. A legacy
 // visit without a browser ID remains its own group. Bots have no visit.
-async function visitorGroups(db: D1Database, conditions: string[], bindings: (string | number)[], cursor: string | null) {
-  const size = 30;
+async function visitorGroups(db: D1Database, conditions: string[], bindings: (string | number)[], cursor: string | null, size: number) {
   if (cursor) bindings.push(...cursor.split("-").map(Number));
   const { results } = await db.prepare(`WITH actions AS (
     SELECT e.id, e.action_count, e.received_at AS receivedAt, e.visit_id AS visitId,

@@ -102,7 +102,7 @@ export async function agentReport(env: Env, since: number, until: number) {
     env.GEO_DB!.prepare(`SELECT detail AS agent, COUNT(*) AS count, SUM(page = 'detail') AS listings
       FROM report_events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
       GROUP BY detail`).bind(since, until).all<AgentCount>(),
-    crawlerLog(env)?.summary(since, until).catch(() => {
+    crawlerLog(env)?.report(since, until).catch(() => {
       console.error("GEO crawler summary unavailable");
       return null;
     }),

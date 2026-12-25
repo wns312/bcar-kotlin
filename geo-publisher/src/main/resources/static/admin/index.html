@@ -64,11 +64,18 @@
           <option value="1">오늘</option>
           <option value="7" selected>최근 7일</option>
           <option value="30">최근 30일</option>
+          <option value="custom">기간 지정</option>
         </select>
       </label>
       <button id="refresh" type="button" aria-label="새로고침" title="새로고침"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
     </div>
   </div>
+  <form id="date-range" hidden>
+    <label>시작일<input id="range-from" type="date" min="1970-01-02" required></label>
+    <label>종료일<input id="range-to" type="date" min="1970-01-02" required></label>
+    <button type="submit" class="btn primary">기간 적용</button>
+    <span id="range-note" class="hint" role="status">한국 시간 기준으로 양쪽 날짜를 모두 포함합니다.</span>
+  </form>
   <form id="lookup-form" hidden>
     <label for="lookup-number">매물번호</label>
     <input id="lookup-number" type="search" inputmode="numeric" placeholder="숫자 7자리" required maxlength="24" autocomplete="off">
@@ -207,12 +214,17 @@
           <tbody></tbody>
         </table>
       </div>
+      <button type="button" id="export-agents" hidden>자동 요청 CSV 다운로드</button>
       <p id="agents-empty" class="empty" hidden>이 기간에 식별된 AI·봇 요청이 없습니다.</p>
     </details>
   </section>
   <section id="panel-log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden>
     <div class="surface">
-      <p class="hint" id="log-scope"></p>
+      <div class="section-heading">
+        <p class="hint" id="log-scope"></p>
+        <button type="button" id="export-log" disabled>CSV 다운로드</button>
+      </div>
+      <p id="export-feedback" role="status"></p>
       <label class="internal-toggle"><input type="checkbox" id="include-internal"> 관리자 활동도 보기</label>
       <form id="log-filter">
         <label for="log-view">보기</label>

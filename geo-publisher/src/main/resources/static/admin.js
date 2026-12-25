@@ -237,7 +237,7 @@
   const logMore = $('#log-more');
   const logTable = $('#activity');
   const logTime = new Intl.DateTimeFormat('ko-KR', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
     hourCycle: 'h23', timeZone: 'Asia/Seoul'
   });
   let logFilters = filterQuery(logForm);
@@ -349,15 +349,108 @@
     return line;
   }
 
+  const exportLog = $('#export-log');
+  const exportAgents = $('#export-agents');
+  let exportQuery;
+  let exporting;
+
+  function csvRow(fields) {
+    return fields.map(value => {
+      let text = String(value ?? '');
+      if (/^\s*[=+@-]/.test(text)) text = "'" + text;
+      return '"' + text.replaceAll('"', '""') + '"';
+    }).join(',') + '\r\n';
+  }
+  function downloadCsv(name, chunks) {
+    const url = URL.createObjectURL(new Blob(['\uFEFF', ...chunks], {type: 'text/csv;charset=utf-8'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name + '-' + periodTitle().replaceAll(' ', '') + '.csv';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
+  // Use the applied filters (including visitor/visit drill-down), not just the
+  // visible rows. Always stop on partial reads instead of exporting a truncated file.
+  exportLog.addEventListener('click', async () => {
+    if (exporting) return exporting.abort();
+    const controller = new AbortController();
+    const query = new URLSearchParams(exportQuery);
+    if (query.has('days')) {
+      const now = Date.now();
+      query.set('from', kstDay(now - (Number(query.get('days')) - 1) * 86400000));
+      query.set('to', kstDay(now));
+      query.delete('days');
+    }
+    query.set('export', '1');
+    const grouped = query.get('view') === 'visitors';
+    const chunks = [csvRow(grouped
+      ? ['마지막 활동 (KST)', '방문자 ID', '최근 유입', '방문 수', '행동 수', '마지막 행동', '매물번호']
+      : ['수신 시각 (KST)', '방문 ID', '유입 경로', '화면', '행동', '세부 항목', '행동 수', '마지막 사진', '매물번호', '관리자'])];
+    const progress = $('#export-feedback');
+    let count = 0;
+    exporting = controller;
+    exportLog.textContent = '다운로드 취소';
+    progress.textContent = 'CSV를 준비하고 있습니다.';
+    try {
+      for (;;) {
+        const result = await api('events?' + query, {signal: controller.signal});
+        if (controller.signal.aborted) return;
+        if (result.crawlerUnavailable || (result.next && result.next === query.get('before'))) throw new Error();
+        const rows = grouped ? result.visitors : result.events;
+        const lines = rows.map(item => {
+          const time = kstString(item.receivedAt).slice(0, 23).replace('T', ' ');
+          const channel = channels[item.channel] ?? item.channel;
+          const number = item.listingId ? labelNumber(item.listingId) : '';
+          const action = events[item.name] ?? item.name;
+          return csvRow(grouped
+            ? [time, item.visitorId, channel, item.visitCount, item.actionCount, action, number]
+            : [time, item.visitId, item.name === 'agent_view' ? item.detail : channel, pages[item.page],
+              action, details[item.detail] ?? item.detail, item.actionCount, item.lastPhoto, number, item.internal ? '예' : '']);
+        });
+        chunks.push(new Blob([lines.join('')]));
+        count += rows.length;
+        progress.textContent = format(count) + '행을 준비했습니다.';
+        if (!result.next) break;
+        query.set('before', result.next);
+      }
+      downloadCsv(grouped ? '방문자' : '행동로그', chunks);
+      progress.textContent = format(count) + '행의 CSV를 생성했습니다.';
+    } catch {
+      if (!controller.signal.aborted) progress.textContent = '모든 기록을 불러오지 못해 CSV를 생성하지 않았습니다. 다시 시도해 주세요.';
+    } finally {
+      if (exporting === controller) {
+        if (controller.signal.aborted) progress.textContent = '';
+        exporting = null;
+        exportLog.textContent = 'CSV 다운로드';
+      }
+    }
+  });
+
+  async function fetchLog(query, signal) {
+    for (;;) {
+      const result = await api('events?' + query, {signal});
+      if (!result.next || result.crawlerUnavailable || result.visitors || result.events.length) return result;
+      if (query.get('before') === result.next) throw new Error();
+      query.set('before', result.next);
+    }
+  }
+
   async function loadLog(append = false) {
     logRequest?.abort();
     const controller = new AbortController();
     logRequest = controller;
-    const query = new URLSearchParams({view: 'log', days: period.value});
+    const query = periodQuery();
+    query.set('view', 'log');
+    if (!append) {
+      exporting?.abort();
+      exportLog.disabled = true;
+      $('#export-feedback').textContent = '';
+    }
     const note = $('#log-feedback');
     const body = logTable.tBodies[0];
     const grouped = !selectedVisit && !selectedVisitor && logFilters.get('view') === 'visitors';
-    const scope = [query.get('days') === '1' ? '오늘' : '최근 ' + query.get('days') + '일',
+    const scope = [periodTitle(),
       grouped ? '마지막 활동 최신순' : selectedVisit ? '행동 순서' : '수신 최신순'];
     const labels = grouped ? visitorLabels : activityLabels;
     labels.forEach((label, index) => { activityHead.cells[index].textContent = label; });
@@ -391,6 +484,7 @@
     $('#log-scope').textContent = scope.join(' · ');
     if (append) query.set('before', nextLog);
     else {
+      exportQuery = new URLSearchParams(query);
       body.replaceChildren();
       logTable.hidden = true;
     }
@@ -398,11 +492,12 @@
     logMore.hidden = true;
     note.textContent = '행동 로그를 불러오고 있습니다.';
     try {
-      const result = await api('events?' + query, {signal: controller.signal});
+      const result = await fetchLog(query, controller.signal);
       if (controller.signal.aborted) return;
       body.append(...(grouped ? result.visitors.map(visitorRow) : result.events.map(activityRow)));
       labelCells(logTable);
       logTable.hidden = !body.children.length;
+      exportLog.disabled = logTable.hidden || result.crawlerUnavailable;
       nextLog = result.next;
       logMore.hidden = !nextLog;
       note.textContent = result.crawlerUnavailable ? crawlerWarning : logTable.hidden ? '조건에 맞는 행동 기록이 없습니다.' : '';
@@ -719,7 +814,8 @@
     const controller = new AbortController();
     trafficRequest = controller;
     const query = filterQuery(sourceForm);
-    query.set('days', period.value);
+    for (const [key, value] of periodQuery()) query.set(key, value);
+    exportAgents.hidden = true;
     query.set('view', 'acquisition');
     query.set('group', group);
     query.set('page', sourcePage);
@@ -758,6 +854,11 @@
         : '경로 보기를 누르면 방문별 첫 화면과 이후 이동 순서를 확인할 수 있습니다.';
       if (result.crawlerUnavailable) note.textContent = crawlerWarning;
       renderAgents(result.agents);
+      exportAgents.hidden = result.crawlerUnavailable || !result.agents.length;
+      exportAgents.onclick = () => downloadCsv('자동요청', [
+        csvRow(['요청 주체', '홈·목록', '매물 상세', '전체 요청']),
+        ...result.agents.map(row => csvRow([row.agent, row.count - row.listings, row.listings, row.count])),
+      ]);
       $('.agent-report').hidden = false;
     } catch (code) {
       if (controller.signal.aborted) return;
@@ -802,7 +903,7 @@
     const controller = new AbortController();
     reportRequest = controller;
     const note = $('#report-feedback');
-    const query = new URLSearchParams({days: period.value});
+    const query = periodQuery();
     if (listingFilter) query.set('listing', listingFilter);
     reportUpdated = 0;
     note.textContent = '방문 데이터를 불러오고 있습니다.';
@@ -1446,7 +1547,7 @@
   $('#tab-approval').hidden = mode === 'review';
   $('#tab-photos').hidden = mode === 'public';
   const tabs = [...tablist.querySelectorAll('[role="tab"]:not([hidden])')];
-  const period = $('#period');
+
   let activeTab;
   let approvals;
   let photosLoaded = false;
@@ -1495,6 +1596,8 @@
     }
     const reports = next === 'reports' || next === 'acquisition';
     $('#period-field').hidden = !reports && next !== 'log';
+    showRange();
+    if (next !== 'log') exporting?.abort();
     $('#report-feedback').hidden = next !== 'reports';
     $('#page-title').textContent = selected.textContent;
     document.title = selected.textContent + ' | 차키캐치 관리자 대시보드';
@@ -1514,13 +1617,63 @@
     event.preventDefault();
     tabs[(next + tabs.length) % tabs.length].click();
   });
-  period.addEventListener('change', () => {
+  const period = $('#period');
+  const range = $('#date-range');
+  const from = $('#range-from');
+  const to = $('#range-to');
+  const kstString = time => new Date(time + 9 * 3600000).toISOString();
+  const kstDay = time => kstString(time).slice(0, 10);
+  const today = () => kstDay(Date.now());
+  let applied;
+  let preset = period.value;
+  function periodQuery() {
+    return new URLSearchParams(applied ?? { days: preset });
+  }
+  function periodTitle() {
+    return applied ? applied.from + ' ~ ' + applied.to : preset === '1' ? '오늘' : '최근 ' + preset + '일';
+  }
+  function showRange() {
+    range.hidden = $('#period-field').hidden || period.value !== 'custom';
+    if (!range.hidden) {
+      from.max = to.max = today();
+      $('#range-note').textContent = '현재 조회 기간은 ' + periodTitle() + '입니다.';
+      if (!from.value) from.value = kstDay(Date.now() - (Number(preset) - 1) * 86400000);
+      if (!to.value) to.value = today();
+    }
+  }
+  function changePeriod() {
+    selectedVisit = selectedVisitor = null;
     sourcePage = 0;
     reportUpdated = 0;
     reportRequest?.abort();
     reportRequest = null;
     $('#main').setAttribute('aria-busy', 'false');
     refresh(true);
+  }
+  period.addEventListener('change', () => {
+    showRange();
+    if (period.value === 'custom') {
+      from.focus();
+      return;
+    }
+    applied = undefined;
+    preset = period.value;
+    changePeriod();
+  });
+  range.addEventListener('input', () => {
+    to.setCustomValidity('');
+    $('#range-note').textContent = '현재 조회 기간은 ' + periodTitle() + '입니다.';
+  });
+  range.addEventListener('submit', event => {
+    event.preventDefault();
+    if (from.value > to.value) {
+      to.setCustomValidity('종료일은 시작일과 같거나 이후여야 합니다.');
+      to.reportValidity();
+      return;
+    }
+    applied = { from: from.value, to: to.value };
+    $('#range-note').textContent = '한국 시간 기준으로 양쪽 날짜를 모두 포함합니다.';
+    changePeriod();
   });
   $('#refresh').addEventListener('click', () => refresh(true));
   window.addEventListener('hashchange', activate);

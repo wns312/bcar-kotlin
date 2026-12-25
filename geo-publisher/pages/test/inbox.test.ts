@@ -104,6 +104,14 @@ function productionRuntime(split = false, origin = host, mode = "") {
         contents: readFileSync(join(temporary, "index.js"), "utf8") + '\nexport { TestLog } from "./crawler.js";' },
       { type: "ESModule", path: join(temporary, "crawler.js"), contents: crawler + `
         export class TestLog extends CrawlerLog {
+          async at(time, agent = null, listingId = null) {
+            const real = Date.now;
+            Date.now = () => time;
+            try {
+              if (agent) await this.record(agent, listingId ? "detail" : "home", listingId);
+              else await this.alarm();
+            } finally { Date.now = real; await this.ctx.storage.deleteAlarm(); }
+          }
           async archive() {
             const real = Date.now;
             Date.now = () => real() + 900000;
@@ -277,7 +285,7 @@ test("ChatGPT reads include cloud browsers, exclude crawlers and never start a d
   await stub.archive();
   const archive = await app.getR2Bucket("ARCHIVE");
   const lines = [];
-  for (const {key} of (await archive.list()).objects) {
+  for (const {key} of (await archive.list({ prefix: "v1/" })).objects) {
     const file = await archive.get(key);
     lines.push(...gunzipSync(await file.arrayBuffer()).toString().trim().split("\n").map(line => JSON.parse(line)));
   }
@@ -1359,4 +1367,79 @@ test("bursts are bounded, idempotent, and count actions in all reports", async t
   assert.equal(events.length, 2);
   assert.equal(events[0].lastPhoto, 4);
   assert.equal(events[1].detail, "suv");
+});
+
+test("custom KST dates combine D1, live and R2 by exact day, even after raw block expiry", async t => {
+  const app = productionRuntime(true);
+  t.after(() => app.dispose());
+  const { GEO_DB: db, GEO_CRAWLERS } = await app.getBindings();
+  await migrate(db);
+  const stub = GEO_CRAWLERS.getByName("public-v1");
+  const bucket = await app.getR2Bucket("ARCHIVE");
+  const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const read = (q: string) => app.dispatchFetch(host + "/api/admin/events?" + q, {headers});
+  const get = async (q: string) => (await read(q)).json();
+  const start = Date.parse("2024-12-31T00:00:00+09:00");
+  const day = 86400000;
+  const range = "from=2024-12-31&to=2024-12-31";
+  for (const q of ["from=2024-01-01", "to=2024-01-01", "from=2024-12-31&to=2024-12-01",
+    "from=2024-02-30&to=2024-03-31", range + "&days=7", "from=2024-01-01&to=2999-01-01"]) {
+    assert.equal((await read(q)).status, 400, q);
+  }
+  assert.equal((await app.dispatchFetch(host + "/api/admin/events?" + range)).status, 401);
+  for (let i = 0; i < 35; i++) await stub.at(start, "GPTBot", listing);
+  for (let i = 1; i <= 23; i++) await stub.at(start + i * 900000, "Googlebot", otherListing);
+  await stub.at(start + day - 1, "GPTBot");
+  await stub.at(start + day, "GPTBot", otherListing);
+  for (let i = 0; i < 4; i++) await stub.at(start + 2 * day);
+  await stub.at(Date.now());
+  assert.deepEqual(await stub.log(start, start + 2 * day, null, null, [], 1), []);
+  await stub.record("GPTBot", "detail", listing);
+  await db.prepare(`INSERT INTO events(source,event_id,schema_version,name,page,detail,received_at)
+    VALUES('agent',?,2,'agent_view','home','GPTBot',?)`).bind(crypto.randomUUID(), start).run();
+  await bucket.put("v1/legacy/d1-a.ndjson.gz", "legacy D1 duplicate must never be added twice");
+  const summary = await get(range);
+  assert.equal(summary.since, start);
+  assert.equal(summary.until, start + day);
+  assert.equal(summary.status.count, 60);
+  assert.equal(summary.status.lastReceivedAt, start + day - 1);
+  assert.deepEqual(summary.agents, [
+    {agent:"GPTBot", count:37, listings:35}, {agent:"Googlebot", count:23, listings:23},
+  ]);
+  assert.deepEqual((await get(range + "&view=acquisition")).agents, summary.agents);
+  assert.equal((await get("from=2024-12-31&to=2025-01-01")).status.count, 61);
+  const today = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+  assert.equal((await get("from=2024-12-31&to=" + today)).status.count, 62);
+  assert.equal((await get("days=30")).status.count, 1);
+  const mixed = await get("from=2024-12-31&to=" + today + "&view=log&name=agent:GPTBot&export=1");
+  assert.equal(mixed.events.length, 39);
+  assert.equal(mixed.events[0].listingId, listing);
+  assert.equal(mixed.events[1].listingId, otherListing);
+  assert.equal(mixed.events.at(-1).id, 1);
+  const all = async (filters: string) => {
+    const rows = [];
+    let before = "";
+    for (let i = 0; i < 10; i++) {
+      const page = await get(range + "&view=log" + filters + before);
+      assert.ok(!page.crawlerUnavailable);
+      rows.push(...page.events);
+      if (!page.next) return rows;
+      before = "&before=" + page.next;
+    }
+    assert.fail("history did not terminate");
+  };
+  const events = await all("");
+  assert.equal(events.length, 60);
+  assert.equal(new Set(events.map(row => row.id)).size, 60);
+  assert.equal(events.at(-1).id, 1);
+  assert.deepEqual(await all("&export=1"), events);
+  assert.equal((await all("&listing=" + listing)).length, 35);
+  assert.equal((await all("&name=agent:GPTBot")).length, 37);
+  assert.equal((await all("&name=agent:Googlebot&listing=" + listing)).length, 0);
+  assert.equal((await all("&name=chatgpt_view")).length, 0);
+  const firstKey = (await bucket.list({prefix:"v1/2024-12-30/"})).objects[0].key;
+  await bucket.delete(firstKey);
+  assert.equal((await get(range + "&view=log&listing=" + listing)).crawlerUnavailable, true);
+  await bucket.delete("reports/v1/years/2024.json");
+  assert.equal((await get(range)).crawlerUnavailable, true);
 });
