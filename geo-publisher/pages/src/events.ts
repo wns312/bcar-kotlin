@@ -1,6 +1,6 @@
 import { themeSlugs } from "./themes.ts";
 import { acquisitionReport, topSources } from "./acquisition.ts";
-import { agentName, agentNames } from "./agents.ts";
+import { agentName, agentNames, agentReport, crawlerLog } from "./agents.ts";
 import { error, isSiteOrigin, json, listingIdPattern, readJson, uuidPattern } from "./http.ts";
 import type { Env } from "./http.ts";
 import { channels, isVisit, saveVisit } from "./visits.ts";
@@ -46,11 +46,15 @@ const legacyEvents = ["page_view", "listing_view", "search_submit", "gallery_ope
 export async function recordEvent(request: Request, env: Env): Promise<Response> {
   if (env.GEO_EVENTS_ENABLED !== "true" || !env.GEO_DB || !isSiteOrigin(request, env)) return error(404, "events_disabled");
   const fields = await readJson(request, 1024);
-  const { id, name, page, listingId, version, visit, detail } = fields;
-  if (Object.keys(fields).some(field => !["id", "name", "page", "listingId", "version", "visit", "detail"].includes(field)) ||
+  const { id, name, page, listingId, version, visit, detail, actionCount, lastPhoto } = fields;
+  if (Object.keys(fields).some(field => !["id", "name", "page", "listingId", "version", "visit", "detail", "actionCount", "lastPhoto"].includes(field)) ||
       typeof id !== "string" || !uuidPattern.test(id) ||
       typeof name !== "string" || !Object.hasOwn(pageEvents, name) ||
       typeof page !== "string" || !pageEvents[name].includes(page) ||
+      (actionCount !== undefined && (version !== 2 || (name !== "photo_change" && name !== "filter_change") ||
+        typeof actionCount !== "number" || !Number.isInteger(actionCount) || actionCount < 1 || actionCount > 50)) ||
+      (lastPhoto !== undefined && (version !== 2 || name !== "photo_change" || typeof lastPhoto !== "number" ||
+        !Number.isInteger(lastPhoto) || lastPhoto < 1 || lastPhoto > 9999)) ||
       (visit !== undefined && !isVisit(visit)) ||
       (version === 1
         ? visit !== undefined || detail !== undefined || page === "saved" || !legacyEvents.includes(name)
@@ -65,9 +69,9 @@ export async function recordEvent(request: Request, env: Env): Promise<Response>
   if (env.GEO_PUBLIC_BUCKET && agentName(request)) return json({ accepted: true }, 202);
   const db = env.GEO_DB;
   const now = Date.now();
-  const insert = db.prepare(`INSERT INTO events (source, event_id, schema_version, name, page, listing_id, received_at, visit_id, detail, step)
-    VALUES ('browser', ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, event_id) DO NOTHING`)
-    .bind(id, version, name, page, listingId ?? null, now, visit?.id ?? null, detail ?? null, visit?.step ?? null);
+  const insert = db.prepare(`INSERT INTO events (source, event_id, schema_version, name, page, listing_id, received_at, visit_id, detail, step, action_count, last_photo)
+    VALUES ('browser', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, event_id) DO NOTHING`)
+    .bind(id, version, name, page, listingId ?? null, now, visit?.id ?? null, detail ?? null, visit?.step ?? null, actionCount ?? 1, lastPhoto ?? null);
   if (visit) await db.batch([saveVisit(db, visit, now), insert]);
   else await insert.run();
   return json({ accepted: true }, 202);
@@ -76,7 +80,8 @@ export async function recordEvent(request: Request, env: Env): Promise<Response>
 const day = 24 * 60 * 60 * 1000;
 const kstOffset = 9 * 60 * 60 * 1000;
 
-export async function reportEvents(request: Request, db: D1Database): Promise<Response> {
+export async function reportEvents(request: Request, env: Env): Promise<Response> {
+  const db = env.GEO_DB!;
   const query = new URL(request.url).searchParams;
   const period = query.get("days") ?? "7";
   const listing = query.get("listing");
@@ -86,21 +91,21 @@ export async function reportEvents(request: Request, db: D1Database): Promise<Re
   const until = Math.floor((Date.now() + kstOffset) / day) * day - kstOffset + day;
   const since = until - Number(period) * day;
   const bounds = [since, until];
-  if (query.get("view") === "log" || query.get("view") === "visitors") return activityLog(db, query, bounds, listing);
-  if (query.get("view") === "acquisition") return acquisitionReport(db, query, since, until);
+  if (query.get("view") === "log" || query.get("view") === "visitors") return activityLog(env, query, bounds, listing);
+  if (query.get("view") === "acquisition") return acquisitionReport(env, query, since, until);
   const byListing = listing === null ? "listing_id IS NOT NULL" : "listing_id = ?";
-  const [summary, listings, status, acquisition, agents, sources, discovery] = await db.batch([
-    db.prepare(`SELECT name, COUNT(*) AS count FROM report_events WHERE received_at >= ? AND received_at < ?
+  const [summary, listings, status, acquisition, sources, discovery] = await db.batch<Record<string, unknown>>([
+    db.prepare(`SELECT name, SUM(action_count) AS count FROM report_events WHERE received_at >= ? AND received_at < ?
       AND (detail IS NULL OR detail NOT GLOB '*_seen:*') GROUP BY name`).bind(...bounds),
     db.prepare(`WITH top_listings AS (
       SELECT listing_id FROM report_events WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND ${byListing}
-      GROUP BY listing_id ORDER BY COUNT(*) DESC, listing_id LIMIT 25
+      GROUP BY listing_id ORDER BY SUM(action_count) DESC, listing_id LIMIT 25
     )
-    SELECT listing_id AS listingId, name, COUNT(*) AS count FROM report_events
+    SELECT listing_id AS listingId, name, SUM(action_count) AS count FROM report_events
     WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND listing_id IN (SELECT listing_id FROM top_listings)
     GROUP BY listing_id, name ORDER BY listing_id, name`)
       .bind(...bounds, ...(listing === null ? [] : [listing]), ...bounds),
-    db.prepare(`SELECT MAX(received_at) AS lastReceivedAt, COUNT(*) AS count, COUNT(DISTINCT visit_id) AS visits
+    db.prepare(`SELECT MAX(received_at) AS lastReceivedAt, COALESCE(SUM(action_count), 0) AS count, COUNT(DISTINCT visit_id) AS visits
       FROM report_events WHERE received_at >= ? AND received_at < ?`).bind(...bounds),
     db.prepare(`SELECT v.channel, v.medium, v.campaign, COUNT(DISTINCT e.visit_id) AS visits,
       SUM(e.name IN ('page_view', 'listing_view')) AS views,
@@ -108,9 +113,6 @@ export async function reportEvents(request: Request, db: D1Database): Promise<Re
       FROM report_events e JOIN visits v ON v.id = e.visit_id
       WHERE e.received_at >= ? AND e.received_at < ?
       GROUP BY v.channel, v.medium, v.campaign ORDER BY visits DESC, v.channel, v.medium, v.campaign LIMIT 50`).bind(...bounds),
-    db.prepare(`SELECT detail AS agent, COUNT(*) AS count, SUM(page = 'detail') AS listings
-      FROM report_events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
-      GROUP BY detail ORDER BY count DESC, detail`).bind(...bounds),
     topSources(db, since, until),
     // Attribute a receipt only to earlier clicks on that listing in the same visit.
     // Count it once even if the visitor returned to the recommendation several times.
@@ -129,13 +131,23 @@ export async function reportEvents(request: Request, db: D1Database): Promise<Re
       (SELECT COUNT(*) FROM receipts WHERE theme = a.theme) AS receipts
     FROM actions a GROUP BY a.theme ORDER BY a.theme`).bind(...bounds, ...bounds),
   ]);
+  const { agents, added, latest, crawlerUnavailable } = await agentReport(env, since, until);
+  if (added) {
+    const total = summary.results.find(row => row.name === "agent_view");
+    if (total) total.count = Number(total.count) + added;
+    else summary.results.unshift({ name: "agent_view", count: added });
+    const metrics = status.results[0];
+    metrics.count = Number(metrics.count) + added;
+    metrics.lastReceivedAt = Math.max(Number(metrics.lastReceivedAt), latest);
+  }
   return json({
-    topSources: sources.results, agents: agents.results, since, until, totals: summary.results, listings: listings.results,
+    topSources: sources.results, agents, crawlerUnavailable, since, until, totals: summary.results, listings: listings.results,
     status: status.results[0], acquisition: acquisition.results, discovery: discovery.results,
   });
 }
 
-async function activityLog(db: D1Database, query: URLSearchParams, bounds: number[], listing: string | null) {
+async function activityLog(env: Env, query: URLSearchParams, bounds: number[], listing: string | null) {
+  const db = env.GEO_DB!;
   const visit = query.get("visit");
   const visitor = query.get("visitor");
   const grouped = query.get("view") === "visitors";
@@ -181,15 +193,31 @@ async function activityLog(db: D1Database, query: URLSearchParams, bounds: numbe
   }
   const size = 30;
   const { results } = await db.prepare(`SELECT e.id, ${position} AS position, e.received_at AS receivedAt, e.name, e.page, e.is_internal AS internal,
-    e.listing_id AS listingId, e.detail, e.visit_id AS visitId, v.channel, v.medium, v.campaign,
+    e.listing_id AS listingId, e.detail, e.action_count AS actionCount, e.last_photo AS lastPhoto, e.visit_id AS visitId, v.channel, v.medium, v.campaign,
     v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal,
     v.entry_page AS entryPage, v.entry_listing AS entryListing
     FROM classified_events e LEFT JOIN visits v ON v.id = e.visit_id
     WHERE ${conditions.join(" AND ")} ORDER BY position ${direction}, e.id ${direction} LIMIT ?`)
     .bind(...bindings, size + 1).all<{ id: number; position: number }>();
+  let crawlerUnavailable = false;
+  if (!visit && !visitor && !channel && !chatGptReads && (!name || name === "agent_view")) {
+    const hits = await crawlerLog(env)?.log(bounds[0], bounds[1], agent, listing, cursor?.split("-").map(Number) ?? [], size + 1)
+      .catch(() => {
+        console.error("GEO crawler log unavailable");
+        crawlerUnavailable = true;
+        return [];
+      });
+    if (hits?.length) {
+      results.push(...hits.map(hit => ({
+        ...hit, position: hit.receivedAt, name: "agent_view", internal: 0, visitId: null, actionCount: 1, lastPhoto: null,
+      })));
+      results.sort((a, b) => b.position - a.position || b.id - a.id);
+    }
+  }
   const events = results.slice(0, size);
   const last = events.at(-1);
   return json({
+    ...(crawlerUnavailable ? { crawlerUnavailable } : {}),
     events: events.map(({position, ...item}) => item),
     next: results.length > size && last ? `${last.position}-${last.id}` : null,
   });
@@ -201,12 +229,12 @@ async function visitorGroups(db: D1Database, conditions: string[], bindings: (st
   const size = 30;
   if (cursor) bindings.push(...cursor.split("-").map(Number));
   const { results } = await db.prepare(`WITH actions AS (
-    SELECT e.id, e.received_at AS receivedAt, e.visit_id AS visitId,
+    SELECT e.id, e.action_count, e.received_at AS receivedAt, e.visit_id AS visitId,
            COALESCE(v.visitor_id, v.id) AS visitorId, v.visitor_id IS NULL AS visitOnly
     FROM classified_events e JOIN visits v ON e.visit_id = v.id
     WHERE ${conditions.join(" AND ")}
   ), counts AS (
-    SELECT visitorId, COUNT(*) AS actionCount, COUNT(DISTINCT visitId) AS visitCount,
+    SELECT visitorId, SUM(action_count) AS actionCount, COUNT(DISTINCT visitId) AS visitCount,
            MAX(receivedAt) AS lastAt
     FROM actions GROUP BY visitorId
   ), latest AS (

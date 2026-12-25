@@ -95,3 +95,36 @@ test("app hints and agent names use fixed codes and keep signed browsers distinc
   }});
   assert.equal(agentName(signed), "ChatGPT-Agent");
 });
+
+test("browser coalesces bursts, flushes on exit and keeps the consultation step", () => {
+  const source = readFileSync(new URL("../../src/main/resources/static/app.js", import.meta.url), "utf8");
+  const requests = [];
+  const handlers = {};
+  const element = { dataset: {}, options: [], addEventListener() {}, querySelector() {} };
+  const document = {
+    referrer: "", addEventListener() {}, querySelectorAll: () => [],
+    querySelector: selector => selector.startsWith("#consult-") || selector === ".nav-count" ? element : null,
+    body: { dataset: {}, classList: { contains: () => true, toggle() {} }, hasAttribute: () => true },
+  };
+  const context = {
+    crypto, URL, URLSearchParams, document, setTimeout, clearTimeout,
+    window: { addEventListener(name, handler) { handlers[name] = handler; } },
+    performance: { getEntriesByType: () => [{ type: "navigate" }] },
+    location: new URL("https://geo.example.test/"),
+    fetch: async (_, {body}) => { requests.push(JSON.parse(body)); },
+  };
+  new Script(source.replace("  recordView();", "  window.send = recordEvent;")).runInNewContext(context);
+  for (const index of [2, 3, 4]) context.window.send("photo_change", "test001", undefined, index);
+  assert.equal(requests.length, 0);
+  const visit = context.window.send("consultation_submit", "test001");
+  assert.equal(visit.step, 2);
+  assert.equal(requests[0].lastPhoto, 4);
+  assert.equal(requests[0].actionCount, 3);
+  context.window.send("filter_change", undefined, "km");
+  context.window.send("filter_change", undefined, "year");
+  handlers.pagehide();
+  handlers.pagehide();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].actionCount, 2);
+  assert.equal(requests[2].detail, "year");
+});

@@ -1,4 +1,6 @@
 import { indexNowKey } from "../src/indexnow.ts";
+import { stripTypeScriptTypes } from "node:module";
+import { gunzipSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -64,7 +66,7 @@ before(async () => {
   await migrate(db);
 });
 
-async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql", "0004_acquisition.sql", "0005_push.sql", "0006_staff.sql", "0007_admin_traffic.sql"]) {
+async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql", "0004_acquisition.sql", "0005_push.sql", "0006_staff.sql", "0007_admin_traffic.sql", "0008_event_bursts.sql"]) {
   for (const file of files) {
     const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8");
     const statements = sql.replace(/^--.*$/gm, "").trim().split(/;\s*\n(?=CREATE |DROP |ALTER |INSERT )/);
@@ -93,7 +95,25 @@ function post(path: string, body: unknown, key?: string, origin = host) {
 const inquiry = { listingId: listing, contact: "reply@example.test", message: "가상의 구매 문의입니다." };
 const validEvent = { name: "listing_view", page: "detail", version: 1, listingId: listing };
 
-function productionRuntime() {
+function productionRuntime(split = false) {
+  const crawler = stripTypeScriptTypes(readFileSync("crawler-worker.ts", "utf8"));
+  const options = split ? {
+    scriptPath: undefined,
+    modules: [
+      { type: "ESModule", path: join(temporary, "index.js"),
+        contents: readFileSync(join(temporary, "index.js"), "utf8") + '\nexport { TestLog } from "./crawler.js";' },
+      { type: "ESModule", path: join(temporary, "crawler.js"), contents: crawler + `
+        export class TestLog extends CrawlerLog {
+          async archive() {
+            const real = Date.now;
+            Date.now = () => real() + 900000;
+            try { await this.alarm(); } finally { Date.now = real; }
+          }
+        }` },
+    ],
+    durableObjects: { GEO_CRAWLERS: { className: "TestLog", useSQLite: true } },
+    r2Buckets: { GEO_PUBLIC_BUCKET: "test-public-geo", ARCHIVE: "private" },
+  } : {};
   return new Miniflare(convertV4MiniflareOptions({
     modules: true, modulesRoot: temporary, scriptPath: join(temporary, "index.js"),
     cf: false, compatibilityDate: "2026-12-06",
@@ -105,11 +125,12 @@ function productionRuntime() {
     },
     outboundService: () => Response.json({ keys: [publicJwk] }),
     serviceBindings: { ASSETS: () => new Response("old static deployment") },
+    ...options,
   }));
 }
 
 test("ChatGPT reads include cloud browsers, exclude crawlers and never start a direct visit", async t => {
-  const app = productionRuntime();
+  const app = productionRuntime(true);
   t.after(() => app.dispose());
   const db = (await app.getBindings<{ GEO_DB: D1Database }>()).GEO_DB;
   await migrate(db);
@@ -183,6 +204,38 @@ test("ChatGPT reads include cloud browsers, exclude crawlers and never start a d
   assert.equal(apps.rows[0].channel, "chatgpt");
   const traffic = await (await app.dispatchFetch(reports, { headers })).json();
   assert.equal(traffic.topSources[0].kind, "app");
+  assert.equal((await db.prepare("SELECT COUNT(*) n FROM events WHERE source='agent'").first()).n, 4);
+  assert.deepEqual(traffic.agents, apps.agents);
+  assert.equal(traffic.status.count, 8);
+  const { GEO_CRAWLERS } = await app.getBindings();
+  const stub = GEO_CRAWLERS.getByName("public-v1");
+  const first = await stub.log(traffic.since, traffic.until, "GPTBot", null, [], 1);
+  await db.prepare(`INSERT INTO events(source,event_id,schema_version,name,page,detail,received_at)
+    VALUES('agent',?,2,'agent_view','home','GPTBot',?)`).bind(crypto.randomUUID(), first[0].receivedAt).run();
+  for (let i = 0; i < 32; i++) await stub.record("GPTBot", "detail", listing);
+  const merged = await (await app.dispatchFetch(reports, { headers })).json();
+  assert.deepEqual(merged.agents[0], { agent: "GPTBot", count: 34, listings: 32 });
+  assert.equal(merged.status.count, 41);
+  const filter = reports + "?view=log&name=agent:GPTBot";
+  const get = async url => (await app.dispatchFetch(url, { headers })).json();
+  const batch = await get(filter);
+  const more = await get(filter + "&before=" + batch.next);
+  assert.equal(batch.events.length, 30);
+  assert.equal(more.events.length, 4);
+  assert.equal(more.next, null);
+  assert.equal(new Set([...batch.events, ...more.events].map(row => row.id)).size, 34);
+  assert.equal((await get(filter + "&listing=" + otherListing)).events.length, 0);
+  assert.equal((await get(filter + "&channel=direct")).events.length, 0);
+  await stub.archive();
+  await stub.archive();
+  const archive = await app.getR2Bucket("ARCHIVE");
+  const lines = [];
+  for (const {key} of (await archive.list()).objects) {
+    const file = await archive.get(key);
+    lines.push(...gunzipSync(await file.arrayBuffer()).toString().trim().split("\n").map(line => JSON.parse(line)));
+  }
+  assert.equal(lines.length, 35);
+  assert.doesNotMatch(JSON.stringify(lines), /utm_source|private|ChatGPT/);
 });
 
 test("production routes use only the approved release and restrict admin access", async () => {
@@ -1228,4 +1281,35 @@ test("theme and pick traffic only credits the matching car after the click", asy
     theme: "first-car", impressions: 1, clicks: 1, pickImpressions: 1, pickClicks: 2, receipts: 1,
   });
   assert.deepEqual(result.discovery.map(row => row.receipts), [1, 0, 0]);
+});
+
+test("bursts are bounded, idempotent, and count actions in all reports", async t => {
+  const app = productionRuntime();
+  t.after(() => app.dispose());
+  const db = (await app.getBindings<{ GEO_DB: D1Database }>()).GEO_DB;
+  await migrate(db);
+  const event = { name: "photo_change", page: "detail", listingId: listing, lastPhoto: 4, actionCount: 7,
+    id: crypto.randomUUID(), version: 2, visit: { id: crypto.randomUUID(), step: 1, entryPage: "detail",
+      entryListing: listing, channel: "direct", medium: "unknown" } };
+  const send = async changes => (await app.dispatchFetch(host + "/api/events", {
+    method: "POST", headers: { Origin: host, "Content-Type": "application/json" },
+    body: JSON.stringify({ ...event, ...changes }),
+  })).status;
+  for (const invalid of [{name:"consultation_submit"}, { actionCount: 51 }, { actionCount: -1 }, { actionCount: 1.5 },
+    { lastPhoto: "4" }, { name: "listing_view", lastPhoto: undefined }]) assert.equal(await send(invalid), 400);
+  assert.equal(await send({}), 202);
+  assert.equal(await send({}), 202);
+  assert.equal(await send({ id: crypto.randomUUID(), name: "filter_change", listingId: undefined, page: "inventory",
+    lastPhoto: undefined, detail: "suv", actionCount: 3, visit: { ...event.visit, step: 2 } }), 202);
+  const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const get = async (q = "") => (await app.dispatchFetch(host + "/api/admin/events" + q, { headers })).json();
+  const report = await get();
+  assert.equal(report.status.count, 10);
+  assert.deepEqual(report.totals, [{name: "filter_change", count: 3}, {name: "photo_change", count: 7}]);
+  assert.equal(report.listings[0].count, 7);
+  assert.equal((await get("?view=visitors")).visitors[0].actionCount, 10);
+  const events = (await get("?view=log&visit=" + event.visit.id)).events;
+  assert.equal(events.length, 2);
+  assert.equal(events[0].lastPhoto, 4);
+  assert.equal(events[1].detail, "suv");
 });

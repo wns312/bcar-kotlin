@@ -1,3 +1,5 @@
+import { agentReport } from "./agents.ts";
+import type { Env } from "./http.ts";
 import { error, json } from "./http.ts";
 import { channels, validCampaign, validHost, validTag } from "./visits.ts";
 
@@ -32,7 +34,8 @@ export function topSources(db: D1Database, since: number, until: number) {
     GROUP BY sourceKey, v.channel, kind ORDER BY visits DESC, sourceKey, v.channel, kind LIMIT 5`).bind(since, until);
 }
 
-export async function acquisitionReport(db: D1Database, query: URLSearchParams, since: number, until: number) {
+export async function acquisitionReport(env: Env, query: URLSearchParams, since: number, until: number) {
+  const db = env.GEO_DB!;
   const group = query.get("group") ?? "source";
   const page = Number(query.get("page") ?? "0");
   const filter = query.get("kind");
@@ -74,12 +77,9 @@ export async function acquisitionReport(db: D1Database, query: URLSearchParams, 
     ? `SELECT visitId, startedAt, entryPage, entryListing, channel, medium, campaign, referrerHost, sourceTag,
         mediumTag, signal, sourceKey, kind, views, receipts FROM selected ORDER BY lastAt DESC, visitId`
     : `SELECT ${fields}, ${measures} FROM selected GROUP BY ${fields} ORDER BY visits DESC, ${fields}`;
-  const [totals, result, agents] = await db.batch<Record<string, unknown>>([
+  const [totals, result] = await db.batch<Record<string, unknown>>([
     db.prepare(`${base} SELECT ${measures}, MAX(lastAt) AS lastReceivedAt FROM selected`).bind(...params),
     db.prepare(`${base} ${rows} LIMIT ? OFFSET ?`).bind(...params, size + 1, size * page),
-    db.prepare(`SELECT detail AS agent, COUNT(*) AS count, SUM(page = 'detail') AS listings
-      FROM report_events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
-      GROUP BY detail ORDER BY count DESC, detail`).bind(since, until)
   ]);
   const items = result.results.slice(0, size);
   if (group === "paths" && items.length) {
@@ -96,6 +96,7 @@ export async function acquisitionReport(db: D1Database, query: URLSearchParams, 
         .map(({page, listingId, receivedAt}) => ({page, listingId, receivedAt}));
     }
   }
+  const { agents, crawlerUnavailable } = await agentReport(env, since, until);
   return json({since, until, group, page, hasMore: result.results.length > size, totals: totals.results[0],
-    rows: items, agents: agents.results});
+    rows: items, agents, crawlerUnavailable});
 }

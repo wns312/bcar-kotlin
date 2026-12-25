@@ -1,6 +1,10 @@
+import type { CrawlerLog } from "../crawler-worker.ts";
+
 export interface Env {
   ASSETS?: Fetcher;
   GEO_DB?: D1Database;
+  GEO_CRAWLERS?: DurableObjectNamespace<CrawlerLog>;
+  GEO_CRAWLER_ANALYTICS?: AnalyticsEngineDataset;
   GEO_INBOX_ENABLED?: string;
   GEO_PUSH_PUBLIC_KEY?: string;
   STAFF_PASSWORD_PEPPER?: string;

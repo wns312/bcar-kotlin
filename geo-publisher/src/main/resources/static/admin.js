@@ -249,6 +249,7 @@
   const visitorLabels = ['마지막 활동 (KST)', '방문자', '최근 유입', '방문 · 행동', '마지막 행동', '매물번호'];
   let nextLog;
 
+  const crawlerWarning = '자동 수집 로그를 불러오지 못해 일부 봇 기록이 빠졌습니다. 새로고침해 주세요.';
   const chatGptRead = agent => agent === 'ChatGPT-User' || agent === 'ChatGPT-Agent';
   const agentLabels = {
     'ChatGPT-User': 'ChatGPT 사용자 요청', 'ChatGPT-Agent': 'ChatGPT 에이전트',
@@ -340,6 +341,8 @@
     const agent = item.name === 'agent_view';
     const origin = agent ? agentCell('td', item.detail) : originCell(item);
     const action = element('td', agent && chatGptRead(item.detail) ? 'ChatGPT 열람' : events[item.name] ?? item.name);
+    if (item.actionCount > 1) action.append(element('small', item.actionCount + '회 연속'));
+    if (item.lastPhoto) action.append(element('small', '마지막 사진 ' + item.lastPhoto + '번'));
     if (!agent && item.detail) action.append(element('small', details[item.detail]));
     line.append(element('td', logTime.format(item.receivedAt)), visit, origin,
       element('td', pages[item.page]), action, listingCell(item));
@@ -402,7 +405,7 @@
       logTable.hidden = !body.children.length;
       nextLog = result.next;
       logMore.hidden = !nextLog;
-      note.textContent = logTable.hidden ? '조건에 맞는 행동 기록이 없습니다.' : '';
+      note.textContent = result.crawlerUnavailable ? crawlerWarning : logTable.hidden ? '조건에 맞는 행동 기록이 없습니다.' : '';
     } catch (code) {
       if (controller.signal.aborted) return;
       note.textContent = feedback(code);
@@ -753,6 +756,7 @@
       $('#source-help').textContent = paths
         ? '최근 활동순으로 첫 화면부터 최대 6개 화면을 표시합니다. 행동 보기에서 방문별 상세 기록을 확인할 수 있습니다.'
         : '경로 보기를 누르면 방문별 첫 화면과 이후 이동 순서를 확인할 수 있습니다.';
+      if (result.crawlerUnavailable) note.textContent = crawlerWarning;
       renderAgents(result.agents);
       $('.agent-report').hidden = false;
     } catch (code) {
@@ -817,6 +821,7 @@
       $('#listing-caption').textContent = listingFilter ? '선택한 매물의 건수' : '활동 건수 상위 25개 매물 · 상세 조회순';
       const last = result.status.lastReceivedAt;
       note.textContent = last ? '마지막 수집 ' + kst.format(last) + ' (KST)' : '선택한 기간에 수집된 이벤트가 없습니다.';
+      if (result.crawlerUnavailable) note.textContent += " " + crawlerWarning;
       reportUpdated = Date.now();
     } catch (code) {
       if (controller.signal.aborted) return;
@@ -1453,7 +1458,7 @@
         loadTraffic();
         break;
       case 'reports':
-        if (force || (!reportRequest && Date.now() - reportUpdated > 60000)) loadReport();
+        if (force || (!reportRequest && Date.now() - reportUpdated > 300000)) loadReport();
         break;
       case 'inbox':
         loadInbox();

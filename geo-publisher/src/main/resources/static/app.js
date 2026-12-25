@@ -235,11 +235,37 @@
     return {...activeVisit.visit};
   }
 
-  function recordEvent(name, listingId = currentListing, detail) {
+  // Send contiguous bursts as one row, preserving the number of actions. Flush
+  // before any other action so the visit step on a consultation stays exact.
+  let pending;
+  let flushTimer;
+  function flushEvents() {
+    if (!pending) return;
+    clearTimeout(flushTimer);
+    const batch = pending;
+    pending = undefined;
+    sendEvent(batch);
+  }
+
+  window.addEventListener('pagehide', flushEvents);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flushEvents(); });
+
+  function recordEvent(name, listingId = currentListing, detail, lastPhoto) {
+    if (!document.body.hasAttribute('data-geo-events') || !globalThis.crypto?.randomUUID) return;
+    const currentPage = page();
+    if (pending && (pending.name !== name || pending.listingId !== listingId || pending.page !== currentPage)) flushEvents();
+    if (name !== 'photo_change' && name !== 'filter_change') return sendEvent({name, listingId, page: currentPage, detail});
+    if (pending) clearTimeout(flushTimer);
+    pending = {name, listingId, page: currentPage, detail, lastPhoto, actionCount: (pending?.actionCount ?? 0) + 1};
+    if (pending.actionCount >= 50) flushEvents();
+    else flushTimer = setTimeout(flushEvents, 600);
+  }
+
+  function sendEvent(event) {
     if (!document.body.hasAttribute('data-geo-events') || !globalThis.crypto?.randomUUID) return;
     try {
       const visit = visitForEvent();
-      const body = JSON.stringify({id: crypto.randomUUID(), version: 2, name, page: page(), listingId, detail, visit});
+      const body = JSON.stringify({id: crypto.randomUUID(), version: 2, ...event, visit});
       fetch('/api/events', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body, keepalive: true, referrerPolicy: 'no-referrer'
       }).catch(() => {});
@@ -247,7 +273,23 @@
     } catch { /* Analytics must not block browsing or submission. */ }
   }
 
-  const recordView = () => recordEvent(currentListing ? 'listing_view' : 'page_view');
+  function recordView() {
+    // Ignore only immediate repeated reloads. Back/forward and new campaigns
+    // still represent genuine returns to a vehicle.
+    const key = 'bcar-last-detail';
+    if (document.body.hasAttribute('data-geo-events')) {
+      try {
+        const prior = JSON.parse(sessionStorage.getItem(key));
+        const now = Date.now();
+        if (currentListing && prior?.listing === currentListing && prior.visit === storedVisit()?.visit.id &&
+            now >= prior.at && now - prior.at < 5000 && performance.getEntriesByType('navigation')[0]?.type === 'reload') return;
+      } catch {}
+    }
+    const visit = recordEvent(currentListing ? 'listing_view' : 'page_view');
+    if (visit) {
+      try { sessionStorage.setItem(key, JSON.stringify({listing: currentListing, visit: visit.id, at: Date.now()})); } catch {}
+    }
+  }
   recordView();
   window.addEventListener('pageshow', event => { if (event.persisted) recordView(); });
   document.addEventListener('click', event => {
@@ -1551,7 +1593,7 @@
       if (next === photoIndex) return;
       thumbnails[photoIndex].setAttribute('aria-pressed', 'false');
       photoIndex = next;
-      recordEvent('photo_change');
+      recordEvent('photo_change', currentListing, undefined, photoIndex + 1);
       const thumbnail = thumbnails[photoIndex];
       thumbnail.setAttribute('aria-pressed', 'true');
       loadDeferred(thumbnail.firstElementChild);

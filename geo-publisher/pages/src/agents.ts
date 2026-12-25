@@ -59,6 +59,25 @@ export function agentName(request: Request): string | undefined {
   if (/bot\b|crawler|spider|slurp/i.test(ua)) return "other-bot";
 }
 
+// Keep user-directed AI reads on the same path as the historical detail log.
+const directed = new Set(["ChatGPT-User", "ChatGPT-Agent", "Claude-User", "Perplexity-User",
+  "Pickle-User", "MistralAI-User", "DuckAssistBot", "meta-externalfetcher", "Gemini-Deep-Research"]);
+
+export function crawlerLog(env: Env) {
+  return env.GEO_CRAWLERS?.getByName("public-v1");
+}
+
+async function recordCrawler(env: Env, agent: string, page: string, listing: string | null) {
+  // Analytics Engine can sample. The private archive provides exact counts and
+  // cursors, independently of SQL API credentials and sampling rates.
+  try {
+    env.GEO_CRAWLER_ANALYTICS?.writeDataPoint({
+      indexes: [agent], blobs: [agent, page, listing ?? ""], doubles: [1],
+    });
+  } catch { console.error("GEO crawler analytics failed"); }
+  await crawlerLog(env)!.record(agent, page, listing);
+}
+
 // Only successful public document GETs reach this hook. Never log query strings or raw user agents.
 export function recordAgent(request: Request, env: Env, path: string): Promise<unknown> | undefined {
   if (env.GEO_EVENTS_ENABLED !== "true" || !env.GEO_DB || request.method !== "GET") return;
@@ -67,8 +86,35 @@ export function recordAgent(request: Request, env: Env, path: string): Promise<u
   const agent = agentName(request);
   if (!agent) return;
   const page = match?.[1] ? "detail" : path.startsWith("/cars/") ? "inventory" : "home";
+  if (env.GEO_CRAWLERS && !directed.has(agent)) {
+    return recordCrawler(env, agent, page, match?.[1] ?? null);
+  }
   return env.GEO_DB.prepare(`INSERT INTO events
     (source, event_id, schema_version, name, page, listing_id, received_at, detail)
     VALUES ('agent', ?, 2, 'agent_view', ?, ?, ?, ?)`)
     .bind(crypto.randomUUID(), page, match?.[1] ?? null, Date.now(), agent).run();
+}
+
+type AgentCount = { agent: string; count: number; listings: number };
+
+export async function agentReport(env: Env, since: number, until: number) {
+  const [legacy, crawlers] = await Promise.all([
+    env.GEO_DB!.prepare(`SELECT detail AS agent, COUNT(*) AS count, SUM(page = 'detail') AS listings
+      FROM report_events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
+      GROUP BY detail`).bind(since, until).all<AgentCount>(),
+    crawlerLog(env)?.summary(since, until).catch(() => {
+      console.error("GEO crawler summary unavailable");
+      return null;
+    }),
+  ]);
+  const combined = new Map(legacy.results.map(row => [row.agent, row]));
+  let added = 0;
+  for (const row of crawlers?.agents ?? []) {
+    added += row.count;
+    const total = combined.get(row.agent);
+    if (total) { total.count += row.count; total.listings += row.listings; }
+    else combined.set(row.agent, row);
+  }
+  const agents = [...combined.values()].sort((a, b) => b.count - a.count || (a.agent < b.agent ? -1 : 1));
+  return { agents, added, crawlerUnavailable: crawlers === null, latest: crawlers?.latest ?? 0 };
 }
