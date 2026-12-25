@@ -139,6 +139,36 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `customer host is consistent across the logo links share tags and search metadata`() {
+        val origin = "https://chakeycatch.com/"
+        val catalog = CatalogProjector().project(CatalogInput(site.copy(baseUrl = origin), listOf(approved.copy(body = "SUV"))))
+        val output = directory.resolve("brand")
+        StaticPublisher(jacksonObjectMapper()) { byteArrayOf(1).inputStream() }.write(catalog, output)
+        for (path in listOf("", "cars/", "cars/car42x/", "cars/themes/weekend-suv/")) {
+            val doc = Jsoup.parse(output.resolve(path + "index.html").readText(), origin + path)
+            assertTrue("차키캐치" in doc.title())
+            assertEquals(origin + path, doc.select("link[rel=canonical]").attr("href"))
+            assertEquals(origin + path, doc.select("meta[property=og:url]").attr("content"))
+            assertEquals("차키캐치", doc.select("meta[property=og:site_name]").attr("content"))
+            assertEquals(2, doc.select(".brand img[alt=차키캐치]").size)
+            for (brand in doc.select(".brand")) {
+                assertEquals(origin, brand.absUrl("href"))
+                assertEquals(origin + "assets/chakey-catch.svg", brand.select("img").attr("abs:src"))
+            }
+            assertEquals(origin + "assets/chakey-symbol.svg", doc.select("link[rel=icon]").attr("abs:href"))
+        }
+        val home = Jsoup.parse(output.resolve("index.html").readText())
+        assertEquals("차키캐치 추천 매물", home.select("#pick-heading").text())
+        val schema = jacksonObjectMapper().readTree(home.select("script[type=application/ld+json]").first()!!.data())
+        assertEquals("차키캐치", schema["name"].asText())
+        assertEquals("ChaKey Catch", schema["alternateName"].asText())
+        for (file in listOf("catch.svg", "search.svg", "symbol.svg", "ui.woff2", "192.png")) {
+            assertTrue(output.resolve("assets/chakey-$file").exists(), file)
+        }
+        assertTrue("<loc>${origin}cars/car42x/</loc>" in output.resolve("sitemap.xml").readText())
+    }
+
+    @Test
     fun `home and inventory display exact counts matching pagination and structured data`() {
         val catalog = CatalogProjector().project(CatalogInput(site, listOf(approved)))
         val json = jacksonObjectMapper()
@@ -164,7 +194,7 @@ class StaticPublisherTest {
         val renderer = SiteRenderer(catalog, jacksonObjectMapper())
         val pages = catalog.listings.map { Jsoup.parse(renderer.detail(it)) }
         assertEquals(2, pages.map { it.title() }.distinct().size)
-        assertEquals("2023년식 현대 아반떼 · 38,200km | BCAR", pages.first().title())
+        assertEquals("2023년식 현대 아반떼 · 38,200km | 차키캐치", pages.first().title())
         val description = pages.first().select("meta[name=description]").attr("content")
         assertTrue("2023년식 현대 아반떼" in description && "38,200km" in description && "2022년 7월" in description)
         assertFalse("1,790" in description || "1790" in description || "점검기록부" in description)
@@ -188,14 +218,14 @@ class StaticPublisherTest {
         assertEquals("전체 1대", home.select(".all-stock span").text())
         assertEquals("전체 매물 보기 1대 ›", home.select(".inventory-link").text())
         assertTrue(home.select(".theme-tile").isEmpty())
-        assertEquals("BCAR 중고차 매매 | 수원 더베스트자동차 <수원>", home.title())
+        assertEquals("차키캐치 중고차 매매 | 수원 더베스트자동차 <수원>", home.title())
         val inventory = Jsoup.parse(renderer.inventory("../"))
         assertTrue(inventory.select("#inventory #search-form #keyword").isNotEmpty())
         assertEquals(1, inventory.select("#search-form #filter-reset").size)
         assertEquals(1, inventory.select("#search-form #make-toggle[aria-controls=make-dialog]").size)
         assertEquals(1, inventory.select("#search-form .chips").size)
         assertTrue(inventory.select("#criteria, .card-arrow").isEmpty())
-        assertFalse("BCAR 중고차" in inventory.body().text())
+        assertFalse("차키캐치 중고차" in inventory.body().text())
         assertEquals(listOf("1000", "1500", "2000", "3000"), inventory.select("#budget option").eachAttr("value").drop(1))
         assertEquals(listOf("30000", "50000", "100000", "150000"), inventory.select("#distance option").eachAttr("value").drop(1))
         assertEquals("2023", inventory.select("#year option").last()!!.attr("value"))

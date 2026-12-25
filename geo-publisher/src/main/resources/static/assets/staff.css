@@ -15,7 +15,7 @@ form { display:grid; gap:17px; }
 .sign-in form { margin-top:24px; }
 label { font-size:14px; font-weight:650; }
 input { width:100%; border-radius:8px; border:1px solid #c5ced5; padding:11px 13px; font-size:16px; font-weight:450; margin-top:6px; }
-input:focus { border-color:var(--action); outline:3px solid #e976501f; }
+input:focus { border-color:var(--action); outline:3px solid #1853eb1f; }
 input:read-only { background:var(--paper); }
 button:disabled { opacity:.65; cursor:wait; }
 [role=alert], #warning { color:#a33320; }

@@ -1,20 +1,18 @@
 /* Keep the regular inventory styles intact outside the saved view. */
 @font-face {
-  font-family: "BCAR Saved";
+  font-family: "Pretendard";
   src: url("./pretendard.woff2") format("woff2");
   font-weight: 100 900;
   font-display: swap;
 }
 .saved-ready {
-  --saved-ink: #181b20;
-  --saved-muted: #616a76;
+  --saved-ink: var(--navy);
+  --saved-muted: var(--muted);
   --saved-border: #edf0f3;
-  --saved-orange: #f6683a;
-  --saved-action: #d84e24;
 }
 .saved-ready .inventory {
   color: var(--saved-ink);
-  font: 1rem/1.45 "BCAR Saved",system-ui,sans-serif;
+  font: 1rem/1.45 "Pretendard",system-ui,sans-serif;
   letter-spacing: -.025em;
   -webkit-font-smoothing: antialiased;
 }
@@ -73,13 +71,13 @@
 }
 #saved-filters button:first-child { border: 1px solid #dce0e5; background: white; color: var(--saved-ink); }
 #saved-filters button:not(:first-child) svg { width: 14px; height: 14px; }
-#saved-filters .saved-condition { background: #fff0e9; color: #b83b16; }
+#saved-filters .saved-condition { background: var(--tint); color: var(--action); }
 .saved-condition span { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 #saved-filters .saved-reset { text-decoration: underline; text-underline-offset: 4px; background: none; padding-inline: 3px; color: var(--saved-muted); }
 .saved-ready .inventory-heading { margin: 15px 0 12px; gap: 6px; }
 .saved-ready .inventory-heading h2,.saved-ready .inventory-count,.saved-ready .sort select {
   color: var(--saved-muted);
-  font: 520 .91rem/1.45 "BCAR Saved",sans-serif;
+  font: 520 .91rem/1.45 "Pretendard",sans-serif;
   letter-spacing: -.03em;
   gap: 4px;
   margin: 0;
@@ -91,7 +89,7 @@
 .saved-ready .card-photo { aspect-ratio: 1.42; border-radius: 17px; }
 .saved-ready .card .card-photo>.vehicle-photo { inset: 0; width: 100%; height: 100%; transform: none; object-position: center 51%; }
 .saved-ready .card .favorite { background: transparent; border: 0; box-shadow: none; top: 6px; right: 6px; }
-.saved-ready .favorite .icon { fill: var(--saved-orange); stroke: white; stroke-width: 1.5; width: 24px; height: 24px; filter: drop-shadow(0 1px 3px #21304244); }
+.saved-ready .favorite .icon { fill: var(--action); stroke: white; stroke-width: 1.5; width: 24px; height: 24px; filter: drop-shadow(0 1px 3px #21304244); }
 .saved-ready .card-body { padding: 14px 1px 0; }
 .saved-ready .card h3,.saved-ready .card-trim {
   display: block;
@@ -110,14 +108,14 @@
 .saved-ready .card-specs li { white-space: nowrap; }
 .saved-ready .card-specs li+li:before { margin-right: 4px; }
 .saved-ready .card-bottom { border: 0; padding: 9px 0 0; margin: 0; }
-.saved-ready .price { color: var(--saved-ink); font-size: 1.5rem; font-weight: 730; letter-spacing: -.034em; }
+.saved-ready .price { color: var(--action); font-size: 1.5rem; font-weight: 730; letter-spacing: -.034em; }
 .saved-ready .price small,#compare-products strong small { margin-left: 3px; font-size: .68em; font-weight: 580; }
 .picking .inventory { padding-bottom: 120px; }
 .picking .back-to-top { bottom: 110px; }
 .picking .card { scroll-margin-bottom: 106px; }
 .picking .card>.favorite { display: none; }
 .picking .card-photo::after { position: absolute; content: ""; inset: 0; background: rgb(12 26 43 / 40%); border-radius: inherit; }
-.picking .picked .card-photo::after { background: none; border: 2px solid var(--saved-orange); }
+.picking .picked .card-photo::after { background: none; border: 2px solid var(--action); }
 [data-compare] { position: absolute; inset: 0; width: 100%; z-index: 1; border-radius: 14px; }
 [data-compare][aria-disabled=true] { cursor: default; }
 [data-compare] span {
@@ -134,7 +132,7 @@
   background: #17273a30;
   box-shadow: 0 1px 5px #0003;
 }
-[data-compare][aria-pressed=true] span { background: var(--saved-orange); }
+[data-compare][aria-pressed=true] span { background: var(--action); }
 [data-compare] svg { stroke-width: 3; }
 #compare-bar {
   position: fixed;
@@ -151,7 +149,7 @@
 #compare-picks>span { background: #f6f8fa; border: 1px dashed #b9c6d2; color: #81909e; }
 #compare-picks .vehicle-photo { width: 100%; height: 100%; position: absolute; border-radius: inherit; }
 #compare-picks button svg { position: absolute; width: 19px; height: 19px; border: 1px solid white; border-radius: 50%; color: white; background: #192539; right: -4px; top: -4px; padding: 2px; }
-#compare-open,#saved-filter .saved-apply { font-size: 1.05rem; font-weight: 655; border-radius: 13px; min-height: 52px; padding: 0 20px; color: white; background: var(--saved-action); }
+#compare-open,#saved-filter .saved-apply { font-size: 1.05rem; font-weight: 655; border-radius: 13px; min-height: 52px; padding: 0 20px; color: white; background: var(--action); }
 #compare-open { min-width: 230px; }
 #compare-open:disabled { background: #e7ebef; color: #657483; cursor: default; }
 
@@ -189,11 +187,11 @@ body:has(#saved-filter[open]) { overflow: hidden; }
   line-height: 46px;
 }
 #saved-filter .saved-field svg { position: absolute; right: 0; width: 16px; color: #939ca4; pointer-events: none; }
-.saved-field select.set,#saved-filter .saved-option[aria-pressed=true] { color: #c34521; font-weight: 650; }
+.saved-field select.set,#saved-filter .saved-option[aria-pressed=true] { color: var(--action); font-weight: 650; }
 .saved-field::-webkit-details-marker { display: none; }
 .saved-trims[open] summary svg { transform: rotate(90deg); }
 .saved-trims label { display: flex; align-items: center; min-height: 42px; gap: 10px; color: #47505e; font-size: .935rem; overflow-wrap: anywhere; }
-.saved-trims input[type=checkbox] { width: 18px; height: 18px; flex: none; accent-color: var(--saved-action); }
+.saved-trims input[type=checkbox] { width: 18px; height: 18px; flex: none; accent-color: var(--action); }
 .saved-actions { background: white; position: sticky; bottom: -12px; gap: 22px; padding: 12px 0 calc(18px + env(safe-area-inset-bottom)); }
 .saved-actions button:first-child { min-height: 48px; font-size: .95rem; font-weight: 545; color: var(--saved-muted); min-width: 65px; }
 .saved-apply { flex: 1; }
@@ -220,7 +218,7 @@ body:has(#saved-filter[open]) { overflow: hidden; }
 #compare-diff { margin-left: auto; font-size: .94rem; font-weight: 530; gap: 9px; color: #515962; min-height: 44px; }
 #compare-diff span { width: 37px; height: 22px; background: #d8dce1; border-radius: 14px; padding: 3px; }
 #compare-diff span::after { content:""; display: block; width: 16px; height: 16px; background: white; border-radius: 50%; box-shadow: 0 1px 3px #0002; }
-#compare-diff[aria-checked=true] span { background: var(--saved-orange); }
+#compare-diff[aria-checked=true] span { background: var(--action); }
 #compare-diff[aria-checked=true] span::after { transform: translateX(15px); }
 #compare-products,.compare-row { display: grid; grid-template-columns: var(--columns); column-gap: var(--gap); }
 #compare-products a { display: grid; grid-row: span 4; grid-template-rows: subgrid; min-width: 0; text-align: center; justify-items: center; align-items: center; }
@@ -229,7 +227,7 @@ body:has(#saved-filter[open]) { overflow: hidden; }
 #compare-products .compare-name svg { width: 12px; height: 12px; color: #88919f; }
 #compare-products strong { font-size: 1.44rem; margin-top: 4px; white-space: nowrap; font-weight: 735; line-height: 1.24; letter-spacing: -.042em; }
 #compare-products .delta { margin-top: 5px; font-size: .9rem; font-weight: 535; color: #707782; padding: 2px 0; }
-#compare-products .best { color: #c74419; background: #fff1ea; border-radius: 6px; padding-inline: 7px; font-weight: 650; }
+#compare-products .best { color: var(--action); background: var(--tint); border-radius: 6px; padding-inline: 7px; font-weight: 650; }
 #compare-tabs { margin-top: 14px; justify-content: center; gap: 32px; border-bottom: 1px solid #ebedf0; }
 #compare-tabs button { position: relative; font-size: 1.02rem; padding: 13px 2px 15px; color: #6c7480; font-weight: 535; white-space: nowrap; }
 #compare-tabs [aria-pressed=true] { color: var(--saved-ink); font-weight: 700; }
@@ -253,7 +251,7 @@ body:has(#saved-filter[open]) { overflow: hidden; }
 .compare-unit { margin-left: 1px; font-size: .91em; font-weight: 515; }
 .mileage-bar { display: block; width: 81%; max-width: 185px; height: 4px; border-radius: 4px; background: #eef0f3; margin: 9px auto 2px; overflow: hidden; }
 .mileage-bar span { display: block; height: 100%; background: #b7c0cb; border-radius: inherit; }
-.mileage-bar .shortest { background: #ff7a50; }
+.mileage-bar .shortest { background: var(--mint); }
 .compare-alert { color: #d84c3e; }
 .compare-equipped { color: #1e7164; font-weight: 575; }
 #compare-dialog .compare-equipped svg { width: 16px; height: 16px; stroke-width: 2.5; margin-right: 3px; vertical-align: -3px; }

@@ -239,7 +239,12 @@ internal class StaticPublisher(
             "app.js",
             "assets/pretendard.woff2",
             "assets/pretendard-license.txt",
-            "assets/bcar-heading.woff2",
+            "assets/chakey-ui.woff2",
+            "assets/chakey-catch.svg",
+            "assets/chakey-symbol.svg",
+            "assets/chakey-search.svg",
+            "assets/chakey-192.png",
+            "assets/liberation-license.txt",
             "assets/bcar-themes.webp",
             "assets/makes/license.txt",
         ) + savedAssets + makeLogos.values.distinct().map { "assets/makes/$it.png" }
@@ -258,8 +263,7 @@ internal class StaticPublisher(
             "admin/alerts.js",
             "admin/traffic.js",
             "assets/admin.webmanifest",
-            "assets/bcar-192.png",
-            "assets/bcar-512.png",
+            "assets/chakey-512.png",
         )
     }
 }

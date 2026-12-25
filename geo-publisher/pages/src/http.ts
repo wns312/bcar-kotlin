@@ -10,6 +10,7 @@ export interface Env {
   STAFF_PASSWORD_PEPPER?: string;
   GEO_EVENTS_ENABLED?: string;
   GEO_PUBLIC_ORIGIN?: string;
+  GEO_CHAKEY_MODE?: string;
   GEO_PREVIEW_BUCKET?: R2Bucket;
   GEO_PUBLIC_BUCKET?: R2Bucket;
   GEO_PUBLIC_LIVE?: string;
@@ -40,6 +41,17 @@ export function error(status: number, code: string): Response {
 
 export function isSiteOrigin(request: Request, env: Env): boolean {
   return env.GEO_PUBLIC_ORIGIN === new URL(request.url).origin;
+}
+
+// Keep Access, staff sessions and web push scoped to the original host.
+export const customerOrigin = "https://chakeycatch.com";
+export function customerMode(env: Env): "verify" | "live" | undefined {
+  if (env.GEO_PUBLIC_ORIGIN !== "https://bcarmotors.com" || !env.GEO_PUBLIC_BUCKET || env.GEO_PUBLIC_LIVE !== "true") return;
+  if (env.GEO_CHAKEY_MODE === "verify" || env.GEO_CHAKEY_MODE === "live") return env.GEO_CHAKEY_MODE;
+}
+
+export function isCustomerOrigin(request: Request, env: Env): boolean {
+  return isSiteOrigin(request, env) || (!!customerMode(env) && new URL(request.url).origin === customerOrigin);
 }
 
 export class RequestError extends Error {

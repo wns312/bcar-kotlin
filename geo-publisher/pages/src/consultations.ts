@@ -1,4 +1,4 @@
-import { error, isSiteOrigin, json, listingIdPattern, readJson, receiptPattern, uuidPattern } from "./http.ts";
+import { error, isCustomerOrigin, json, listingIdPattern, readJson, receiptPattern, uuidPattern } from "./http.ts";
 import type { Env } from "./http.ts";
 import { consultationVisit, saveVisit } from "./visits.ts";
 import { siteAsset } from "./preview.ts";
@@ -16,7 +16,7 @@ interface SavedRequest {
 
 export async function receiveConsultation(request: Request, env: Env): Promise<Response> {
   if (env.GEO_INBOX_ENABLED !== "true" || !env.GEO_DB) return error(503, "inbox_unavailable");
-  if (!isSiteOrigin(request, env)) return error(404, "not_found");
+  if (!isCustomerOrigin(request, env)) return error(404, "not_found");
   const key = request.headers.get("Idempotency-Key");
   const body = await readJson(request, 16384);
   const listing = body.listingId;

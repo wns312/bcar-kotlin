@@ -2,9 +2,9 @@
 self.addEventListener('push', event => {
   let count;
   try { count = event.data?.json()?.count; } catch { /* Show a generic alert. */ }
-  event.waitUntil(self.registration.showNotification('BCAR 구매상담', {
+  event.waitUntil(self.registration.showNotification('차키캐치 구매상담', {
     body: Number.isSafeInteger(count) && count > 0 ? '새 상담 ' + count + '건이 접수됐습니다.' : '새 상담이 접수됐습니다.',
-    icon: '/assets/bcar-192.png',
+    icon: '/assets/chakey-192.png',
     lang: 'ko',
   }));
 });

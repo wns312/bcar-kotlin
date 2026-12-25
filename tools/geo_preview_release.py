@@ -259,7 +259,8 @@ def publish(
     # Resolve shared assets straight from the current release, without loading
     # a large photo partition for each request. Keep routes for older readers.
     common = ("index.html", "cars/index.html", "cars/catalog.json", "styles.css", "app.js",
-              "assets/pretendard.woff2", "assets/bcar-heading.woff2", "assets/bcar-themes.webp",
+              "assets/pretendard.woff2", "assets/chakey-ui.woff2", "assets/bcar-themes.webp",
+              "assets/chakey-catch.svg", "assets/chakey-symbol.svg", "assets/chakey-search.svg", "assets/chakey-192.png",
               "admin/index.html", "admin.css", "admin.js", "_geo-listings.json")
     entrypoints = {}
     for name in (*common, *sorted(hot_paths)):

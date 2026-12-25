@@ -4,7 +4,7 @@ import { staffActor, staffSession } from "../src/staff.ts";
 import { recordAgent } from "../src/agents.ts";
 import { inAppSource } from "../src/in-app.ts";
 import { protectAdminPage, verifyAdmin } from "../src/access.ts";
-import { error, isSiteOrigin, RequestError, serve } from "../src/http.ts";
+import { customerMode, customerOrigin, error, isCustomerOrigin, RequestError, serve } from "../src/http.ts";
 import type { Env } from "../src/http.ts";
 import { fromPreview, fromPublic } from "../src/preview.ts";
 
@@ -12,9 +12,23 @@ const readableFiles = new Set(["/", "/styles.css", "/app.js", "/robots.txt", "/s
 const readableSections = /^\/(cars|reports|photos|assets)(?:\/|$)/;
 
 async function serveProduction(request: Request, env: Env, next: () => Promise<Response>, waitUntil: ExecutionContext["waitUntil"]): Promise<Response> {
-  if (!isSiteOrigin(request, env)) return error(404, "not_found");
+  if (!isCustomerOrigin(request, env)) return error(404, "not_found");
   const url = new URL(request.url);
   const path = url.pathname;
+  const mode = customerMode(env);
+  const customerHost = url.origin === customerOrigin;
+  if (customerHost) {
+    // Explicitly allow only customer routes on the host without admin Access policies.
+    if (path === "/api/consultations" || path === "/api/events") return next();
+    if (!readableFiles.has(path) && !readableSections.test(path) && path !== `/${indexNowKey}.txt`) {
+      return error(404, "not_found");
+    }
+  } else if (mode === "live" && (request.method === "GET" || request.method === "HEAD") &&
+      (path === "/" || path === "/index.html" || path === "/robots.txt" || path === "/sitemap.xml" ||
+       /^\/(cars|reports|photos)(?:\/|$)/.test(path))) {
+    // Preserve filters and campaign attribution. Never forward POST bodies or staff sessions.
+    return Response.redirect(customerOrigin + (path === "/index.html" ? "/" : path) + url.search, 301);
+  }
   if (path === "/staff" || path.startsWith("/staff/")) {
     if (env.GEO_PUBLIC_LIVE !== "true") return error(404, "not_found");
     if (path.startsWith("/staff/api/")) return next();
@@ -56,13 +70,16 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
   }
   if (!adminPage && asset.status === 200) {
     // The public renderer marks only live listing documents for indexing.
-    if (env.GEO_PUBLIC_LIVE === "true" && (path === "/robots.txt" || path === "/sitemap.xml" ||
+    if (env.GEO_PUBLIC_LIVE === "true" && !(customerHost && mode === "verify") &&
+        (path === "/robots.txt" || path === "/sitemap.xml" ||
         (themePath.test(path) && path.endsWith("/")) ||
         /^\/(?:cars\/(?:[a-z][a-z0-9]{5,23}\/)?)?$/.test(path))) {
       asset.headers.delete("X-Robots-Tag");
     }
     // Only public, non-inventory resources can be reused without rechecking a release.
-    if (path === "/assets/pretendard.woff2") asset.headers.set("Cache-Control", "private, max-age=2592000");
+    if (path === "/assets/pretendard.woff2" || path === "/assets/chakey-ui.woff2") {
+      asset.headers.set("Cache-Control", "private, max-age=2592000");
+    }
     if ((path === "/styles.css" || path === "/app.js") && url.searchParams.has("v")) {
       asset.headers.set("Cache-Control", "private, max-age=86400");
     }

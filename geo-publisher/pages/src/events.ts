@@ -1,7 +1,7 @@
 import { themeSlugs } from "./themes.ts";
 import { acquisitionReport, topSources } from "./acquisition.ts";
 import { agentName, agentNames, agentReport, crawlerLog } from "./agents.ts";
-import { error, isSiteOrigin, json, listingIdPattern, readJson, uuidPattern } from "./http.ts";
+import { error, isCustomerOrigin, json, listingIdPattern, readJson, uuidPattern } from "./http.ts";
 import type { Env } from "./http.ts";
 import { channels, isVisit, saveVisit } from "./visits.ts";
 
@@ -44,7 +44,7 @@ const listingEvents = ["listing_click", "favorite_add", "favorite_remove", "cons
 const legacyEvents = ["page_view", "listing_view", "search_submit", "gallery_open", "inspection_view", "consultation_open", "consultation_submit"];
 
 export async function recordEvent(request: Request, env: Env): Promise<Response> {
-  if (env.GEO_EVENTS_ENABLED !== "true" || !env.GEO_DB || !isSiteOrigin(request, env)) return error(404, "events_disabled");
+  if (env.GEO_EVENTS_ENABLED !== "true" || !env.GEO_DB || !isCustomerOrigin(request, env)) return error(404, "events_disabled");
   const fields = await readJson(request, 1024);
   const { id, name, page, listingId, version, visit, detail, actionCount, lastPhoto } = fields;
   if (Object.keys(fields).some(field => !["id", "name", "page", "listingId", "version", "visit", "detail", "actionCount", "lastPhoto"].includes(field)) ||

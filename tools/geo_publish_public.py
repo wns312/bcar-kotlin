@@ -1,4 +1,4 @@
-"""Publish only approved active listings and reviewed assets to BCAR Motors."""
+"""Publish only approved active listings and reviewed assets to ChaKey Catch."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +25,10 @@ from geo_refresh_preview import (
     report_renderer_digest, report_view, scan_live_inventory, stage_reused_reports,
 )
 
-ORIGIN = "https://bcarmotors.com/"
+# Shared by scheduled, approval-triggered and manual builds. Switch the default
+# only after the new Pages custom domain has passed HTTPS verification.
+DEFAULT_CHAKEY_MODE = "live"
+ORIGIN = "https://chakeycatch.com/" if os.environ.get("GEO_CHAKEY_MODE", DEFAULT_CHAKEY_MODE) == "live" else "https://bcarmotors.com/"
 BUSINESS_DEFAULTS = Path(__file__).resolve().parents[1] / "geo-publisher/pages/src/business.json"
 PREFIX = "geo-public/inventory"
 APPROVALS = "geo-public/approvals.json"
@@ -425,7 +428,7 @@ def publish_inventory(options, client, bucket):
                 count = len(ids)
                 pointer = dict(previous.pointer, approvalRevision=revision, listingCount=count)
                 switch_release(client, bucket, PREFIX, previous, pointer, check_approvals)
-            print(f"BCAR Motors release is current at {count} approved listings.")
+            print(f"ChaKey Catch release is current at {count} approved listings.")
             return
         progress("rendering", count=len(catalog["listings"]))
         stage_reused_reports(catalog, preview, reader, assets)
@@ -470,7 +473,7 @@ def publish_inventory(options, client, bucket):
                 approval_revision=revision, listing_count=listing_count,
                 progress=lambda done, total: progress("publishing", count=listing_count, done=done, total=total),
             )
-    print(f"BCAR Motors release has {listing_count} approved listings and {reports} ZIP viewers ({len(report_routes)} reused).")
+    print(f"ChaKey Catch release has {listing_count} approved listings and {reports} ZIP viewers ({len(report_routes)} reused).")
 
 
 if __name__ == "__main__":

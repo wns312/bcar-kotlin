@@ -1371,7 +1371,7 @@
         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
       if (ios && !navigator.standalone && !matchMedia('(display-mode: standalone)').matches) {
         button.hidden = true;
-        status.textContent = 'Safari에서 공유 → 홈 화면에 추가를 누른 뒤 홈 화면의 BCAR 앱에서 알림을 켜세요.';
+        status.textContent = 'Safari에서 공유 → 홈 화면에 추가를 누른 뒤 홈 화면의 차키캐치 앱에서 알림을 켜세요.';
         return;
       }
       if (!('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window)) {
@@ -1390,7 +1390,7 @@
         display(!!on, on ? '푸시 알림이 켜져 있습니다.' : '');
         if (Notification.permission === 'denied' && !on) {
           button.disabled = true;
-          status.textContent = '기기 또는 브라우저 설정에서 BCAR 알림을 허용한 뒤 다시 열어 주세요.';
+          status.textContent = '기기 또는 브라우저 설정에서 차키캐치 알림을 허용한 뒤 다시 열어 주세요.';
         }
       } catch (error) {
         if (error === 404) container.hidden = true;
@@ -1497,7 +1497,7 @@
     $('#period-field').hidden = !reports && next !== 'log';
     $('#report-feedback').hidden = next !== 'reports';
     $('#page-title').textContent = selected.textContent;
-    document.title = selected.textContent + ' | BCAR 관리자 대시보드';
+    document.title = selected.textContent + ' | 차키캐치 관리자 대시보드';
     if (previous === 'acquisition') trafficRequest?.abort();
     if (previous === 'log' && selectedVisit?.fromAcquisition) selectedVisit = null;
     if (previous === 'approval') approvals.pause();

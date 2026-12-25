@@ -44,7 +44,7 @@ internal class SiteRenderer(
     val themes by lazy { selectThemes(catalog.listings) }
     private val paged = catalog.listings.size > INVENTORY_PAGE_SIZE
     private val inventoryCount = number(catalog.listings.size)
-    private val dealer = if (publicSite) catalog.business["name"]?.takeIf { it.isNotBlank() } ?: "BCAR" else "BCAR"
+    private val dealer = if (publicSite) catalog.business["name"]?.takeIf { it.isNotBlank() } ?: SITE_NAME else SITE_NAME
     private val consultDisabled = if (catalog.listings.isEmpty()) " disabled" else ""
 
     private val bodyTypes by lazy {
@@ -189,14 +189,14 @@ internal class SiteRenderer(
         )
         return page(
             base,
-            "$SITE_NAME 매매 | $SITE_LOCALITY $dealer",
+            if (dealer == SITE_NAME) "$SITE_NAME | $SITE_LOCALITY 중고차 매매" else "$SITE_NAME 중고차 매매 | $SITE_LOCALITY $dealer",
             description,
             "",
             contents,
             mapOf(
                 "@type" to "WebSite",
                 "name" to SITE_NAME,
-                "alternateName" to "비카",
+                "alternateName" to "ChaKey Catch",
                 "url" to canonical(""),
                 "description" to description,
             ),
@@ -430,7 +430,7 @@ internal class SiteRenderer(
                     }
                 }
             },
-            "pageTitle" to if (path.isEmpty()) escape(title) else "${escape(title)} | BCAR",
+            "pageTitle" to if (path.isEmpty()) escape(title) else "${escape(title)} | $SITE_NAME",
             "description" to escape(description),
             "canonical" to escape(canonical(path)),
             "structuredData" to json.writeValueAsString(mapOf("@context" to "https://schema.org") + schema).replace("<", "\\u003c"),
@@ -751,7 +751,7 @@ internal class SiteRenderer(
     private fun number(value: Int): String = NumberFormat.getIntegerInstance(Locale.KOREA).format(value)
 
     private companion object {
-        const val SITE_NAME = "BCAR 중고차"
+        const val SITE_NAME = "차키캐치"
         const val SITE_LOCALITY = "수원"
         val consultSearch =
             """

@@ -37,8 +37,8 @@ fun main(args: Array<String>) {
         }
     }
     if (publicR2) {
-        require(catalog.baseUrl.toString() == "https://bcarmotors.com/") {
-            "Public R2 output requires the BCAR Motors host"
+        require(catalog.baseUrl.toString() in setOf("https://bcarmotors.com/", "https://chakeycatch.com/")) {
+            "Public R2 output requires an approved customer host"
         }
     }
     val count = StaticPublisher(json, privateR2 = privateR2, publicR2 = publicR2) { file ->

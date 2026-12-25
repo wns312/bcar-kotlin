@@ -95,7 +95,7 @@ function post(path: string, body: unknown, key?: string, origin = host) {
 const inquiry = { listingId: listing, contact: "reply@example.test", message: "가상의 구매 문의입니다." };
 const validEvent = { name: "listing_view", page: "detail", version: 1, listingId: listing };
 
-function productionRuntime(split = false) {
+function productionRuntime(split = false, origin = host, mode = "") {
   const crawler = stripTypeScriptTypes(readFileSync("crawler-worker.ts", "utf8"));
   const options = split ? {
     scriptPath: undefined,
@@ -121,13 +121,60 @@ function productionRuntime(split = false) {
     d1Databases: { GEO_DB: "00000000-0000-4000-8000-000000000003" },
     bindings: {
       ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: application, ACCESS_ADMIN_EMAILS: adminEmail,
-      STAFF_PASSWORD_PEPPER: crypto.randomUUID(), GEO_PUSH_PUBLIC_KEY: "test-public-key", GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true", GEO_EVENTS_ENABLED: "true",
+      STAFF_PASSWORD_PEPPER: crypto.randomUUID(), GEO_PUSH_PUBLIC_KEY: "test-public-key", GEO_PUBLIC_ORIGIN: origin,
+      GEO_CHAKEY_MODE: mode, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true", GEO_EVENTS_ENABLED: "true",
     },
     outboundService: () => Response.json({ keys: [publicJwk] }),
     serviceBindings: { ASSETS: () => new Response("old static deployment") },
     ...options,
   }));
 }
+
+test("ChaKey cutover verifies the new origin first, then moves customer links only", async () => {
+  const old = "https://bcarmotors.com";
+  const site = "https://chakeycatch.com";
+  const path = "/cars/test001/?q=%EC%B0%A8&fuel=EV&fuel=LPG&utm_source=naver";
+  for (const mode of ["", "verify", "live"]) {
+    const app = productionRuntime(false, old, mode);
+    try {
+      const bucket = await app.getR2Bucket("GEO_PUBLIC_BUCKET");
+      const prefix = "geo-public/inventory/";
+      const hash = createHash("sha256").update("home").digest("hex");
+      await bucket.put(prefix + "objects/" + hash, "home", { httpMetadata: { contentType: "text/html" } });
+      await bucket.put(prefix + "current.json", JSON.stringify({ version: 1, routes: {}, entrypoints: { "index.html": hash } }));
+      const get = (url: string) => app.dispatchFetch(url, { redirect: "manual" });
+      const moved = mode === "live";
+      assert.equal((await get(old + "/")).status, moved ? 301 : 200);
+      const home = await get(site + "/");
+      assert.equal(home.status, mode ? 200 : 404);
+      if (mode) assert.equal(home.headers.get("X-Robots-Tag"), moved ? null : "noindex, nofollow");
+      assert.equal((await get("https://bcarmotors.pages.dev/")).status, 404);
+      assert.equal((await get(old + "/admin/")).status, 401);
+      for (const route of ["/admin/", "/admin.css", "/api/admin/events", "/staff/", "/staff/api/listing", "/_geo-listings.json"]) {
+        assert.equal((await get(site + route)).status, 404, route);
+      }
+      if (!moved) continue;
+      assert.equal((await get(old + "/index.html?ref=old")).headers.get("Location"), site + "/?ref=old");
+      for (const route of [path, "/cars", "/cars/themes/first-car/", "/reports/test001/", "/photos/car.webp", "/robots.txt", "/sitemap.xml"]) {
+        const response = await get(old + route);
+        assert.equal(response.status, 301);
+        assert.equal(response.headers.get("Location"), site + route);
+      }
+      assert.equal((await app.dispatchFetch(old + path, { method: "HEAD", redirect: "manual" })).status, 301);
+      assert.equal((await app.dispatchFetch(old + path, { method: "POST", redirect: "manual" })).status, 405);
+      for (const name of ["consultations", "events"]) {
+        const submit = (origin: string, target = origin) => app.dispatchFetch(target + "/api/" + name, {
+          method: "POST", redirect: "manual", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}",
+        });
+        assert.equal((await submit(old)).status, 400);
+        assert.equal((await submit(site)).status, 400);
+        assert.equal((await submit(old, site)).status, 403);
+      }
+    } finally {
+      await app.dispose();
+    }
+  }
+});
 
 test("ChatGPT reads include cloud browsers, exclude crawlers and never start a direct visit", async t => {
   const app = productionRuntime(true);
