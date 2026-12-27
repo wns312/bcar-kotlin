@@ -192,7 +192,7 @@ class PublicLaunchTest(unittest.TestCase):
             publish(bucket, "private", site)
             self.assertNotIn("history", current_release(bucket, "private").pointer)
 
-    def test_disclosures_require_explicit_recent_values_and_unique_report_fields(self):
+    def test_disclosures_require_explicit_dated_values_and_unique_report_fields(self):
         now = datetime.now(timezone.utc)
         detail = checked_car("example-one", "111")["detail"]
         detail["disclosureCheckedAt"] = now.isoformat()
@@ -201,7 +201,9 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertIsNone(checked_liens(dict(detail, hasMortgage=invalid), now))
         for stamp in (None, "", "not a date", "2026-01-01", (now + timedelta(hours=1)).isoformat()):
             self.assertIsNone(checked_liens(dict(detail, disclosureCheckedAt=stamp), now))
-        self.assertIsNone(checked_liens(detail, now + timedelta(days=8)))
+        for days in (7, 8, 30, 365):
+            with self.subTest(days=days):
+                self.assertEqual(checked_liens(detail, now), checked_liens(detail, now + timedelta(days=days)))
         self.assertEqual(["열선"], vehicle_options({"options": ["열선 ", " 열선", ""]}))
         self.assertEqual([], vehicle_options({"options": "열선"}))
         self.assertEqual(["가죽"], vehicle_options(detail, " 가죽, 가죽"))
@@ -515,8 +517,11 @@ class PublicLaunchTest(unittest.TestCase):
                     vehicle["detail"].update(fields)
                     self.assertEqual([], catalog(rows, sellers={public_id: seller})["listings"])
                 verify.assert_not_called()
-            vehicle["detail"].update(tradeType="매매알선", sellingDealer="테스트상사")
+            observed = datetime.now(timezone.utc) - timedelta(days=15)
+            vehicle["detail"].update(tradeType="매매알선", sellingDealer="테스트상사",
+                                     disclosureCheckedAt=observed.astimezone(timezone(timedelta(hours=9))).isoformat())
             with_seller, = catalog(rows, sellers={public_id: seller})["listings"]
+            self.assertEqual(observed.isoformat(), with_seller["disclosureCheckedAt"])
             self.assertEqual("제시-001", with_seller["presentationNumber"])
             self.assertFalse(with_seller["hasSeizure"])
             self.assertTrue(with_seller["hasMortgage"])

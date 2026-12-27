@@ -1,6 +1,6 @@
 """Read vehicle disclosures from the matched inspection record and vehicle detail."""
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 import json
 import re
@@ -149,18 +149,19 @@ def vehicle_options(detail, override=None):
 
 
 def checked_liens(detail, now):
-    """Do not trust legacy booleans, which also encoded parse failures as false."""
+    """Publish dated observations. Legacy undated flags can encode parse failures as false."""
     try:
         at = datetime.fromisoformat(detail.get("disclosureCheckedAt") or "")
-        if not timedelta(0) <= now - at <= timedelta(days=7):
+        if at.tzinfo is None or at > now:
             return None
-    except (TypeError, ValueError):
+        checked_at = at.astimezone(timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError):
         return None
     if not all(isinstance(detail.get(k), bool) for k in ("hasSeizure", "hasMortgage")):
         return None
     return {
         "hasSeizure": detail["hasSeizure"], "hasMortgage": detail["hasMortgage"],
-        "disclosureCheckedAt": at.astimezone(timezone.utc).isoformat(),
+        "disclosureCheckedAt": checked_at,
     }
 
 
