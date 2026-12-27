@@ -367,6 +367,10 @@ test("production routes use only the approved release and restrict admin access"
     assert.equal((await production.dispatchFetch(host + "/cars/catalog.json")).headers.get("X-Robots-Tag"), "noindex, nofollow");
     assert.equal((await production.dispatchFetch("https://legacy.example.test/")).status, 404);
     assert.equal(await (await production.dispatchFetch(host + path)).text(), "approved photo");
+    const photoHead = await production.dispatchFetch(host + path, { method: "HEAD" });
+    assert.equal(photoHead.status, 200);
+    assert.equal(photoHead.headers.get("Content-Type"), "image/jpeg");
+    assert.equal(await photoHead.text(), "");
     const view = await production.dispatchFetch(host + "/" + report);
     assert.equal(await view.text(), "verified ZIP viewer");
     assert.equal(view.headers.get("X-Robots-Tag"), "noindex, nofollow");
@@ -546,7 +550,10 @@ test("production routes use only the approved release and restrict admin access"
     await switchRelease(false);
     assert.equal((await production.dispatchFetch(host + "/" + disclosure)).status, 404);
     assert.equal((await production.dispatchFetch(host + path)).status, 404);
+    assert.equal((await production.dispatchFetch(host + path + "?retry=1")).status, 404);
     assert.equal((await production.dispatchFetch(host + "/" + report)).status, 404);
+    await switchRelease(true);
+    assert.equal(await (await production.dispatchFetch(host + path)).text(), "approved photo");
   } finally {
     await production.dispose();
   }

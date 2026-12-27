@@ -8,9 +8,65 @@ const publicPrefix = "geo-public/inventory";
 const fingerprint = /^[0-9a-f]{64}$/;
 const regularPath = /^[a-zA-Z0-9_.\/-]+$/;
 const imageTypes = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" } as const;
+const originalPath = /^photos\/([a-f0-9]{64})\.(jpg|png|webp)$/;
+const cardPath = /^photos\/cards-v1\/[a-f0-9]{64}\.webp$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// One public release per isolate. Always revalidate the pointer, including for
+// hits and misses. Never fall back to old permissions if R2 is unavailable.
+type Release = { routes: Record<string, unknown>; entrypoints?: unknown };
+let lastPublicRelease: { etag: string; data: Release } | undefined;
+const photoShards = new Map<string, { hash: string; paths: Map<string, string> }>();
+
+function hasBody(object: R2Object): object is R2ObjectBody {
+  return "body" in object;
+}
+
+async function readRelease(bucket: R2Bucket, prefix: string, publicPhoto: boolean): Promise<Release | undefined> {
+  // Capture the exact version used for this conditional read before yielding.
+  const previous = publicPhoto ? lastPublicRelease : undefined;
+  const key = prefix + "/current.json";
+  const pointer = previous
+    ? await bucket.get(key, { onlyIf: { etagDoesNotMatch: previous.etag } })
+    : await bucket.get(key);
+  if (!pointer) return;
+  if (!hasBody(pointer)) {
+    if (previous && pointer.etag === previous.etag) return previous.data;
+    throw new RequestError(503, "preview_unavailable");
+  }
+  const data: unknown = await pointer.json();
+  if (!isRecord(data) || data.version !== 1 || !isRecord(data.routes)) {
+    throw new RequestError(503, "preview_unavailable");
+  }
+  const release = { routes: data.routes, entrypoints: data.entrypoints };
+  if (publicPhoto && pointer.etag) lastPublicRelease = { etag: pointer.etag, data: release };
+  return release;
+}
+
+async function routeObject(bucket: R2Bucket, prefix: string, id: string, hash: string, key: string, publicPhoto: boolean) {
+  // A release pins immutable route shards by content hash. A changed shard
+  // immediately invalidates both previously approved and previously absent URLs.
+  const cached = publicPhoto ? photoShards.get(id) : undefined;
+  if (cached?.hash === hash) return cached.paths.get(key);
+  const index = await bucket.get(prefix + "/objects/" + hash);
+  if (!index) throw new RequestError(503, "preview_unavailable");
+  const routes: unknown = await index.json();
+  if (!isRecord(routes)) return;
+  // At most 256 shards, no photo bodies or private routes. Oversized shards
+  // still resolve normally without retaining them across requests.
+  if (publicPhoto && index.size <= 96 * 1024) {
+    const paths = new Map<string, string>();
+    for (const [path, value] of Object.entries(routes)) {
+      if ((originalPath.test(path) || cardPath.test(path)) && typeof value === "string" && fingerprint.test(value)) {
+        paths.set(path, value);
+      }
+    }
+    photoShards.set(id, { hash, paths });
+  }
+  return Object.hasOwn(routes, key) ? routes[key] : undefined;
 }
 
 async function objectResponse(object: R2ObjectBody, head: boolean, type?: string): Promise<Response> {
@@ -47,15 +103,12 @@ async function fromRelease(
   prefix: string,
 ): Promise<Response | undefined> {
   if (!bucket) return;
-  const pointer = await bucket.get(prefix + "/current.json");
-  if (!pointer) return;
-  const data: unknown = await pointer.json();
-  if (!isRecord(data) || data.version !== 1 || !isRecord(data.routes)) {
-    throw new RequestError(503, "preview_unavailable");
-  }
-
   const asset = pathname.slice(1);
-  const photo = /^photos\/([a-f0-9]{64})\.(jpg|png|webp)$/.exec(asset);
+  const photo = originalPath.exec(asset);
+  const publicPhoto = prefix === publicPrefix && asset.startsWith("photos/");
+  if (publicPhoto && !photo && !cardPath.test(asset)) return error(404, "not_found");
+  const data = await readRelease(bucket, prefix, publicPhoto);
+  if (!data) return;
   if (photo && prefix === previewPrefix) return photoResponse(bucket, photo, head);
 
   const path = pathname.endsWith("/") ? asset + "index.html" : asset;
@@ -78,10 +131,7 @@ async function fromRelease(
     const bucketId = hash[0].toString(16).padStart(2, "0");
     const routesHash = data.routes[bucketId];
     if (typeof routesHash !== "string" || !fingerprint.test(routesHash)) return error(404, "not_found");
-    const index = await bucket.get(prefix + "/objects/" + routesHash);
-    if (!index) throw new RequestError(503, "preview_unavailable");
-    const routes: unknown = await index.json();
-    objectKey = isRecord(routes) && Object.hasOwn(routes, key) ? routes[key] : null;
+    objectKey = await routeObject(bucket, prefix, bucketId, routesHash, key, publicPhoto);
   }
   if (typeof objectKey !== "string" || !fingerprint.test(objectKey)) return error(404, "not_found");
   if (photo) return objectKey === photo[1] ? photoResponse(bucket, photo, head) : error(404, "not_found");
