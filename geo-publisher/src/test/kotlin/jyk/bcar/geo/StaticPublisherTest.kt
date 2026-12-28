@@ -965,6 +965,25 @@ class StaticPublisherTest {
                 assertEquals("/assets/staff.webmanifest", staff.selectFirst("link[rel=manifest]")?.attr("href"))
                 assertTrue(output.resolve("admin/accounts.html").exists())
             }
+            val touchIcon = home.select("link[rel=apple-touch-icon]").attr("href").removePrefix(".")
+            val portals = if (mode == "public") listOf("admin", "staff") else listOf("admin")
+            for (portal in portals) {
+                val manifest = jacksonObjectMapper().readTree(output.resolve("assets/$portal.webmanifest").readText())
+                assertEquals(touchIcon, manifest["icons"][0]["src"].asText())
+                for (icon in manifest["icons"]) {
+                    val path = icon["src"].asText().substringBefore('?').removePrefix("/")
+                    val image = javax.imageio.ImageIO.read(output.resolve(path).toFile())
+                    assertEquals(icon["sizes"].asText(), "${image.width}x${image.height}")
+                    assertEquals(0xffe373, image.getRGB(0, 0) and 0xffffff)
+                }
+            }
+            val screens = if (mode == "public") listOf("staff/login.html", "staff/dashboard.html", "admin/accounts.html") else emptyList()
+            for (screen in screens + "admin/index.html") {
+                val document = Jsoup.parse(output.resolve(screen).readText())
+                assertEquals(touchIcon, document.select("link[rel=apple-touch-icon]").attr("href"))
+                assertEquals("/assets/chakey-catch.svg", document.select(".brand img").attr("src").substringBefore('?'))
+            }
+            assertTrue("icon: '$touchIcon'" in output.resolve("admin/alerts.js").readText())
             val discovery = checkNotNull(page.selectFirst("#panel-reports #discovery-report[hidden] table"))
             assertEquals(
                 listOf("테마", "테마관 노출", "테마관 클릭", "추천 노출", "추천 클릭", "상담 접수"),
