@@ -44,7 +44,6 @@ internal class SiteRenderer(
     val themes by lazy { selectThemes(catalog.listings) }
     private val paged = catalog.listings.size > INVENTORY_PAGE_SIZE
     private val inventoryCount = number(catalog.listings.size)
-    private val dealer = if (publicSite) catalog.business["name"]?.takeIf { it.isNotBlank() } ?: SITE_NAME else SITE_NAME
     private val consultDisabled = if (catalog.listings.isEmpty()) " disabled" else ""
 
     private val bodyTypes by lazy {
@@ -160,7 +159,7 @@ internal class SiteRenderer(
 
     fun home(): String {
         val base = "./"
-        val description = "$SITE_LOCALITY $dealer 중고차 매물. 차량별 판매가, 연식, 주행거리와 점검 정보를 제공합니다."
+        val description = "중고차 가격과 연식, 주행거리를 비교하고 차량별 점검 기록을 확인해 보세요."
         val content = recommendations(base).ifEmpty {
             val fallback = fallbackListings(catalog.listings)
             if (fallback.isEmpty()) {
@@ -189,7 +188,7 @@ internal class SiteRenderer(
         )
         return page(
             base,
-            if (dealer == SITE_NAME) "$SITE_NAME | $SITE_LOCALITY 중고차 매매" else "$SITE_NAME 중고차 매매 | $SITE_LOCALITY $dealer",
+            "$SITE_NAME 중고차",
             description,
             "",
             contents,
@@ -207,7 +206,7 @@ internal class SiteRenderer(
         val theme = group.theme
         val base = "../../../"
         val title = "${theme.title} 중고차 | ${filterLabel(theme)}"
-        val description = "$SITE_LOCALITY $dealer · $title. ${theme.buyingTip}"
+        val description = "$title. ${theme.buyingTip}"
         val contents = render(
             "theme",
             base,
@@ -291,11 +290,11 @@ internal class SiteRenderer(
         val items = first.mapIndexed { index, listing ->
             mapOf("@type" to "ListItem", "position" to index + 1, "name" to listing.fullName, "url" to canonical(listing.path))
         }
-        val title = "$SITE_LOCALITY 중고차 매물"
+        val title = "중고차 매물"
         return page(
             base,
             title,
-            "${dealer}의 $title ${inventoryCount}대. 국산차·수입차, 차종, 연료, 제조사, 모델, 트림, 가격, 연식, 주행거리로 검색할 수 있습니다.",
+            "$title ${inventoryCount}대. 국산차·수입차, 차종, 연료, 제조사, 모델, 트림, 가격, 연식, 주행거리로 검색할 수 있습니다.",
             "cars/",
             contents,
             mapOf(
@@ -370,7 +369,7 @@ internal class SiteRenderer(
             "차량 사진과 기본 정보"
         }
         // Only the serving layer knows the selling price after the current margin is applied.
-        val description = "$SITE_LOCALITY 중고차 · $year${listing.fullName}, 주행거리 $mileage, " +
+        val description = "중고차 · $year${listing.fullName}, 주행거리 $mileage, " +
             "최초 등록 ${registered.year}년 ${registered.monthValue}월. $documents."
         return page(
             base,
@@ -752,7 +751,6 @@ internal class SiteRenderer(
 
     private companion object {
         const val SITE_NAME = "차키캐치"
-        const val SITE_LOCALITY = "수원"
         val consultSearch =
             """
             <label for="consult-search">차량 검색</label>

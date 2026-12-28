@@ -147,6 +147,8 @@ class StaticPublisherTest {
         for (path in listOf("", "cars/", "cars/car42x/", "cars/themes/weekend-suv/")) {
             val doc = Jsoup.parse(output.resolve(path + "index.html").readText(), origin + path)
             assertTrue("차키캐치" in doc.title())
+            assertEquals(doc.title(), doc.select("meta[property=og:title]").attr("content"))
+            assertFalse("수원" in doc.title() || "수원" in doc.select("meta[property=og:description]").attr("content"))
             assertEquals(origin + path, doc.select("link[rel=canonical]").attr("href"))
             assertEquals(origin + path, doc.select("meta[property=og:url]").attr("content"))
             assertEquals("차키캐치", doc.select("meta[property=og:site_name]").attr("content"))
@@ -242,7 +244,7 @@ class StaticPublisherTest {
     }
 
     @Test
-    fun `the search target includes the expanded finder and the dealer is retained in SEO`() {
+    fun `the search target includes the expanded finder and the homepage uses the brand in link previews`() {
         val business = mapOf("name" to "더베스트자동차 <수원>")
         val catalog = CatalogProjector().project(CatalogInput(site.copy(business = business), listOf(approved.copy(modelYear = 2023))))
         val renderer = SiteRenderer(catalog, jacksonObjectMapper(), publicSite = true)
@@ -253,8 +255,19 @@ class StaticPublisherTest {
         assertEquals("전체 1대", home.select(".all-stock span").text())
         assertEquals("전체 매물 보기 1대 ›", home.select(".inventory-link").text())
         assertTrue(home.select(".theme-tile").isEmpty())
-        assertEquals("차키캐치 중고차 매매 | 수원 더베스트자동차 <수원>", home.title())
+        assertEquals("차키캐치 중고차", home.title())
+        assertEquals(home.title(), home.select("meta[property=og:title]").attr("content"))
+        assertEquals(business.getValue("name"), home.select("footer .business-info dd").first()!!.text())
+        val schema = jacksonObjectMapper().readTree(home.select("script[type=application/ld+json]").first()!!.data())
+        assertEquals("차키캐치", schema["name"].asText())
+        assertEquals(home.select("meta[name=description]").attr("content"), schema["description"].asText())
         val inventory = Jsoup.parse(renderer.inventory("../"))
+        assertEquals("중고차 매물 | 차키캐치", inventory.title())
+        for (doc in listOf(home, inventory)) {
+            val description = doc.select("meta[name=description]").attr("content")
+            assertEquals(description, doc.select("meta[property=og:description]").attr("content"))
+            assertFalse("더베스트자동차" in description || "수원" in description)
+        }
         assertTrue(inventory.select("#inventory #search-form #keyword").isNotEmpty())
         assertEquals(1, inventory.select("#search-form #filter-reset").size)
         assertEquals(1, inventory.select("#search-form #make-toggle[aria-controls=make-dialog]").size)
