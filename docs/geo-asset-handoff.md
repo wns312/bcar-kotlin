@@ -277,7 +277,10 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 3. 게시 환경에서 `GEO_CHAKEY_MODE=live python tools/geo_publish_public.py --dry-run`으로 대상 매물과 사업자 정보를 확인한다. 전환 시 `tools/geo_publish_public.py`의 `DEFAULT_CHAKEY_MODE`를 `live`로 바꿔 정기·승인·수동 갱신에 같은 기준을 적용한다. 이전 버전의 실행이 끝난 뒤 운영본을 갱신한다. 새 호스트의 대표 URL, 공유 주소, robots.txt와 사이트맵이 모두 새 주소를 가리키는지 확인한다.
 4. 마지막에 운영 Pages의 `GEO_CHAKEY_MODE`를 `live`로 바꾸고 다시 배포한다. 이전 공개 링크가 경로와 쿼리를 보존해 한 번만 301 이동하는지 확인한다. 새 홈과 매물 페이지의 색인 금지 해제, 기존 관리자 로그인과 API의 무이동을 확인한다. 기존 탭의 상담 POST는 기존 호스트에서만 처리한다.
 
-문제가 있으면 Pages를 먼저 `verify`로 되돌려 새 301 응답을 중단한다. 게시기 기본값을 `off`로 복구하고 이전 주소로 재발행한다. 이미 301을 기억한 브라우저가 있으므로 두 호스트의 HTTPS를 모두 유지한다.
+5. Cloudflare의 `bcarmotors.com` 영역에서 단일 리디렉션 규칙 네 개(`ChaKey Catch |`로 시작)를 적용한다. 기존 도메인과 `www.bcarmotors.com`의 공개 GET·HEAD 요청을 Pages에 도달하기 전에 `https://chakeycatch.com`으로 직접 301 이동한다. 홈과 `/index.html`은 새 홈으로, 매물·테마는 끝에 슬래시가 있는 대표 경로로 연결한다. 검색 조건과 유입 쿼리를 유지하고 관리자·담당자·API·IndexNow 키 경로는 제외한다. 두 도메인의 `www`는 리디렉션 전용 프록시 레코드다.
+6. Google Search Console에서 주소 변경을 요청하기 전에 HTTP와 HTTPS, www 포함과 미포함 조합에서 홈·목록·테마·공개 매물 링크를 검사한다. 첫 응답은 새 대표 주소로 301, 도착 응답은 200이어야 한다. 예를 들어 `curl -sSIL http://bcarmotors.com/`에서 기존 도메인의 HTTPS나 로그인 화면을 거치지 않는지 확인한다.
+
+이전을 되돌릴 때는 기존 도메인의 단일 리디렉션 규칙 네 개를 먼저 비활성화하고 운영 Pages를 `verify`로 되돌린다. 기존 `www`의 리디렉션 전용 레코드도 기존 홈페이지로 연결되도록 별도 규칙을 적용한다. 게시기 기본값을 `off`로 복구하고 이전 주소로 재발행한다. 이미 301을 기억한 브라우저가 있으므로 두 호스트의 HTTPS를 모두 유지한다.
 
 ### 운영 기록부 확인
 
