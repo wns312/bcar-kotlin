@@ -138,7 +138,7 @@ function productionRuntime(split = false, origin = host, mode = "") {
   }));
 }
 
-test("ChaKey cutover verifies the new origin first, then moves customer links only", async () => {
+test("ChaKey cutover keeps the customer site separate from both administrator logins", async () => {
   const old = "https://bcarmotors.com";
   const site = "https://chakeycatch.com";
   const path = "/cars/test001/?q=%EC%B0%A8&fuel=EV&fuel=LPG&utm_source=naver";
@@ -155,6 +155,7 @@ test("ChaKey cutover verifies the new origin first, then moves customer links on
       }));
       const get = (url: string) => app.dispatchFetch(url, { redirect: "manual" });
       const moved = mode === "live";
+      assert.equal((await get("https://admin.chakeycatch.com/")).status, moved ? 302 : 404);
       const oldHome = await get(old + "/");
       assert.equal(oldHome.status, moved ? 301 : 200);
       assert.doesNotMatch(await oldHome.text(), /naver-site-verification/);
@@ -196,6 +197,77 @@ test("ChaKey cutover verifies the new origin first, then moves customer links on
       await app.dispose();
     }
   }
+});
+
+test("ChaKey admin host shares accounts, checks both authentication methods and excludes customer endpoints", async t => {
+  const admin = "https://admin.chakeycatch.com";
+  const site = "https://chakeycatch.com";
+  const old = "https://bcarmotors.com";
+  const app = productionRuntime(false, old, "live");
+  t.after(() => app.dispose());
+  const db = (await app.getBindings()).GEO_DB as D1Database;
+  await migrate(db);
+  const bucket = await app.getR2Bucket("GEO_PUBLIC_BUCKET");
+  const entrypoints: Record<string, string> = {};
+  for (const [path, body] of Object.entries({
+    "staff/login.html": '<a href="/">홈</a><a href="/admin/">로그인</a>',
+    "staff/dashboard.html": '<a href="/cars/#inventory">매물</a>',
+    "admin/accounts.html": '<div class="share"><a href="/staff/">https://bcarmotors.com/staff/</a></div>',
+    "admin/index.html": "dashboard",
+    "styles.css": "styles",
+    "assets/staff.css": "form",
+  })) {
+    const hash = createHash("sha256").update(body).digest("hex");
+    entrypoints[path] = hash;
+    await bucket.put("geo-public/inventory/objects/" + hash, body, {
+      httpMetadata: { contentType: path.endsWith(".html") ? "text/html; charset=utf-8" : "text/css" },
+    });
+  }
+  await bucket.put("geo-public/inventory/current.json", JSON.stringify({ version: 1, routes: {}, entrypoints }));
+  const get = (path: string, headers = {}) => app.dispatchFetch(admin + path, { headers, redirect: "manual" });
+  const user = { username: "admin.test", password: crypto.randomUUID() };
+  const post = (path: string, data: object, headers = {}, origin = admin) => app.dispatchFetch(admin + path, {
+    method: "POST", headers: { ...headers, Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify(data), redirect: "manual",
+  });
+  const home = await get("/?test=1");
+  assert.equal(home.headers.get("Location"), "/staff/?test=1");
+  assert.match(await (await get("/robots.txt")).text(), /Disallow: \//);
+  assert.equal(await (await get("/staff/")).text(), '<a href="https://chakeycatch.com/">홈</a><a href="/admin/">로그인</a>');
+  assert.equal(await (await get("/styles.css")).text(), "styles");
+  assert.equal(await (await get("/assets/staff.css")).text(), "form");
+  for (const path of ["/cars/", "/sitemap.xml", "/_geo-listings.json", "/api/events", "/api/consultations"]) {
+    assert.equal((await get(path)).status, 404, path);
+  }
+  assert.equal((await post("/api/consultations", inquiry)).status, 404);
+  assert.equal((await post("/api/events", validEvent)).status, 404);
+  for (const path of ["/admin/", "/admin.js", "/api/admin/accounts", "/staff/api/consultations"]) {
+    assert.equal((await get(path)).status, 401, path);
+  }
+  const owner = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const accounts = await get("/admin/accounts.html", owner);
+  assert.equal(accounts.headers.get("Cache-Control"), "private, no-store");
+  assert.match(await accounts.text(), />https:\/\/admin\.chakeycatch\.com\/staff\/</);
+  assert.equal((await get("/admin/", { "Cf-Access-Jwt-Assertion": await jwt(adminEmail, "other") })).status, 401);
+  assert.equal((await post("/api/admin/accounts", { ...user, action: "create" }, owner)).status, 201);
+  for (const origin of [old, site]) {
+    assert.equal((await post("/staff/login", user, {}, origin)).status, 403);
+  }
+  const login = await post("/staff/login", user);
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get("Set-Cookie")!;
+  assert.match(cookie, /^__Host-bcar-staff=/);
+  assert.doesNotMatch(cookie, /Domain=/i);
+  const staff = { Cookie: cookie.split(";")[0] };
+  assert.equal(await (await get("/staff/", staff)).text(), '<a href="https://chakeycatch.com/cars/#inventory">매물</a>');
+  assert.equal((await get("/staff/api/consultations", staff)).status, 200);
+  assert.equal((await get("/api/admin/accounts", staff)).status, 401);
+  assert.equal((await post("/api/admin/accounts", { ...user, action: "create" }, staff)).status, 401);
+  assert.equal((await get("/api/admin/push", owner)).status, 200);
+  assert.equal((await app.dispatchFetch(site + "/admin/", { headers: owner })).status, 404);
+  assert.equal((await app.dispatchFetch(site + "/staff/", { headers: staff })).status, 404);
+  assert.equal((await post("/staff/logout", {}, staff)).status, 200);
+  assert.equal((await get("/staff/api/consultations", staff)).status, 401);
 });
 
 test("ChatGPT reads include cloud browsers, exclude crawlers and never start a direct visit", async t => {

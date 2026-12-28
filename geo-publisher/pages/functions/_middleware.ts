@@ -4,7 +4,7 @@ import { staffActor, staffSession } from "../src/staff.ts";
 import { recordAgent } from "../src/agents.ts";
 import { inAppSource } from "../src/in-app.ts";
 import { protectAdminPage, verifyAdmin } from "../src/access.ts";
-import { customerMode, customerOrigin, error, isCustomerOrigin, RequestError, serve } from "../src/http.ts";
+import { adminOrigin, customerMode, customerOrigin, error, isAdminOrigin, isCustomerOrigin, RequestError, serve } from "../src/http.ts";
 import type { Env } from "../src/http.ts";
 import { fromPreview, fromPublic } from "../src/preview.ts";
 
@@ -13,12 +13,29 @@ const readableSections = /^\/(cars|reports|photos|assets)(?:\/|$)/;
 const naverVerification = '<meta name="naver-site-verification" content="6bf597a86fe1afc0408e105f85390fa53c458adc" />';
 
 async function serveProduction(request: Request, env: Env, next: () => Promise<Response>, waitUntil: ExecutionContext["waitUntil"]): Promise<Response> {
-  if (!isCustomerOrigin(request, env)) return error(404, "not_found");
   const url = new URL(request.url);
   const path = url.pathname;
   const mode = customerMode(env);
   const customerHost = url.origin === customerOrigin;
-  if (customerHost) {
+  const adminHost = url.origin === adminOrigin;
+  const adminPage = path === "/admin" || path.startsWith("/admin/") || path === "/admin.js" || path === "/admin.css";
+  const staffPage = path === "/staff" || path.startsWith("/staff/");
+  if (adminHost) {
+    if (!isAdminOrigin(request, env)) return error(404, "not_found");
+    const read = request.method === "GET" || request.method === "HEAD";
+    if (read && path === "/") {
+      return new Response(null, { status: 302, headers: {
+        Location: "/staff/" + url.search, "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow",
+      } });
+    }
+    if (read && path === "/robots.txt") {
+      return new Response(request.method === "HEAD" ? null : "User-agent: *\nDisallow: /\n");
+    }
+    if (!adminPage && !staffPage && !path.startsWith("/api/admin/") &&
+        path !== "/styles.css" && !path.startsWith("/assets/")) return error(404, "not_found");
+  } else if (!isCustomerOrigin(request, env)) {
+    return error(404, "not_found");
+  } else if (customerHost) {
     // Explicitly allow only customer routes on the host without admin Access policies.
     if (path === "/api/consultations" || path === "/api/events") return next();
     if (!readableFiles.has(path) && !readableSections.test(path) && path !== `/${indexNowKey}.txt`) {
@@ -30,7 +47,7 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     // Preserve filters and campaign attribution. Never forward POST bodies or staff sessions.
     return Response.redirect(customerOrigin + (path === "/index.html" ? "/" : path) + url.search, 301);
   }
-  if (path === "/staff" || path.startsWith("/staff/")) {
+  if (staffPage) {
     if (env.GEO_PUBLIC_LIVE !== "true") return error(404, "not_found");
     if (path.startsWith("/staff/api/")) return next();
     if (path === "/staff/login" || path === "/staff/logout") return staffSession(request, env, path === "/staff/logout");
@@ -50,9 +67,8 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
       asset = file;
     }
     const result = await fromPublic(env.GEO_PUBLIC_BUCKET, asset, request.method === "HEAD");
-    return result ? protectAdminPage(result) : error(503, "staff_unavailable");
+    return result ? protectAdminPage(result, adminHost) : error(503, "staff_unavailable");
   }
-  const adminPage = path === "/admin" || path.startsWith("/admin/") || path === "/admin.js" || path === "/admin.css";
   if (env.GEO_PUBLIC_LIVE !== "true" || adminPage) await verifyAdmin(request, env);
   if (path.startsWith("/api/")) return next();
   if (request.method !== "GET" && request.method !== "HEAD") return error(405, "method_not_allowed");
@@ -110,7 +126,7 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     }
     return rewriter.transform(asset);
   }
-  return adminPage ? protectAdminPage(asset) : asset;
+  return adminPage ? protectAdminPage(asset, adminHost) : asset;
 }
 
 export const onRequest: PagesFunction<Env> = ({ request, env, next, waitUntil }) => {

@@ -39,19 +39,22 @@ export function error(status: number, code: string): Response {
   return json({ error: code }, status);
 }
 
-export function isSiteOrigin(request: Request, env: Env): boolean {
-  return env.GEO_PUBLIC_ORIGIN === new URL(request.url).origin;
-}
-
-// Keep Access, staff sessions and web push scoped to the original host.
+export const adminOrigin = "https://admin.chakeycatch.com";
 export const customerOrigin = "https://chakeycatch.com";
 export function customerMode(env: Env): "verify" | "live" | undefined {
   if (env.GEO_PUBLIC_ORIGIN !== "https://bcarmotors.com" || !env.GEO_PUBLIC_BUCKET || env.GEO_PUBLIC_LIVE !== "true") return;
   if (env.GEO_CHAKEY_MODE === "verify" || env.GEO_CHAKEY_MODE === "live") return env.GEO_CHAKEY_MODE;
 }
 
+// The legacy host supports both roles. Neither new host inherits the other's APIs.
+export function isAdminOrigin(request: Request, env: Env): boolean {
+  const origin = new URL(request.url).origin;
+  return origin === env.GEO_PUBLIC_ORIGIN || (origin === adminOrigin && customerMode(env) === "live");
+}
+
 export function isCustomerOrigin(request: Request, env: Env): boolean {
-  return isSiteOrigin(request, env) || (!!customerMode(env) && new URL(request.url).origin === customerOrigin);
+  const origin = new URL(request.url).origin;
+  return origin === env.GEO_PUBLIC_ORIGIN || (origin === customerOrigin && !!customerMode(env));
 }
 
 export class RequestError extends Error {

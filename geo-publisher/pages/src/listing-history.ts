@@ -1,4 +1,4 @@
-import { error, listingIdPattern, RequestError } from "./http.ts";
+import { adminOrigin, customerOrigin, error, listingIdPattern, RequestError } from "./http.ts";
 import { loadMargins, priceResponse } from "./margins.ts";
 import { photoResponse } from "./preview.ts";
 
@@ -93,7 +93,8 @@ export async function listingHistory(request: Request, bucket: R2Bucket) {
   const status = entry.active ? '<b>현재 공개 중</b>' : '<b class="closed">공개 종료</b>';
   const note = entry.early ? '이력 보관 전 기록입니다. 최초 보관 정보로 표시해 당시와 다를 수 있습니다.'
     : entry.time !== undefined ? kst.format(entry.time) + ' 기준' : '현재 공개 정보';
-  const live = entry.active ? '<a href="/cars/' + id + '/">현재 공개 페이지 보기</a>' : '';
+  const site = url.origin === adminOrigin ? customerOrigin : "";
+  const live = entry.active ? '<a href="' + site + '/cars/' + id + '/">현재 공개 페이지 보기</a>' : '';
   const banner = '<header class="archive-head"><div class="wrap"><strong>관리자용 매물 정보</strong>' + status + '<span>' + note + '</span>' + live + '</div></header>';
   const links = photos.map((_, i) => {
     const src = url.pathname + '?id=' + id + '&amp;at=' + (entry.time ?? Date.now()) + '&amp;photo=' + i;

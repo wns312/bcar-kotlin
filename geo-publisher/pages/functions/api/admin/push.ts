@@ -1,9 +1,9 @@
-import { error, isSiteOrigin, json, readJson } from "../../../src/http.ts";
+import { error, isAdminOrigin, json, readJson } from "../../../src/http.ts";
 import type { Env } from "../../../src/http.ts";
 import { pushEndpoint } from "../../../src/push.ts";
 
 export const onRequest: PagesFunction<Env, string, { actor: string }> = async ({ request, env, data }) => {
-  if (!env.GEO_PUBLIC_BUCKET || !isSiteOrigin(request, env) || !env.GEO_PUSH_PUBLIC_KEY) {
+  if (!env.GEO_PUBLIC_BUCKET || !isAdminOrigin(request, env) || !env.GEO_PUSH_PUBLIC_KEY) {
     return error(404, "not_found");
   }
   if (request.method === "GET") return json({ publicKey: env.GEO_PUSH_PUBLIC_KEY });

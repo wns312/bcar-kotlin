@@ -1,4 +1,4 @@
-import { error, isSiteOrigin, json, readJson, RequestError } from "./http.ts";
+import { error, isAdminOrigin, json, readJson, RequestError } from "./http.ts";
 import type { Env } from "./http.ts";
 
 const cookie = "__Host-bcar-staff";
@@ -109,7 +109,7 @@ export async function staffSession(request: Request, env: Env, logout: boolean) 
 
 // This handler is mounted exclusively under the Access JWT middleware.
 export async function accounts(request: Request, env: Env, owner: string) {
-  if (!env.GEO_PUBLIC_BUCKET || !isSiteOrigin(request, env)) return error(404, "not_found");
+  if (!env.GEO_PUBLIC_BUCKET || !isAdminOrigin(request, env)) return error(404, "not_found");
   const { db, pepper } = config(env);
   if (request.method === "GET") {
     const { results } = await db.prepare("SELECT id,username,updated_at AS updatedAt FROM staff_accounts ORDER BY username").all();

@@ -1,6 +1,6 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { JWTVerifyGetKey } from "jose";
-import { RequestError } from "./http.ts";
+import { adminOrigin, customerOrigin, RequestError } from "./http.ts";
 import type { Env } from "./http.ts";
 
 const keySets = new Map<string, JWTVerifyGetKey>();
@@ -40,7 +40,18 @@ export async function verifyAdmin(request: Request, env: Env): Promise<string> {
   return email;
 }
 
-export function protectAdminPage(response: Response): Response {
+export function protectAdminPage(response: Response, adminHost = false): Response {
+  // The R2 release is shared with the original host, where "/" is the customer site.
+  if (adminHost && response.body && response.headers.get("Content-Type")?.startsWith("text/html")) {
+    response = new HTMLRewriter()
+      .on('a[href="/"], a[href^="/cars/"]', { element(link) {
+        link.setAttribute("href", customerOrigin + link.getAttribute("href"));
+      } })
+      .on('.share a[href="/staff/"]', { element(link) {
+        link.setInnerContent(adminOrigin + "/staff/");
+      } })
+      .transform(response);
+  }
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "private, no-store");
   headers.set("X-Robots-Tag", "noindex, nofollow");

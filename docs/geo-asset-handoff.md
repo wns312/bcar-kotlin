@@ -271,7 +271,7 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 
 ### 차키캐치 도메인 전환
 
-기존 도메인은 관리자·담당자 인증과 이전 링크에 계속 필요하다. Pages 프로젝트 `bcarmotors`의 `GEO_PUBLIC_ORIGIN=https://bcarmotors.com`과 기존 Access 정책을 유지한다. 전환 전에는 `GEO_CHAKEY_MODE`를 설정하지 않는다.
+고객 화면은 `chakeycatch.com`, [관리자 로그인](https://admin.chakeycatch.com/)은 `admin.chakeycatch.com`에서 제공한다. 기존 도메인은 이전 링크와 열려 있는 세션에 계속 필요하다. Pages 프로젝트 `bcarmotors`의 `GEO_PUBLIC_ORIGIN=https://bcarmotors.com`과 기존 Access 정책을 유지한다. 전환 전에는 `GEO_CHAKEY_MODE`를 설정하지 않는다.
 
 1. 등록 계정에서 `chakeycatch.com`의 소유권과 만료일, 자동 갱신 해제 상태를 확인한다. Pages의 사용자 지정 도메인으로 추가하고 DNS와 HTTPS 인증서가 활성화될 때까지 기다린다. 새 영역에 기존 상담·방문 API의 요청 제한과 보호 규칙을 적용한다.
 2. 운영 Pages에만 `GEO_CHAKEY_MODE=verify`를 설정하고 Functions를 배포한다. 기존 호스트는 계속 서비스되며 새 호스트의 문서에는 색인 금지 헤더가 붙는다. 양쪽의 홈, 매물, 테마, 사진, 기록부와 상담창을 확인한다. 새 호스트에서 `/admin/`, `/staff/`, `/api/admin/`은 404여야 한다. 브라우저의 관심 매물과 내부 방문 제외 설정은 호스트별로 분리된다.
@@ -282,6 +282,12 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 7. Google Search Console에서 주소 변경을 요청하기 전에 HTTP와 HTTPS, www 포함과 미포함 조합에서 홈·목록·테마·공개 매물 링크를 검사한다. 첫 응답은 새 대표 주소로 301, 도착 응답은 200이어야 한다. 예를 들어 `curl -sSIL http://bcarmotors.com/`에서 기존 도메인의 HTTPS나 로그인 화면을 거치지 않는지 확인한다.
 
 이전을 되돌릴 때는 기존 도메인의 단일 리디렉션 규칙 네 개를 먼저 비활성화하고 운영 Pages를 `verify`로 되돌린다. 수집 규칙의 사이트맵이 이전 주소를 가리키도록 Worker를 갱신하거나 기존 사이트의 자체 응답을 확인한 뒤 해당 Worker 경로를 해제한다. 기존 `www`의 리디렉션 전용 레코드도 기존 홈페이지로 연결되도록 별도 규칙을 적용한다. 게시기 기본값을 `off`로 복구하고 이전 주소로 재발행한다. 이미 301을 기억한 브라우저가 있으므로 두 호스트의 HTTPS를 모두 유지한다.
+
+### 관리자 전용 도메인
+
+- `admin.chakeycatch.com`을 기존 Access 앱의 두 번째 대상으로 추가한다. 앱 대상 ID와 허용 계정은 그대로 둔다. 이 호스트에서 `/`, `/staff`, `/staff/*`, `/assets/*`, `/styles.css`, `/robots.txt`, `/.well-known/acme-challenge/*`만 Access 예외로 둔다. Pages가 담당자 세션을 확인하고 관리자 화면과 API의 Access JWT도 검증한다.
+- 같은 Pages 프로젝트에 사용자 지정 도메인을 등록한 뒤 프록시된 CNAME을 `bcarmotors.pages.dev`로 연결한다. 모든 경로에 Functions를 적용한다. `GEO_CHAKEY_MODE=live`에서만 새 관리자 호스트를 허용한다. 고객 호스트의 관리 경로는 계속 404를 반환한다.
+- 새 주소에서 `/` → `/staff/` 로그인과 `/admin/` 이메일 인증을 확인한 뒤 기존 도메인의 관리자·담당자 진입 링크에 GET·HEAD 전용 302 규칙을 적용한다. API, 로그인 POST, 푸시 서비스 워커는 리디렉션하지 않는다. 이전을 되돌리거나 `live`를 해제하기 전에 이 규칙부터 비활성화한다.
 
 ### 운영 기록부 확인
 
@@ -324,7 +330,7 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 
 ### BCAR Motors 판매가와 마진
 
-[이메일 관리자](https://bcarmotors.com/admin/#/approval)와 [아이디로 로그인한 담당자](https://bcarmotors.com/staff/#/approval) 모두 **매물 승인 → 마진 설정**을 열 수 있다. 수집가 구간의 상한과 국산차·수입차별 가산액을 만 원 단위로 입력한다. 예시 수집가로 저장 전후 판매가를 확인한 뒤 **저장 후 즉시 적용**을 누른다. **기본값 불러오기**로 값을 복원할 때도 저장해야 한다. 두 로그인 방식이 같은 마진 설정을 사용한다.
+[이메일 관리자](https://admin.chakeycatch.com/admin/#/approval)와 [아이디로 로그인한 담당자](https://admin.chakeycatch.com/staff/#/approval) 모두 **매물 승인 → 마진 설정**을 열 수 있다. 수집가 구간의 상한과 국산차·수입차별 가산액을 만 원 단위로 입력한다. 예시 수집가로 저장 전후 판매가를 확인한 뒤 **저장 후 즉시 적용**을 누른다. **기본값 불러오기**로 값을 복원할 때도 저장해야 한다. 두 로그인 방식이 같은 마진 설정을 사용한다.
 
 - 수집가가 상한 이하인 첫 구간을 적용한다. 구간 상한은 2,000만 원, 5,000만 원, 1억 원이며 국산차와 수입차 모두 전 구간의 기본 마진은 0원이다. 최종 상한 초과 시 가산액은 0원이다. 수입차 제조사 목록과 미분류 시 국산차 기준은 기존 `CarCategory`와 `UploadPolicy`를 따른다.
 - 운영 Pages Functions는 매 요청에서 비공개 R2의 `geo-public/margins.json`을 읽고 홈·테마·목록 카드와 필터용 가격, 상세 화면과 JSON-LD, 검색·페이지별 JSON을 같은 기준으로 변환한다. 파일이 없을 때만 기본값을 사용한다. 저장 전 열린 화면은 새로고침한다. 원본 정적 파일과 검토본, 기존 사이트의 업로드 설정은 유지된다.

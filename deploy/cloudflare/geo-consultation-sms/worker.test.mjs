@@ -91,7 +91,7 @@ test("only new unique consultations, two staff numbers, one private summary per 
   assert.deepEqual(sent.map(m => m.to).sort(), [env.SMS_TO_1, env.SMS_TO_2]);
   for (const m of sent) {
     assert.equal(m.type, "SMS");
-    assert.equal(m.text, "[BCAR] 새 구매상담 2건\nhttps://bcarmotors.com/admin/#/inbox");
+    assert.equal(m.text, "[BCAR] 새 구매상담 2건\nhttps://admin.chakeycatch.com/admin/#/inbox");
     assert.ok(Buffer.byteLength(m.text) <= 90);
   }
   assert.deepEqual(states(), Array(4).fill("accepted"));

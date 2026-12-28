@@ -1,5 +1,5 @@
 const endpoint = "https://api.solapi.com/messages/v4/send-many/detail";
-const inbox = "https://bcarmotors.com/admin/#/inbox";
+const inbox = "https://admin.chakeycatch.com/admin/#/inbox";
 const encode = new TextEncoder();
 
 function quietHours() {
