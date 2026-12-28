@@ -1,6 +1,7 @@
 (() => {
   const byId = id => document.getElementById('agent-' + id);
-  const endpoint = '/api/admin/agent';
+  const staff = location.pathname === '/staff/';
+  const endpoint = staff ? '/staff/api/agent' : '/api/admin/agent';
   const dialog = document.getElementById('admin-agent');
   const history = byId('history');
   const form = byId('form');
@@ -59,6 +60,7 @@
         method: 'POST', headers: {'Content-Type': 'application/json'}, cache: 'no-store',
         body: JSON.stringify({message, jobId}), redirect: 'error', signal: AbortSignal.timeout(45000),
       });
+      if (staff && response.status === 401) location.reload();
       if (!response.ok) throw response.status;
       const result = await response.json();
       if (!result.answer) throw new Error();

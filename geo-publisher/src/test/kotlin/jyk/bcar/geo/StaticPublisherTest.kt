@@ -977,10 +977,12 @@ class StaticPublisherTest {
             assertEquals(mode == "public", output.resolve("staff/login.html").exists())
             if (mode == "public") {
                 val staff = Jsoup.parse(output.resolve("staff/dashboard.html").readText())
-                assertEquals(listOf("/staff/traffic.js", "/staff/admin.js"), staff.select("script[src]").eachAttr("src"))
+                assertEquals(listOf("/staff/traffic.js", "/staff/admin.js", "/staff/agent.js"), staff.select("script[src]").eachAttr("src"))
                 assertEquals("/assets/staff.webmanifest", staff.selectFirst("link[rel=manifest]")?.attr("href"))
                 assertTrue(output.resolve("admin/accounts.html").exists())
-                assertTrue(staff.getElementById("admin-agent") == null)
+                assertEquals("담당자 도우미", staff.select("#agent-title").text())
+                assertEquals("운영 도우미", page.select("#agent-title").text())
+                assertFalse(output.resolve("staff/login.html").readText().contains("agent.js"))
             }
             val touchIcon = home.select("link[rel=apple-touch-icon]").attr("href").removePrefix(".")
             val portals = if (mode == "public") listOf("admin", "staff") else listOf("admin")

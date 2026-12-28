@@ -19,3 +19,10 @@ admin_agent_package = {
   key        = "artifacts/bcar-agent/a181bdbc07d55702b1bd72203aca11237ccd234dbe2789b08ef53dfb0d9123e8.zip"
   version_id = "s6gSsR0rr2KlYaNDA0JTEAQWdVKmvq9g"
 }
+
+# wns312/bcar-agent e8187f7, separate staff graph and handler
+staff_agent_package = {
+  bucket     = "bcar-terraform-state"
+  key        = "artifacts/bcar-staff-agent/ce1eb61ea8e31cd9afdedd5055b6f3e79d760262d80153d34622110ac09f8de1.zip"
+  version_id = "3esPFbrezKEbCThfrrKr80VC50zVqnRI"
+}

@@ -210,7 +210,9 @@ resource "aws_lambda_function" "ops" {
   timeout          = 25
   memory_size      = 256
   environment {
-    variables = merge(local.agent ? { AGENT_ROLE_ID = aws_iam_role.agent[0].unique_id } : {}, {
+    variables = merge({
+      for portal, config in local.agents : config.role_variable => aws_iam_role.agent[portal].unique_id
+      }, {
       RESOURCE          = local.ops_resource
       ISSUER            = local.ops_issuer
       CLIENT_ID         = aws_cognito_user_pool_client.ops[0].id

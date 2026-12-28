@@ -679,7 +679,7 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex: none; accen
   #date-range button, #range-note { grid-column: 1 / -1; }
 }
 
-/* The agent markup and script are only published to the administrator dashboard. */
+/* The admin and staff assistants share presentation styles. */
 #agent-open {
   position: fixed; z-index: 2; right: 24px; bottom: max(22px,env(safe-area-inset-bottom));
   padding: 14px 20px; border-radius: 28px; box-shadow: 0 5px 20px #11275830;

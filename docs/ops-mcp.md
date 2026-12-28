@@ -51,21 +51,28 @@ curl -fsS "${MCP_URL%/mcp}/.well-known/oauth-protected-resource/mcp"
 curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$MCP_URL"
 ```
 
-## 관리자 운영 도우미
+## 로그인별 에이전트
 
-운영 관리자 화면의 ‘운영 도우미’에서 최근 배치, 작업별 로그, 수집 통계, GEO 게시 상태를 확인한다.
+‘운영 도우미’와 ‘담당자 도우미’에서 최근 배치, 작업별 로그, 수집 통계, GEO 게시 상태를 확인한다.
 브라우저는 대화를 저장하지 않으며 직전 배치의 작업 ID만 후속 질문과 함께 보낸다.
-‘대화 지우기’ 또는 새로고침으로 초기화한다. 직원 대시보드에는 패널과 스크립트를 포함하지 않는다.
+‘대화 지우기’ 또는 새로고침으로 초기화한다. 각 도우미는 독립된 그래프, Lambda 패키지, 로그 그룹, 실행 역할과 호출 키를 사용한다.
 
-- `/api/admin/agent`는 운영 원본 도메인과 기존 관리자 Access 검증을 거친다. GET은 설정 여부만 확인한다.
+| 화면 | 인증 | Pages API | Lambda | MCP 경로 |
+|---|---|---|---|---|
+| 운영 도우미 | 이메일 Access | `/api/admin/agent` | `bcar-prod-admin-agent` | `POST /agent/mcp` |
+| 담당자 도우미 | 아이디 로그인 세션 | `/staff/api/agent` | `bcar-prod-staff-agent` | `POST /staff-agent/mcp` |
+
+- `/api/admin/agent`는 기존 관리자 Access 검증을 거친다. `/staff/api/agent`는 D1에서 직원 계정과 세션을 검증한다. GET은 설정 여부만 확인한다.
   POST는 같은 출처의 JSON에서 `message`와 선택 사항인 `jobId`만 받아 전용 Lambda를 동기 호출한다.
-- 에이전트 실행 역할에는 로그 기록과 `POST /agent/mcp` 호출만 허용한다. API Gateway가 IAM 서명을 검사하고
+- 각 실행 역할에는 자체 로그 기록과 지정된 MCP 경로 호출만 허용한다. API Gateway가 IAM 서명을 검사하고
   MCP가 역할 ID와 조회 도구 5개의 허용 목록을 확인한다. 이 경로에는 운영자 권한이 없다.
   기존 `POST /mcp`는 기존 Cognito 인증과 권한을 그대로 사용한다.
 - 실패 시 비밀값, 질문, AWS 오류 본문을 브라우저 응답이나 서버 로그에 남기지 않는다.
   에이전트는 외부 모델을 호출하지 않는다. 브라우저가 보낸 작업 ID도 기존 MCP 큐·작업 정의 검증을 거친다.
 
 ### 활성화 순서
+
+아래는 이메일용 배포 순서다. 아이디용은 같은 절차에서 빌드 명령에 `staff` 인자를 붙이고, `staff_agent_package`, `staff_agent` 출력, `STAFF_AGENT_FUNCTION`, `STAFF_AGENT_REGION`, `STAFF_AGENT_ACCESS_KEY_ID`, `STAFF_AGENT_SECRET_ACCESS_KEY`를 사용한다. 아이디용 설정이 없으면 담당자 도우미는 숨겨진다. 관리자용 키나 함수로 대체하지 않는다. 두 역할의 배포 버전은 각각 관리한다.
 
 1. [bcar-agent](https://github.com/wns312/bcar-agent)에서 `scripts/package-lambda.sh`로 패키지를 만들고
    같은 리전의 버전 관리가 켜진 비공개 S3 버킷에 업로드한다.

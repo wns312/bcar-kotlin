@@ -58,7 +58,7 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     else if (path === "/staff/") asset = await staffActor(request, env) ? "/staff/dashboard.html" : "/staff/login.html";
     else {
       const files = new Map([
-        ["/staff/traffic.js", "/admin/traffic.js"],
+        ["/staff/traffic.js", "/admin/traffic.js"], ["/staff/agent.js", "/admin/agent.js"],
         ["/staff/admin.js", "/admin.js"], ["/staff/admin.css", "/admin.css"], ["/staff/alerts.js", "/admin/alerts.js"],
       ]);
       const file = files.get(path);

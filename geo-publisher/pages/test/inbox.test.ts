@@ -1048,6 +1048,7 @@ test("acquisition separates referrals, tagged campaigns and AI links from crawle
 });
 
 test("email owners manage accounts while staff sessions provide scoped dashboard, inbox and push access", async t => {
+  const calls: unknown[] = [];
   const production = new Miniflare(convertV4MiniflareOptions({
     modules: true, modulesRoot: temporary, scriptPath: join(temporary, "index.js"),
     cf: false, compatibilityDate: "2026-12-06",
@@ -1055,10 +1056,22 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
     d1Databases: { GEO_DB: "00000000-0000-4000-8000-000000000045" },
     bindings: {
       ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: application, ACCESS_ADMIN_EMAILS: adminEmail,
+      STAFF_AGENT_FUNCTION: "staff-assistant", STAFF_AGENT_REGION: "ap-northeast-2",
+      STAFF_AGENT_ACCESS_KEY_ID: "staff-key", STAFF_AGENT_SECRET_ACCESS_KEY: "staff-secret",
+      AGENT_FUNCTION: "admin-assistant", AGENT_REGION: "ap-northeast-2",
+      AGENT_ACCESS_KEY_ID: "admin-key", AGENT_SECRET_ACCESS_KEY: "admin-secret",
       STAFF_PASSWORD_PEPPER: crypto.randomUUID(), GEO_PUSH_PUBLIC_KEY: "test-public-key",
       GEO_PUBLIC_ORIGIN: host, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true", GEO_EVENTS_ENABLED: "true",
     },
-    outboundService: () => Response.json({ keys: [publicJwk] }),
+    outboundService: async request => {
+      if (request.url === issuer + "/cdn-cgi/access/certs") return Response.json({ keys: [publicJwk] });
+      assert.equal(request.url, "https://lambda.ap-northeast-2.amazonaws.com/2015-03-31/functions/staff-assistant/invocations");
+      assert.match(request.headers.get("Authorization")!, /^AWS4-HMAC-SHA256 Credential=staff-key\//);
+      assert.equal(request.headers.has("Cookie"), false);
+      assert.equal(request.headers.has("Cf-Access-Jwt-Assertion"), false);
+      calls.push(await request.json());
+      return Response.json({ answer: "성공", source: "get_batch_status" });
+    },
     serviceBindings: { ASSETS: () => new Response("not found", { status: 404 }) },
   }));
   t.after(() => production.dispose());
@@ -1067,7 +1080,7 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   const bucket = await production.getR2Bucket("GEO_PUBLIC_BUCKET");
   const prefix = "geo-public/inventory/";
   const entrypoints = {};
-  for (const file of ["staff/login.html", "staff/dashboard.html", "admin.js", "admin/index.html", "admin/alerts.js"]) {
+  for (const file of ["staff/login.html", "staff/dashboard.html", "admin.js", "admin/index.html", "admin/alerts.js", "admin/agent.js"]) {
     const key = createHash("sha256").update(file).digest("hex");
     entrypoints[file] = key;
     await bucket.put(prefix + "objects/" + key, file);
@@ -1097,7 +1110,7 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
     return { Cookie: header.split(";")[0] };
   };
   assert.equal(await (await get("/staff/")).text(), "staff/login.html");
-  for (const path of ["/staff/admin.js", "/staff/alerts.js", "/staff/api/consultations", "/staff/api/approvals", "/staff/api/margins", url]) {
+  for (const path of ["/staff/admin.js", "/staff/alerts.js", "/staff/agent.js", "/staff/api/agent", "/staff/api/consultations", "/staff/api/approvals", "/staff/api/margins", url]) {
     assert.equal((await get(path)).status, 401, path);
   }
   assert.equal((await get("/staff/dashboard.html")).status, 404);
@@ -1139,6 +1152,17 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   assert.equal((await send("/api/admin/internal-browser", { visitorId: ownerBrowser }, owner)).status, 200);
 
   const first = await signIn();
+  const staffAgent = "/staff/api/agent";
+  const question = { message: "최근 배치 상태" };
+  assert.equal(await (await get("/staff/agent.js", first)).text(), "admin/agent.js");
+  assert.deepEqual(await (await get(staffAgent, first)).json(), { enabled: true });
+  assert.equal((await send(staffAgent, question, owner)).status, 401);
+  assert.equal((await send("/api/admin/agent", question, first)).status, 401);
+  assert.equal((await send(staffAgent, question, first, "https://other.test")).status, 403);
+  assert.equal((await send(staffAgent, { ...question, agent: "admin" }, first)).status, 400);
+  assert.equal((await send(staffAgent, question, { ...first, ...owner })).status, 200);
+  assert.equal((await send(staffAgent, question, first)).status, 200);
+  assert.deepEqual(calls, [question, question]);
   assert.equal((await get("/staff/api/listing?id=" + listing, first)).status, 200);
   assert.equal((await send(internal, mark, first, "https://other.test")).status, 403);
   assert.equal((await send(internal, { visitorId: "bad" }, first)).status, 400);
@@ -1176,6 +1200,7 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   const second = await signIn();
   assert.equal((await send("/staff/logout", {}, first)).status, 200);
   assert.equal((await send(internal, mark, first)).status, 401);
+  assert.equal((await send(staffAgent, question, first)).status, 401);
   await viewListing(browser);
   // A receipt attributed to an operator remains in the inbox, but not in conversions.
   const now = Date.now();
@@ -1206,6 +1231,7 @@ test("email owners manage accounts while staff sessions provide scoped dashboard
   assert.equal((await send(url, { ...account, ...changed, action: "reset" }, owner)).status, 200);
   assert.equal((await get("/staff/api/consultations", second)).status, 401);
   assert.equal((await send(marginPath, edit, second)).status, 401);
+  assert.equal((await send(staffAgent, question, second)).status, 401);
   assert.equal(await db.prepare("SELECT count(*) AS n FROM consultation_push_devices").first("n"), 0);
   assert.equal((await login()).status, 401);
   const third = await signIn(changed);
@@ -1537,7 +1563,7 @@ test("custom KST dates combine D1, live and R2 by exact day, even after raw bloc
   assert.equal((await get(range)).crawlerUnavailable, true);
 });
 
-test("only Access administrators can send bounded same-origin questions to the private agent", async () => {
+test("only Access administrators can send bounded same-origin questions to the private admin agent", async () => {
   const adminHost = "https://admin.chakeycatch.com";
   const endpoint = adminHost + "/api/admin/agent";
   const key = "test-only";

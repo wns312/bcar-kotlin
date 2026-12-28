@@ -1,15 +1,15 @@
 <button id="agent-open" class="btn primary" type="button" aria-haspopup="dialog" aria-controls="admin-agent" hidden>
-  <svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg>운영 도우미
+  <svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg>{{agentTitle}}
 </button>
 <dialog id="admin-agent" aria-labelledby="agent-title">
   <header>
-    <h2 id="agent-title">운영 도우미</h2><span>조회 전용</span>
+    <h2 id="agent-title">{{agentTitle}}</h2><span>조회 전용</span>
     <button class="text-link" type="button" id="agent-clear">대화 지우기</button>
     <button class="text-link" type="button" id="agent-close" aria-label="닫기">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
     </button>
   </header>
-  <div id="agent-history" role="log" aria-label="운영 도우미 대화" tabindex="0">
+  <div id="agent-history" role="log" aria-label="{{agentTitle}} 대화" tabindex="0">
     <div id="agent-welcome">
       <img src="/assets/chakey-symbol.svg" alt="" width="44" height="44">
       <strong>무엇을 확인할까요?</strong>
@@ -31,4 +31,4 @@
   </form>
   <p class="agent-note">연락처나 인증 정보는 입력하지 마세요. 새로고침하면 대화가 지워집니다.</p>
 </dialog>
-<script src="/admin/agent.js" defer></script>
+<script src="/{{portal}}/agent.js" defer></script>

@@ -57,6 +57,9 @@ def response(status, body=None, **headers):
 AGENT_READS = {"get_batch_status", "get_batch_logs", "get_batch_error_logs", "get_collection_stats", "get_geo_status"}
 
 
+AGENT_ROLES = {"POST /agent/mcp": "AGENT_ROLE_ID", "POST /staff-agent/mcp": "STAFF_AGENT_ROLE_ID"}
+
+
 def rpc(message, operator, agent=False):
     if not isinstance(message, dict):
         message = {}
@@ -117,11 +120,11 @@ def handler(event, context):
         return response(405, allow="POST")
     # Only the API Gateway JWT authorizer populates these claims. Never decode a caller's headers as claims.
     claims = event.get("requestContext", {}).get("authorizer", {}).get("jwt", {}).get("claims", {})
-    agent = event["routeKey"] == "POST /agent/mcp"
+    agent = event["routeKey"] in AGENT_ROLES
     if agent:
         # IAM session principal IDs start with the immutable execution role ID.
         iam = event.get("requestContext", {}).get("authorizer", {}).get("iam", {})
-        role = os.environ.get("AGENT_ROLE_ID")
+        role = os.environ.get(AGENT_ROLES[event["routeKey"]])
         if not role or not iam.get("userId", "").startswith(role + ":"):
             return response(403)
         claims = {}

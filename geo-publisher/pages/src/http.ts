@@ -18,6 +18,10 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   ACCESS_ADMIN_EMAILS?: string;
+  STAFF_AGENT_FUNCTION?: string;
+  STAFF_AGENT_REGION?: string;
+  STAFF_AGENT_ACCESS_KEY_ID?: string;
+  STAFF_AGENT_SECRET_ACCESS_KEY?: string;
   AGENT_FUNCTION?: string;
   AGENT_REGION?: string;
   AGENT_ACCESS_KEY_ID?: string;

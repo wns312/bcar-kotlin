@@ -61,6 +61,23 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(call.return_value, send()["result"]["structuredContent"])
         call.assert_called_once_with("get_batch_status", {})
 
+    @patch.dict(os.environ, AGENT_ROLE_ID="admin", STAFF_AGENT_ROLE_ID="staff")
+    @patch.object(operations, "call")
+    def test_agent_identities_are_not_interchangeable(self, call):
+        for path, role, other in [("agent", "admin", "staff"), ("staff-agent", "staff", "admin")]:
+            request = event(message("tools/list"), operator=True)
+            request["routeKey"] = f"POST /{path}/mcp"
+            auth = request["requestContext"]["authorizer"]
+            auth["iam"] = {"userId": other + ":session"}
+            self.assertEqual(403, server.handler(request, None)["statusCode"])
+            auth["iam"] = {"userId": role + ":session"}
+            result = json.loads(server.handler(request, None)["body"])["result"]
+            self.assertEqual(server.AGENT_READS, {t["name"] for t in result["tools"]})
+            request["body"] = json.dumps(message("tools/call", name="run_batch",
+                                                 arguments=dict(request_id=ID, confirm="collect-draft")))
+            self.assertEqual(-32602, json.loads(server.handler(request, None)["body"])["error"]["code"])
+        call.assert_not_called()
+
     def test_mcp_handshake_and_discovery(self):
         r = rpc(message("initialize", protocolVersion="2025-06-18"))
         self.assertEqual("2025-06-18", r["result"]["protocolVersion"])
