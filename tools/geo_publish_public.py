@@ -341,21 +341,21 @@ def dealer_source_counts(vehicles, business):
     return dict(sorted(totals.items()))
 
 
-def main():
+def main(argv=None, *, load_inventory=scan_live_inventory):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--region", default="ap-northeast-2")
     parser.add_argument("--cars-table", default="bcar-prod-cars")
     parser.add_argument("--reference-table", default="bcar-prod-asset-references")
     parser.add_argument("--r2-secret", default="bcar-prod-asset-r2")
     parser.add_argument("--dry-run", action="store_true", help="Render and count eligible listings without writing to storage")
-    options = parser.parse_args()
+    options = parser.parse_args(argv)
     _, _, client, bucket = connect_storage(
         options.region, options.cars_table, options.reference_table, options.r2_secret, for_writes=not options.dry_run,
     )
-    publish_inventory(options, client, bucket, after_switch=notify_changes)
+    publish_inventory(options, client, bucket, after_switch=notify_changes, load_inventory=load_inventory)
 
 
-def publish_inventory(options, client, bucket, *, after_switch=None):
+def publish_inventory(options, client, bucket, *, after_switch=None, load_inventory=scan_live_inventory):
     dry_run = getattr(options, "dry_run", False)
     approvals, groups, revision, business, sellers = read_approvals(client, bucket)
     requested = os.environ.get("GEO_APPROVAL_REVISION")
@@ -397,7 +397,7 @@ def publish_inventory(options, client, bucket, *, after_switch=None):
         assets = root / "assets"
         assets.mkdir(mode=0o700)
         inventory = (
-            scan_live_inventory(options.cars_table, options.reference_table, options.region)
+            load_inventory(options.cars_table, options.reference_table, options.region)
             if approvals or group_members else ({}, {}, {}, {})
         )
         preview = current_release(client, bucket)

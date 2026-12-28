@@ -396,8 +396,8 @@ def stage_reused_reports(catalog, preview, read_object, assets):
         list(pool.map(stage, catalog["reusedInspectionViews"]))
 
 
-def prepare_release_inventory(options, read_object, assets, salt, previous, cached):
-    vehicles, pointers, photos, reports = scan_live_inventory(options.cars_table, options.reference_table, options.region)
+def prepare_release_inventory(inventory, read_object, assets, salt, previous, cached):
+    vehicles, pointers, photos, reports = inventory
     renderer_digest = report_renderer_digest()
     cache = {}
     reused_paths = []
@@ -457,7 +457,7 @@ def release_input(catalog, cache, photo_exclusions):
     return {"sha256": digest(json_bytes([source_version, published_input, cache, photo_exclusions]))}
 
 
-def main():
+def main(argv=None, *, load_inventory=scan_live_inventory):
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--region", default="ap-northeast-2")
     args.add_argument("--cars-table", default="bcar-prod-cars")
@@ -469,7 +469,7 @@ def main():
     args.add_argument("--output", type=Path)
     args.add_argument("--ocr-limit", type=int, default=0, help="maximum new photo hashes to inspect")
     args.add_argument("--ocr-only", action="store_true", help="report OCR counts without writing a release or cache")
-    options = args.parse_args()
+    options = args.parse_args(argv)
     if options.limit is not None and options.limit < 1:
         args.error("--limit must be positive")
     if len(options.source_listing) > 100 or not all(SOURCE_ID.fullmatch(value) for value in options.source_listing):
@@ -495,7 +495,8 @@ def main():
         if previous is not None:
             cached = released_json(s3, bucket, previous, REPORT_CACHE)
             catalog, reports, cache, reused_paths = prepare_release_inventory(
-                options, object_reader(s3, bucket), assets, salt, previous, cached,
+                load_inventory(options.cars_table, options.reference_table, options.region),
+                object_reader(s3, bucket), assets, salt, previous, cached,
             )
         else:
             catalog, reports = prepare_catalog(

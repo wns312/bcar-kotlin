@@ -546,21 +546,22 @@ resource "aws_iam_role_policy" "scheduler_submit" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
+    Statement = concat(
+      var.pipeline_schedule != null ? [{
         Effect = "Allow"
         Action = ["batch:SubmitJob"]
-        Resource = concat([aws_batch_job_queue.main.arn], var.pipeline_schedule != null ? [
+        Resource = [
+          aws_batch_job_queue.main.arn,
           aws_batch_job_definition.main.arn_prefix,
           "${aws_batch_job_definition.main.arn_prefix}:*"
-          ] : [], local.asset_incremental ? [
-          aws_batch_job_definition.asset_incremental[0].arn_prefix,
-          "${aws_batch_job_definition.asset_incremental[0].arn_prefix}:*",
-          aws_batch_job_definition.asset_report_incremental[0].arn_prefix,
-          "${aws_batch_job_definition.asset_report_incremental[0].arn_prefix}:*"
-        ] : [])
-      }
-    ]
+        ]
+      }] : [],
+      local.asset_incremental ? [{
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = [aws_lambda_function.asset_dispatch[0].arn]
+      }] : []
+    )
   })
 }
 
