@@ -147,15 +147,29 @@ test("ChaKey cutover verifies the new origin first, then moves customer links on
     try {
       const bucket = await app.getR2Bucket("GEO_PUBLIC_BUCKET");
       const prefix = "geo-public/inventory/";
-      const hash = createHash("sha256").update("home").digest("hex");
-      await bucket.put(prefix + "objects/" + hash, "home", { httpMetadata: { contentType: "text/html" } });
-      await bucket.put(prefix + "current.json", JSON.stringify({ version: 1, routes: {}, entrypoints: { "index.html": hash } }));
+      const html = '<html><head><meta charset="utf-8"></head><body data-geo-events>home</body></html>';
+      const hash = createHash("sha256").update(html).digest("hex");
+      await bucket.put(prefix + "objects/" + hash, html, { httpMetadata: { contentType: "text/html" } });
+      await bucket.put(prefix + "current.json", JSON.stringify({
+        version: 1, routes: {}, entrypoints: { "index.html": hash, "cars/index.html": hash },
+      }));
       const get = (url: string) => app.dispatchFetch(url, { redirect: "manual" });
       const moved = mode === "live";
-      assert.equal((await get(old + "/")).status, moved ? 301 : 200);
+      const oldHome = await get(old + "/");
+      assert.equal(oldHome.status, moved ? 301 : 200);
+      assert.doesNotMatch(await oldHome.text(), /naver-site-verification/);
       const home = await get(site + "/");
       assert.equal(home.status, mode ? 200 : 404);
       if (mode) assert.equal(home.headers.get("X-Robots-Tag"), moved ? null : "noindex, nofollow");
+      const homeHtml = await home.text();
+      assert.equal(homeHtml.match(/naver-site-verification/g)?.length ?? 0, moved ? 1 : 0);
+      if (moved) {
+        const tag = '<meta name="naver-site-verification" content="6bf597a86fe1afc0408e105f85390fa53c458adc" />';
+        assert.equal(homeHtml, html.replace("<head>", "<head>" + tag));
+        const yeti = await app.dispatchFetch(site + "/", { headers: { "User-Agent": "Yeti/1.1" } });
+        assert.ok((await yeti.text()).split("</head>")[0].includes(tag));
+        assert.doesNotMatch(await (await get(site + "/cars/")).text(), /naver-site-verification/);
+      }
       assert.equal((await get("https://bcarmotors.pages.dev/")).status, 404);
       assert.equal((await get(old + "/admin/")).status, 401);
       for (const route of ["/admin/", "/admin.css", "/api/admin/events", "/staff/", "/staff/api/listing", "/_geo-listings.json"]) {

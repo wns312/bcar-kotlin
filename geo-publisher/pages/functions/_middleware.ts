@@ -10,6 +10,7 @@ import { fromPreview, fromPublic } from "../src/preview.ts";
 
 const readableFiles = new Set(["/", "/styles.css", "/app.js", "/robots.txt", "/sitemap.xml"]);
 const readableSections = /^\/(cars|reports|photos|assets)(?:\/|$)/;
+const naverVerification = '<meta name="naver-site-verification" content="6bf597a86fe1afc0408e105f85390fa53c458adc" />';
 
 async function serveProduction(request: Request, env: Env, next: () => Promise<Response>, waitUntil: ExecutionContext["waitUntil"]): Promise<Response> {
   if (!isCustomerOrigin(request, env)) return error(404, "not_found");
@@ -88,16 +89,26 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     const app = !write && env.GEO_EVENTS_ENABLED === "true" && request.method === "GET" &&
       (path === "/" || path === "/index.html" || path.startsWith("/cars/")) &&
       asset.headers.get("Content-Type")?.startsWith("text/html") && inAppSource(request.headers);
+    const verifyNaver = customerHost && mode === "live" && path === "/" && request.method === "GET" &&
+      asset.headers.get("Content-Type")?.startsWith("text/html");
+    if (!write && !app && !verifyNaver) return asset;
+    const rewriter = new HTMLRewriter();
+    if (verifyNaver) {
+      rewriter.on("head", {
+        element(head) { head.prepend(naverVerification, { html: true }); },
+      });
+    }
     if (write || app) {
       // A cloud browser may sign the document GET but omit those headers on
       // analytics POSTs. Don't let app.js create a second, anonymous visit.
-      return new HTMLRewriter().on("body[data-geo-events]", {
+      rewriter.on("body[data-geo-events]", {
         element(body) {
           if (app) body.setAttribute("data-geo-app", app);
           else body.removeAttribute("data-geo-events");
         },
-      }).transform(asset);
+      });
     }
+    return rewriter.transform(asset);
   }
   return adminPage ? protectAdminPage(asset) : asset;
 }
