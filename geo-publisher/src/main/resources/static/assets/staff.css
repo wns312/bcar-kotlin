@@ -1,28 +1,31 @@
-body { letter-spacing:-.02em; line-height:1.5; }
-.sign-in { min-height:100svh; display:grid; place-items:center; }
+body { letter-spacing:-.035em; line-height:1.5; }
+.sign-in { min-height:100svh; display:grid; place-items:center;
+  background:linear-gradient(var(--sun) 0 37%,var(--paper) 37%); }
 .sign-in main { width:min(100% - 32px, 424px); padding:36px 0; }
 .sign-in .brand { display:flex; width:fit-content; margin:0 auto 26px; }
 h1,h2,p,ul { margin:0; padding:0; }
 h1,h2 { color:var(--navy); letter-spacing:-.045em; }
-h1 { font-size:26px; }
+h1 { display:flex; align-items:center; gap:.32em; font-size:26px; font-weight:825; letter-spacing:-.055em; }
+h1::after { content:""; width:1.5em; aspect-ratio:44/38; background:url("/assets/drive/key-mini.svg") center/contain no-repeat; }
+.sign-in .brand img { width:166px; max-width:100%; }
 h2 { font-size:19px; }
 p,small { font-weight:450; color:var(--muted); word-break:keep-all; }
 p { font-size:14px; }
 h1 + p { margin-top:6px; }
 small { display:block; font-size:13px; margin-top:6px; }
-.account-card,dialog { background:#fff; border:1px solid var(--line); border-radius:16px; padding:30px; box-shadow:0 6px 22px #15263806; }
+.account-card,dialog { background:#fffefa; border:1px solid var(--line); border-radius:24px; padding:30px; box-shadow:0 8px 26px #5c4b0a0b; }
 form { display:grid; gap:17px; }
 .sign-in form { margin-top:24px; }
 label { font-size:14px; font-weight:650; }
-input { width:100%; border-radius:8px; border:1px solid #c5ced5; padding:11px 13px; font-size:16px; font-weight:450; margin-top:6px; }
-input:focus { border-color:var(--action); outline:3px solid #1853eb1f; }
+input { width:100%; border-radius:12px; border:1px solid #ddd9cd; padding:11px 13px; font-size:16px; font-weight:450; margin-top:6px; }
+input:focus { border-color:var(--action); outline:3px solid var(--sun); }
 input:read-only { background:var(--paper); }
 button:disabled { opacity:.65; cursor:wait; }
 [role=alert], #warning { color:#a33320; }
 p:empty,[hidden] { display:none; }
 .or { font-size:13px; color:var(--muted); display:flex; align-items:center; gap:12px; margin:18px 0; }
 .or::before,.or::after { content:""; height:1px; background:var(--line); flex:1; }
-.sign-in .btn { width:100%; }
+.sign-in .btn { width:100%; min-height:49px; }
 .help { margin-top:17px; text-align:center; font-size:13px; }
 .account-admin main { width:min(100% - 32px,760px); margin:44px auto; }
 .account-admin .account-card { margin:26px 0; padding-block:22px; }
@@ -38,7 +41,7 @@ li button:last-child { color:#a33320; }
 .share { padding:0 4px; font-size:14px; flex-wrap:wrap; }
 .share a { display:block; margin-top:3px; }
 dialog { width:min(100% - 28px,430px); color:var(--ink); }
-dialog::backdrop { background:#0b20385e; }
+dialog::backdrop { background:#141e1abe; }
 @media(max-width:520px) {
   .account-card,dialog { padding:22px 18px; }
   .account-admin main { margin-block:26px; }
