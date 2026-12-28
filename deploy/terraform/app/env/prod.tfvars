@@ -12,3 +12,10 @@ ops_mcp_callbacks = [
   "http://127.0.0.1/callback/aZKnjj9MYDpg",
   "https://chatgpt.com/connector/oauth/lM2e_TLqm-KF",
 ]
+
+# wns312/bcar-agent b794e29, Python 3.13 arm64
+admin_agent_package = {
+  bucket     = "bcar-terraform-state"
+  key        = "artifacts/bcar-agent/a181bdbc07d55702b1bd72203aca11237ccd234dbe2789b08ef53dfb0d9123e8.zip"
+  version_id = "s6gSsR0rr2KlYaNDA0JTEAQWdVKmvq9g"
+}

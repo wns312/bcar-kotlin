@@ -38,6 +38,29 @@ def rpc(body, operator=False):
 
 @patch.dict(os.environ, ENV)
 class ProtocolTests(unittest.TestCase):
+    @patch.dict(os.environ, AGENT_ROLE_ID="agent-role")
+    @patch.object(operations, "call")
+    def test_agent_requires_iam_and_cannot_inherit_operator_access(self, call):
+        request = event(message("tools/list"), operator=True)
+        request["routeKey"] = "POST /agent/mcp"
+        request["headers"]["x-user-id"] = "agent-role:forged"
+        auth = request["requestContext"]["authorizer"]
+        for principal in ["", "other-role:session", "agent-role-extra:session"]:
+            auth["iam"] = {"userId": principal}
+            self.assertEqual(403, server.handler(request, None)["statusCode"])
+        auth["iam"] = {"userId": "agent-role:lambda"}
+        def send():
+            return json.loads(server.handler(request, None)["body"])
+        self.assertEqual(server.AGENT_READS, {item["name"] for item in send()["result"]["tools"]})
+        request["body"] = json.dumps(message("tools/call", name="run_batch",
+                                             arguments=dict(request_id=ID, confirm="collect-draft")))
+        self.assertEqual(-32602, send()["error"]["code"])
+        call.assert_not_called()
+        request["body"] = json.dumps(message("tools/call", name="get_batch_status", arguments={}))
+        call.return_value = {"status": "SUCCEEDED"}
+        self.assertEqual(call.return_value, send()["result"]["structuredContent"])
+        call.assert_called_once_with("get_batch_status", {})
+
     def test_mcp_handshake_and_discovery(self):
         r = rpc(message("initialize", protocolVersion="2025-06-18"))
         self.assertEqual("2025-06-18", r["result"]["protocolVersion"])

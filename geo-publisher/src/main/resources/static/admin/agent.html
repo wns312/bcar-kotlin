@@ -1,0 +1,34 @@
+<button id="agent-open" class="btn primary" type="button" aria-haspopup="dialog" aria-controls="admin-agent" hidden>
+  <svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg>운영 도우미
+</button>
+<dialog id="admin-agent" aria-labelledby="agent-title">
+  <header>
+    <h2 id="agent-title">운영 도우미</h2><span>조회 전용</span>
+    <button class="text-link" type="button" id="agent-clear">대화 지우기</button>
+    <button class="text-link" type="button" id="agent-close" aria-label="닫기">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+    </button>
+  </header>
+  <div id="agent-history" role="log" aria-label="운영 도우미 대화" tabindex="0">
+    <div id="agent-welcome">
+      <img src="/assets/chakey-symbol.svg" alt="" width="44" height="44">
+      <strong>무엇을 확인할까요?</strong>
+      <p>최근 배치와 매물 게시 상황을 확인해 보세요.<br>작업 ID를 입력하면 로그도 조회할 수 있어요.</p>
+    </div>
+  </div>
+  <div id="agent-queries" aria-label="추천 질문" role="group">
+    <button type="button">최근 배치 상태</button>
+    <button type="button">수집 통계</button>
+    <button type="button">GEO 게시 현황</button>
+    <button type="button" hidden id="agent-logs">배치 로그</button>
+  </div>
+  <form id="agent-form" autocomplete="off">
+    <label class="sr-only" for="agent-message">운영 질문</label>
+    <input id="agent-message" maxlength="500" required placeholder="예) 상세 수집 배치 상태 알려줘" autofocus>
+    <button class="btn primary" type="submit" aria-label="질문 보내기">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+    </button>
+  </form>
+  <p class="agent-note">연락처나 인증 정보는 입력하지 마세요. 새로고침하면 대화가 지워집니다.</p>
+</dialog>
+<script src="/admin/agent.js" defer></script>

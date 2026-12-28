@@ -1536,3 +1536,61 @@ test("custom KST dates combine D1, live and R2 by exact day, even after raw bloc
   await bucket.delete("reports/v1/years/2024.json");
   assert.equal((await get(range)).crawlerUnavailable, true);
 });
+
+test("only Access administrators can send bounded same-origin questions to the private agent", async () => {
+  const adminHost = "https://admin.chakeycatch.com";
+  const endpoint = adminHost + "/api/admin/agent";
+  const key = "test-only";
+  const id = "abf334d0-526e-4a94-b8bf-d0323cd65dd7";
+  const calls: unknown[] = [];
+  const app = new Miniflare(convertV4MiniflareOptions({
+    modules: true, modulesRoot: temporary, scriptPath: join(temporary, "index.js"),
+    cf: false, compatibilityDate: "2026-12-06",
+    r2Buckets: { GEO_PUBLIC_BUCKET: "public-agent-test" },
+    d1Databases: { GEO_DB: "00000000-0000-4000-8000-000000000009" },
+    bindings: {
+      ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: application, ACCESS_ADMIN_EMAILS: adminEmail,
+      GEO_PUBLIC_ORIGIN: "https://bcarmotors.com", GEO_CHAKEY_MODE: "live", GEO_PUBLIC_LIVE: "true", AGENT_FUNCTION: "test-agent",
+      AGENT_ACCESS_KEY_ID: key, AGENT_SECRET_ACCESS_KEY: "secret", AGENT_REGION: "ap-northeast-2",
+    },
+    outboundService: async request => {
+      if (request.url === issuer + "/cdn-cgi/access/certs") return Response.json({ keys: [publicJwk] });
+      assert.equal(request.url, "https://lambda.ap-northeast-2.amazonaws.com/2015-03-31/functions/test-agent/invocations");
+      assert.match(request.headers.get("Authorization")!, /^AWS4-HMAC-SHA256 Credential=test-only\//);
+      assert.equal(request.headers.has("Cf-Access-Jwt-Assertion"), false);
+      const body = await request.json();
+      calls.push(body);
+      if (body.message === "fail") {
+        return Response.json({ answer: "private" }, { headers: { "X-Amz-Function-Error": "Unhandled" } });
+      }
+      return Response.json({ answer: "성공", source: "get_batch_status", jobId: id, extra: "private" });
+    },
+  }));
+  try {
+    const headers = { "Cf-Access-Jwt-Assertion": await jwt(), "Content-Type": "application/json", Origin: adminHost };
+    const ask = (value: unknown, h = headers) => app.dispatchFetch(endpoint, {
+      method: "POST", body: JSON.stringify(value), headers: h,
+    });
+    assert.equal((await app.dispatchFetch(endpoint)).status, 401);
+    assert.equal((await app.dispatchFetch("https://chakeycatch.com/api/admin/agent", { headers })).status, 404);
+    assert.equal((await ask({ message: "조회" }, { ...headers, "Cf-Access-Jwt-Assertion": await jwt("staff@example.test") })).status, 403);
+    assert.equal((await ask({ message: "조회" }, { ...headers, Origin: "https://other.test" })).status, 403);
+    for (const malformed of [{}, { message: " " }, { message: "a".repeat(501) },
+      { message: "ok", jobId: "bad" }, { message: "ok", tool: "run_batch" }]) {
+      assert.equal((await ask(malformed)).status, 400);
+    }
+    assert.equal((await ask({ message: "a".repeat(5000) })).status, 413);
+    assert.deepEqual(await (await app.dispatchFetch(endpoint, { headers })).json(), { enabled: true });
+    assert.equal(calls.length, 0);
+    const response = await ask({ message: " 배치 상태 ", jobId: id });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("cache-control")!, /no-store/);
+    assert.deepEqual(await response.json(), { answer: "성공", source: "get_batch_status", jobId: id });
+    assert.deepEqual(calls, [{ message: "배치 상태", jobId: id }]);
+    const failure = await ask({ message: "fail" });
+    assert.equal(failure.status, 502);
+    assert.deepEqual(await failure.json(), { error: "lookup_failed" });
+  } finally {
+    await app.dispose();
+  }
+});

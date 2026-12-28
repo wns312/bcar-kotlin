@@ -50,3 +50,33 @@ python3 -m unittest discover -s tools -p test_ops_mcp.py
 curl -fsS "${MCP_URL%/mcp}/.well-known/oauth-protected-resource/mcp"
 curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$MCP_URL"
 ```
+
+## 관리자 운영 도우미
+
+운영 관리자 화면의 ‘운영 도우미’에서 최근 배치, 작업별 로그, 수집 통계, GEO 게시 상태를 확인한다.
+브라우저는 대화를 저장하지 않으며 직전 배치의 작업 ID만 후속 질문과 함께 보낸다.
+‘대화 지우기’ 또는 새로고침으로 초기화한다. 직원 대시보드에는 패널과 스크립트를 포함하지 않는다.
+
+- `/api/admin/agent`는 운영 원본 도메인과 기존 관리자 Access 검증을 거친다. GET은 설정 여부만 확인한다.
+  POST는 같은 출처의 JSON에서 `message`와 선택 사항인 `jobId`만 받아 전용 Lambda를 동기 호출한다.
+- 에이전트 실행 역할에는 로그 기록과 `POST /agent/mcp` 호출만 허용한다. API Gateway가 IAM 서명을 검사하고
+  MCP가 역할 ID와 조회 도구 5개의 허용 목록을 확인한다. 이 경로에는 운영자 권한이 없다.
+  기존 `POST /mcp`는 기존 Cognito 인증과 권한을 그대로 사용한다.
+- 실패 시 비밀값, 질문, AWS 오류 본문을 브라우저 응답이나 서버 로그에 남기지 않는다.
+  에이전트는 외부 모델을 호출하지 않는다. 브라우저가 보낸 작업 ID도 기존 MCP 큐·작업 정의 검증을 거친다.
+
+### 활성화 순서
+
+1. [bcar-agent](https://github.com/wns312/bcar-agent)에서 `scripts/package-lambda.sh`로 패키지를 만들고
+   같은 리전의 버전 관리가 켜진 비공개 S3 버킷에 업로드한다.
+2. `deploy/terraform/app/env/prod.tfvars`에 `admin_agent_package = { bucket = "...", key = "...", version_id = "..." }`를
+   실제 객체 버전으로 지정한다. 기본값은 null이다. 기존 운영 Terraform 절차에서 계획을 확인하고 반영한다.
+   에이전트 패키지 갱신 시 version_id도 갱신한다. 테스트 목적으로 운영 배치를 실행하지 않는다.
+3. Terraform 출력 `admin_agent`의 `function_name`과 `region`을 운영 Pages의 `AGENT_FUNCTION`, `AGENT_REGION`에 설정한다.
+   같은 출력의 `pages_user`에 전용 키를 발급하고 `AGENT_ACCESS_KEY_ID`, `AGENT_SECRET_ACCESS_KEY`를 운영 Pages 암호화 비밀값에만 넣는다.
+   Terraform 상태, 저장소, 미리보기 환경에 키를 넣지 않는다. 교체 시 새 키로 확인한 뒤 이전 키를 폐기한다.
+4. Pages Functions를 배포하고 운영 GEO 정적 자산을 갱신한다. 일반 관리자에게 ‘최근 배치 상태’ → ‘배치 로그’와
+   ‘GEO 게시 현황’ 결과가 보이는지 확인한다. 기존 Cognito 클라이언트의 조회도 확인한다.
+   미인증 요청과 직원 세션만 있는 요청은 관리자 API에 접근할 수 없어야 한다.
+5. 비활성화 시 운영 Pages에서 설정을 제거하고 재배포한다. 설정이 빠지면 버튼을 숨기고 POST를 거부한다.
+   인프라까지 제거할 경우 먼저 전용 키를 폐기한 후 패키지 변수를 null로 되돌리고 Terraform 계획을 검토한다.

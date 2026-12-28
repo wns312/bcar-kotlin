@@ -162,9 +162,11 @@ internal class StaticPublisher(
                     .use { it.readText() }
                     .replace("{{inventoryMode}}", mode)
                     .replace("{{listingNumbers}}", json.writeValueAsString(catalog.listingNumbers).replace("<", "\\u003c"))
-                writeText(stage, "admin/index.html", admin.replace("{{portal}}", "admin").replace("{{files}}", "/"))
+                val agent = if (publicR2) resource("static/admin/agent.html").bufferedReader().use { it.readText() } else ""
+                val dashboard = admin.replace("{{portal}}", "admin").replace("{{files}}", "/")
+                writeText(stage, "admin/index.html", dashboard.replace("{{agent}}", agent))
                 if (publicR2) {
-                    writeText(stage, "staff/dashboard.html", admin.replace("{{portal}}", "staff").replace("{{files}}", "/staff/"))
+                    writeText(stage, "staff/dashboard.html", admin.replace("{{agent}}", "").replace("{{portal}}", "staff").replace("{{files}}", "/staff/"))
                     for (file in staffAssets) {
                         copy(stage, file, resource("static/$file"))
                     }
@@ -261,6 +263,7 @@ internal class StaticPublisher(
             "staff/login.js",
             "admin/accounts.html",
             "admin/accounts.js",
+            "admin/agent.js",
             "assets/staff.css",
             "assets/staff.webmanifest",
         )

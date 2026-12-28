@@ -54,7 +54,10 @@ def response(status, body=None, **headers):
             "body": "" if body is None else json.dumps(body, ensure_ascii=False)}
 
 
-def rpc(message, operator):
+AGENT_READS = {"get_batch_status", "get_batch_logs", "get_batch_error_logs", "get_collection_stats", "get_geo_status"}
+
+
+def rpc(message, operator, agent=False):
     if not isinstance(message, dict):
         message = {}
     rid, method, params = message.get("id"), message.get("method"), message.get("params", {})
@@ -81,6 +84,8 @@ def rpc(message, operator):
     if method in ("resources/list", "resources/templates/list", "prompts/list"):
         return send(result={("resourceTemplates" if "templates" in method else method.split("/")[0]): []})
     allowed = [t for t in TOOLS if operator or t["name"] != "run_batch"]
+    if agent:
+        allowed = [t for t in allowed if t["name"] in AGENT_READS]
     if method == "tools/list":
         return send(result={"tools": allowed})
     if method != "tools/call":
@@ -112,7 +117,15 @@ def handler(event, context):
         return response(405, allow="POST")
     # Only the API Gateway JWT authorizer populates these claims. Never decode a caller's headers as claims.
     claims = event.get("requestContext", {}).get("authorizer", {}).get("jwt", {}).get("claims", {})
-    if (event["routeKey"] != "POST /mcp" or claims.get("token_use") != "access"
+    agent = event["routeKey"] == "POST /agent/mcp"
+    if agent:
+        # IAM session principal IDs start with the immutable execution role ID.
+        iam = event.get("requestContext", {}).get("authorizer", {}).get("iam", {})
+        role = os.environ.get("AGENT_ROLE_ID")
+        if not role or not iam.get("userId", "").startswith(role + ":"):
+            return response(403)
+        claims = {}
+    elif (event["routeKey"] != "POST /mcp" or claims.get("token_use") != "access"
             or claims.get("iss") != os.environ["ISSUER"] or claims.get("client_id") != os.environ["CLIENT_ID"]
             or claims.get("aud", resource) != resource or SCOPE not in claims.get("scope", "").split()):
         return response(403)
@@ -133,4 +146,4 @@ def handler(event, context):
     groups = claims.get("cognito:groups", "")
     if isinstance(groups, str):
         groups = re.split(r"[,\s]+", groups.strip("[]"))
-    return rpc(message, "operators" in groups)
+    return rpc(message, "operators" in groups, agent=agent)

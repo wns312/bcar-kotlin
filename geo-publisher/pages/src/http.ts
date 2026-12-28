@@ -18,6 +18,10 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   ACCESS_ADMIN_EMAILS?: string;
+  AGENT_FUNCTION?: string;
+  AGENT_REGION?: string;
+  AGENT_ACCESS_KEY_ID?: string;
+  AGENT_SECRET_ACCESS_KEY?: string;
 }
 
 export const listingIdPattern = /^[a-z][a-z0-9]{5,23}$/;
