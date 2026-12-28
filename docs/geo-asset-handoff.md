@@ -172,7 +172,8 @@ R2 Standard 저장 단가 $0.015/GB-month, 10GB 무료 가정(공식 요금 재�
 
 ### 비공개 활성 매물 갱신
 
-- 운영 수집 잡이 끝나면 EventBridge가 완료 시각을 기록한다. 5분 간격 확인이 겹친 완료 신호를 모아 `bcar-prod-geo-refresh` CodeBuild를 실행한다. 빌드 도중 새로운 수집이 완료되면 다음 확인에서 이어서 게시한다. 수동 갱신은 `Refresh private GEO inventory` 워크플로로 실행할 수 있다.
+- 운영 차량 상세 수집의 마지막 구간이 제출한 `assign-cars --next=true`가 끝나면 EventBridge가 GEO 갱신을 예약한다. 차량 정보는 이때 이미 저장돼 있으므로 광고 배정 성공·실패 모두 반영한다. 5분마다 실행하는 Lambda는 미반영 완료 시각을 확인해 `bcar-prod-geo-refresh` CodeBuild를 실행하고 실패한 빌드는 최대 3회까지 시도한다.
+- 목록 수집, 개별 상세 구간, 사진·기록부 수집 및 백필은 따로 발행하지 않는다. 발행 이후 들어온 자산은 다음 차량 갱신 때 반영한다. 상세 수집이 중단돼 `assign-cars`가 제출되지 않으면 다음 정상 갱신을 기다리거나 수동 갱신 워크플로를 사용한다. 관리자 승인·철회는 별도 승인 발행 경로를 유지한다.
 - 활성 매물의 기본 정보와 현재 사진 참조를 대조해 목록을 생성한다. 매물은 기록부 열람 ZIP이 없어도 목록과 상세에 표시한다. 기록부 영역은 현재 원본과 검증된 ZIP이 짝을 이루는 경우에만 상세에 표시한다. 이전 게시와 동일한 기록부 열람본은 재사용한다.
 - 생성기는 `inventory.bcar-geo-inventory-review.pages.dev`만 대상으로 HTML을 만든다. 사진 원본은 기존 R2 경로에서 읽고, 변경된 사이트 파일과 경로 목록은 같은 비공개 버킷의 `geo-preview/inventory/`에 저장한다. 마지막에 현재 목록을 가리키는 파일을 갱신한다. 이전 배포에서 볼 수 있던 매물이 비활성화되면 최신 목록과 상세 주소에서 빠지고, 최신 목록을 사용하는 상담 API도 새 문의를 거절한다.
 - GEO 갱신은 아직 판정이 없는 사진을 실행당 최대 300개 해시까지 검사한다. Tesseract가 한글·영문을 읽고, 전화번호와 상담 문구가 함께 있거나 서로 다른 종류의 홍보 문구가 두 가지 이상이면 해당 사진을 갤러리에서 제외한다. 애매하거나 아직 검사하지 않은 사진은 표시한다. 모든 사진이 제외된 매물은 기본 정보·기록부·상담을 계속 제공하고 사진 자리에 준비 중 안내를 표시한다.
@@ -266,7 +267,7 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 - Worker 설정은 `deploy/cloudflare/geo-approval-events`에 있다. R2 알림은 승인 파일 경로를 접두사로 지정하고 PutObject, CopyObject, CompleteMultipartUpload를 구독한다. Worker의 `APPROVAL_API_ID`는 Terraform 출력 `geo_approval_api_id`를 사용한다. `APPROVAL_TOKEN`은 무작위 32바이트를 16진수로 변환해 Worker 비밀값으로 보관한다. Terraform의 `geo_approval_authorization_sha256`에는 `Bearer `와 토큰을 연결한 헤더의 SHA-256만 넣는다. 전송 오류는 30초 간격으로 최대 30회 재시도하며 소진된 메시지는 `bcar-geo-approvals-failed`에서 확인한다. 마지막 수신 시각과 처리 결과는 비공개 R2 `geo-public/progress/last-notification.json`에 기록한다.
 - 관리자의 **매물 공개 승인**에서 처리 중 5초마다 상태를 조회한다. 대기, 작업 시작, 판매 상태·사진 확인, 페이지 생성, 파일 저장을 표시한다. 운영 목록과 승인 버전이 일치해야 완료로 표시한다. 실제 게시 대수와 반영 시각은 운영 릴리스에서 읽는다. 중간 상태는 비공개 R2의 `geo-public/progress/{승인 ETag}.json`에 저장한다. 같은 버전으로 3회 실패하면 관리자 화면에서 승인 내역을 확인하고 다시 저장한다.
 - 승인 목록이 비어 있으면 매물 0대인 운영본을 게시한다. 현재 활성 목록과 승인 범위를 대조한 뒤 새 릴리스를 한 번에 게시한다. 승인 철회나 판매 종료로 목록에서 빠진 매물의 상세·기록부와 다른 승인 매물에서 쓰지 않는 사진 경로는 다음 릴리스에서 제거된다. 새 사진은 승인 범위를 다시 확인한다.
-- 수집 완료 후 기존 CodeBuild가 운영본과 검토본을 갱신한다. 장애 대응용 수동 갱신은 `Refresh BCAR Motors inventory` 워크플로로 실행한다. Pages Functions는 저장소에 고정된 Wrangler로 번들하고, 운영 프로젝트의 모든 경로에서 실행되도록 배포한다. Pages 연결 뒤 `bcarmotors.com`의 인증과 HTTPS, 승인된 관리자 접수를 확인한다.
+- 차량 수집 후 배정 작업이 종료되면 기존 CodeBuild가 운영본과 검토본을 갱신한다. 장애 대응용 수동 갱신은 `Refresh BCAR Motors inventory` 워크플로로 실행한다. Pages Functions는 저장소에 고정된 Wrangler로 번들하고, 운영 프로젝트의 모든 경로에서 실행되도록 배포한다. Pages 연결 뒤 `bcarmotors.com`의 인증과 HTTPS, 승인된 관리자 접수를 확인한다.
 
 ### 차키캐치 도메인 전환
 
