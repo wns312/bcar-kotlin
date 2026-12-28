@@ -130,13 +130,9 @@ resource "aws_scheduler_schedule" "asset_report_incremental" {
   }
 
   target {
-    arn      = "arn:aws:scheduler:::aws-sdk:batch:submitJob"
+    arn      = aws_lambda_function.asset_dispatch[0].arn
     role_arn = aws_iam_role.scheduler[0].arn
-    input = jsonencode({
-      JobName       = "asset-report-incremental"
-      JobQueue      = aws_batch_job_queue.main.arn
-      JobDefinition = aws_batch_job_definition.asset_report_incremental[0].name
-    })
+    input    = jsonencode({ kind = "report" })
 
     retry_policy {
       maximum_event_age_in_seconds = 600
@@ -157,13 +153,9 @@ resource "aws_scheduler_schedule" "asset_incremental" {
   }
 
   target {
-    arn      = "arn:aws:scheduler:::aws-sdk:batch:submitJob"
+    arn      = aws_lambda_function.asset_dispatch[0].arn
     role_arn = aws_iam_role.scheduler[0].arn
-    input = jsonencode({
-      JobName       = "asset-incremental"
-      JobQueue      = aws_batch_job_queue.main.arn
-      JobDefinition = aws_batch_job_definition.asset_incremental[0].name
-    })
+    input    = jsonencode({ kind = "photo" })
 
     retry_policy {
       maximum_event_age_in_seconds = 600
