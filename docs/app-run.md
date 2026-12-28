@@ -183,3 +183,20 @@ dev에서 상세를 새로 긁으면 몇 시간이 걸리고 IP가 막히므로,
   - `local`에서 `google.sa.json.base64`, `google.sheets.id` 누락
   - `dev/prod`에서 AWS Secrets Manager 값 누락
 - `--next` 오타: `true`/`false` 외 값 사용
+
+## AWS Batch 사용량 점검
+
+`AWS_BATCH_JOB_ID`가 있는 실행에서는 Spring 시작 전부터 작업 반환까지 컨테이너의 cgroup 값을 읽는다. JVM과 같은 컨테이너에서 실행한 브라우저와 이미지 처리 프로세스도 포함한다. 5초마다 로컬 파일만 읽고 종료 시 기존 로그에 `BCAR_BATCH_USAGE` 한 줄을 쓴다. 사용자 인자와 차량 정보는 기록하지 않는다.
+
+운영에서는 서울 리전의 `/aws/batch/bcar-prod` 로그 그룹에서 원하는 기간만 선택한다. CloudWatch Logs의 `FilterLogEvents`에 `"BCAR_BATCH_USAGE"`를 사용하면 각 실행을 확인할 수 있다. 결과가 비어도 다음 페이지 토큰이 있으면 계속 조회한다. 집계가 필요하면 Logs Insights에서 다음 쿼리를 사용한다. 조회 비용은 스캔한 용량에 비례한다.
+
+```text
+filter @message like /^BCAR_BATCH_USAGE /
+| parse @message "BCAR_BATCH_USAGE job=* completed=* elapsedMs=* avgMilliCpu=* peakIntervalMilliCpu=* intervals=* overHalf=* peakMiB=* kernelPeak=*" as job, done, ms, cpu, burst, samples, busy, mib, kernel
+| stats count(*) as runs, pct(ms,95) as p95Ms, pct(cpu,95) as p95AvgCpu, max(burst) as maxIntervalCpu, sum(busy) as busyIntervals, sum(samples) as intervals, pct(mib,95) as p95MiB, max(mib) as maxMiB by job, done, kernel
+```
+
+- CPU 1000은 1 vCPU다. 평균은 측정 구간 전체, 최고치는 완전한 표본 구간의 최대 평균이다. `overHalf`는 0.5 vCPU를 초과한 구간 수다. 시작 시의 짧은 부하와 지속적인 부하를 구분한다.
+- 메모리는 파일 캐시를 포함할 수 있다. `kernelPeak=false`는 커널 최고치가 없어 관측한 최댓값만 기록한 경우다. `null`은 측정 실패다. 둘 다 메모리 축소의 근거에서 제외한다.
+- `completed`는 앱의 정상 반환 여부다. 강제 종료 시 로그가 누락될 수 있어 AWS Batch의 종료 상태, 시도별 로그 스트림, 메모리 부족과 시간 초과를 함께 확인한다.
+- 비용은 이미지 다운로드 시간과 Linux Fargate의 최소 60초 과금을 고려한다. 사양 변경 전후를 비교할 때 같은 처리량에서 실패율, 전체 체인 소요 시간, 청구액을 함께 비교한다.

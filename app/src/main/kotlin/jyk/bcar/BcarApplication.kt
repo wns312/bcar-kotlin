@@ -9,5 +9,12 @@ import org.springframework.boot.runApplication
 class BcarApplication
 
 fun main(args: Array<String>) {
-    runApplication<BcarApplication>(*args)
+    val usage = BatchUsage.start(args)
+    var completed = false
+    try {
+        runApplication<BcarApplication>(*args)
+        completed = true
+    } finally {
+        usage?.finish(completed)
+    }
 }
