@@ -263,8 +263,9 @@ def publish(
               "assets/pretendard.woff2", "assets/chakey-ui.woff2", "assets/bcar-themes.webp",
               "assets/chakey-catch.svg", "assets/chakey-symbol.svg", "assets/chakey-search.svg", "assets/chakey-192.png",
               "admin/index.html", "admin.css", "admin.js", "_geo-listings.json")
+    illustrations = (f"assets/drive/{file.name}" for file in sorted((site / "assets/drive").glob("*")))
     entrypoints = {}
-    for name in (*common, *sorted(hot_paths)):
+    for name in (*common, *illustrations, *sorted(hot_paths)):
         partition = buckets.get(digest(name.encode())[:2], {})
         if name in partition:
             entrypoints[name] = partition[name]

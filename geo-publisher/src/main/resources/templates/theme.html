@@ -1,9 +1,14 @@
 <main id="main">
   <div class="wrap theme-intro">
     <a href="{{base}}#themes">‹ 테마관으로 돌아가기</a>
-    <h1>{{title}}</h1>
-    <p class="theme-filter">{{criteria}} <a data-price-bound href="{{base}}cars/?{{query}}#inventory">전체 {{count}}대 보기 ›</a></p>
-    <p>{{tip}}</p>
+    <div class="theme-lead">
+      <div class="theme-copy">
+        <h1>{{title}}</h1>
+        <p class="theme-filter">{{criteria}} <a data-price-bound href="{{base}}cars/?{{query}}#inventory">전체 {{count}}대 보기 ›</a></p>
+      </div>
+      <img class="theme-car" src="{{base}}assets/drive/{{slug}}.svg" width="200" height="94" alt="">
+    </div>
+    <p class="theme-hint">{{tip}}</p>
   </div>
   <div id="inventory" data-price-bound>
     <div class="wrap theme-tools" hidden>

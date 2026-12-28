@@ -169,6 +169,41 @@ class StaticPublisherTest {
     }
 
     @Test
+    fun `all customer pages ship the illustrated theme and launch the real consultation dialog`() {
+        val cars = listOf(
+            approved.copy(publicId = "first1", body = "경차", priceManwon = 650),
+            approved.copy(publicId = "sport1", body = "SUV"),
+            approved.copy(publicId = "family1", model = "카니발"),
+            approved.copy(publicId = "truck1", model = "포터", priceManwon = 1200),
+        )
+        val output = directory.resolve("illustrations")
+        val catalog = CatalogProjector().project(CatalogInput(site, cars))
+        StaticPublisher(jacksonObjectMapper()) { byteArrayOf(1).inputStream() }.write(catalog, output)
+        val styles = output.resolve("styles.css").readText()
+        for (image in listOf("drive-dog", "find-mini", "key-mini", "talk-mini", "tape")) {
+            val path = "assets/drive/$image.svg"
+            assertTrue(path in styles && output.resolve(path).exists(), path)
+        }
+        val origin = "https://example.test/catalog/"
+        for (path in listOf("", "cars/", "cars/first1/") + Theme.entries.map { it.path }) {
+            val doc = Jsoup.parse(output.resolve(path + "index.html").readText(), origin + path)
+            val button = doc.select("button.consult-float[data-consult]").single()
+            assertEquals("구매 상담", button.text())
+            assertEquals("consult-dialog", button.attr("aria-controls"))
+            assertTrue(doc.select("#consult-dialog #consult-form").isNotEmpty())
+            assertEquals(origin + "assets/drive/pop.svg", button.select("img").attr("abs:src"))
+            assertTrue(doc.select(".header-contact").isEmpty())
+            if (path.startsWith("cars/themes/")) {
+                val slug = path.trimEnd('/').substringAfterLast('/')
+                assertEquals(origin + "assets/drive/$slug.svg", doc.select(".theme-car").attr("abs:src"))
+                assertTrue(output.resolve("assets/drive/$slug.svg").exists())
+            }
+        }
+        assertTrue(output.resolve("assets/drive/pop.svg").exists())
+        assertTrue(output.resolve("assets/drive/touch-icon.png").exists())
+    }
+
+    @Test
     fun `home and inventory display exact counts matching pagination and structured data`() {
         val catalog = CatalogProjector().project(CatalogInput(site, listOf(approved)))
         val json = jacksonObjectMapper()

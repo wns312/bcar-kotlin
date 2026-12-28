@@ -1349,12 +1349,14 @@
     });
     if ('IntersectionObserver' in window) {
       const primary = select('.detail-consult');
+      const floating = select('.consult-float');
       const dock = document.createElement('div');
       dock.className = 'detail-dock';
       dock.hidden = true;
       dock.append(select('.summary .favorite').cloneNode(true), primary.cloneNode(true));
       select('main').append(dock);
       new IntersectionObserver(([entry]) => {
+        floating.hidden = entry.isIntersecting;
         dock.hidden = entry.isIntersecting || entry.boundingClientRect.bottom > 0;
       }).observe(primary);
     }
@@ -1375,7 +1377,7 @@
       }
       consult.showModal();
       findConsultVehicles();
-      const placement = button.closest('.detail-dock') ? 'dock' : button.matches('.header-contact') ? 'header' : currentListing ? 'summary' : 'hero';
+      const placement = button.closest('.detail-dock, .consult-float') ? 'dock' : currentListing ? 'summary' : 'hero';
       recordEvent('consultation_open', currentListing, placement);
     });
   });

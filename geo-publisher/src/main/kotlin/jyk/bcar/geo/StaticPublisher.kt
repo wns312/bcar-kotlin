@@ -246,8 +246,16 @@ internal class StaticPublisher(
             "assets/chakey-192.png",
             "assets/liberation-license.txt",
             "assets/bcar-themes.webp",
+            "assets/drive/drive-dog.svg",
+            "assets/drive/find-mini.svg",
+            "assets/drive/key-mini.svg",
+            "assets/drive/talk-mini.svg",
+            "assets/drive/tape.svg",
+            "assets/drive/pop.svg",
+            "assets/drive/touch-icon.png",
             "assets/makes/license.txt",
-        ) + savedAssets + makeLogos.values.distinct().map { "assets/makes/$it.png" }
+        ) + Theme.entries.map { "assets/drive/${it.slug}.svg" } +
+            savedAssets + makeLogos.values.distinct().map { "assets/makes/$it.png" }
         val staffAssets = listOf(
             "staff/login.html",
             "staff/login.js",
@@ -273,4 +281,8 @@ internal fun resource(path: String): InputStream = checkNotNull(PublicCatalog::c
 }
 
 internal val inspectionStyles = resource("static/inspection.css").bufferedReader().use { it.readText() }
-internal val siteStyles = resource("static/styles.css").bufferedReader().use { it.readText() } + "\n" + inspectionStyles
+internal val siteStyles = listOf(
+    resource("static/styles.css").bufferedReader().use { it.readText() },
+    inspectionStyles,
+    resource("static/drive.css").bufferedReader().use { it.readText() },
+).joinToString("\n")
