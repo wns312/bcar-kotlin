@@ -2,8 +2,8 @@
   const byId = id => document.getElementById('agent-' + id);
   const staff = location.pathname === '/staff/';
   const endpoint = staff ? '/staff/api/agent' : '/api/admin/agent';
-  const dialog = document.getElementById('admin-agent');
-  const history = byId('history');
+  const page = document.getElementById('admin-agent');
+  const transcript = byId('history');
   const form = byId('form');
   const input = byId('message');
   const sources = {
@@ -15,18 +15,30 @@
 
   fetch(endpoint, {cache: 'no-store', redirect: 'error'})
     .then(response => response.ok && response.json())
-    .then(config => { if (config.enabled === true) byId('open').hidden = false; })
-    .catch(() => { /* Older Pages deployments do not have the agent endpoint. */ });
+    .catch(() => null)
+    .then(config => {
+      if (config?.enabled === true) {
+        byId('open').hidden = false;
+        return;
+      }
+      byId('clear').hidden = byId('queries').hidden = form.hidden = true;
+      byId('welcome').querySelector('h2').textContent = '지금은 도우미를 사용할 수 없어요';
+      byId('welcome').querySelector('p').textContent = '잠시 후 새로고침해 주세요.';
+    });
 
-  byId('open').onclick = () => dialog.showModal();
-  byId('close').onclick = () => dialog.close();
+  byId('back').onclick = event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (history.state?.fromDashboard) history.back();
+    else location.replace('#/reports');
+  };
   byId('clear').onclick = () => {
-    history.replaceChildren(byId('welcome'));
+    transcript.replaceChildren(byId('welcome'));
     byId('welcome').hidden = false;
     byId('logs').hidden = true;
     input.value = '';
     jobId = undefined;
-    input.focus();
+    byId('title').focus({preventScroll: true});
   };
   byId('queries').onclick = event => {
     if (event.target.tagName === 'BUTTON' && !busy) {
@@ -39,18 +51,18 @@
     const item = document.createElement('p');
     item.className = className;
     item.textContent = text;
-    history.append(item);
-    history.scrollTop = history.scrollHeight;
+    transcript.append(item);
+    transcript.scrollTop = transcript.scrollHeight;
     return item;
   }
 
   form.onsubmit = async event => {
     event.preventDefault();
     const message = input.value.trim();
-    if (!message || busy) return;
+    if (!message || busy || byId('open').hidden) return;
     busy = true;
     byId('welcome').hidden = true;
-    const controls = dialog.querySelectorAll('button:not(#agent-close)');
+    const controls = page.querySelectorAll('button');
     controls.forEach(button => { button.disabled = true; });
     input.value = '';
     bubble(message, 'agent-question');
@@ -81,8 +93,8 @@
       byId('logs').hidden = !jobId;
       controls.forEach(button => { button.disabled = false; });
       busy = false;
-      history.scrollTop = history.scrollHeight;
-      if (dialog.open) input.focus();
+      transcript.scrollTop = transcript.scrollHeight;
+      if (!page.hidden && matchMedia('(pointer: fine)').matches) input.focus({preventScroll: true});
     }
   };
 })();

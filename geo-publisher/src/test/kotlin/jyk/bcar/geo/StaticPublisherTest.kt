@@ -983,6 +983,10 @@ class StaticPublisherTest {
                 assertEquals("담당자 도우미", staff.select("#agent-title").text())
                 assertEquals("운영 도우미", page.select("#agent-title").text())
                 for (dashboard in listOf(page, staff)) {
+                    assertEquals("#/agent", dashboard.select("a#agent-open").attr("href"))
+                    assertEquals("#/reports", dashboard.select("#admin-agent a#agent-back").attr("href"))
+                    assertEquals(1, dashboard.select("main#admin-agent[hidden] h1#agent-title").size)
+                    assertTrue(dashboard.select("dialog#admin-agent, #agent-message[autofocus]").isEmpty())
                     assertEquals("/assets/drive/pop.svg", dashboard.select("#agent-open.consult-float img").attr("src"))
                     assertEquals("/assets/drive/find-mini.svg", dashboard.select("#agent-welcome img").attr("src"))
                     assertEquals(3, dashboard.select("#agent-queries.question-chips button:not([hidden])").size)

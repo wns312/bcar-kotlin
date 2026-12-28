@@ -1233,7 +1233,7 @@
 
     async function refreshProgress() {
       pause();
-      if (document.hidden || activeTab !== 'approval') return;
+      if (document.hidden || $('#main').hidden || activeTab !== 'approval') return;
       const controller = new AbortController();
       publicationRequest = controller;
       let delay = 5000;
@@ -1578,7 +1578,34 @@
     }
   }
 
+  const agentPage = $('#admin-agent');
+  let dashboardScroll = 0;
+
   function activate() {
+    // Keep the current tab mounted while the assistant owns the URL and viewport.
+    if (agentPage && location.hash === '#/agent') {
+      if (!agentPage.hidden) return;
+      if (activeTab) {
+        dashboardScroll = window.scrollY;
+        // Forward navigation should not reset the dashboard before we save its position.
+        history.scrollRestoration = 'manual';
+        history.replaceState({ fromDashboard: true }, '');
+      }
+      if (activeTab === 'approval') approvals.pause();
+      $('#main').hidden = $('.site-header').hidden = $('.skip').hidden = true;
+      agentPage.hidden = false;
+      document.title = $('#agent-title').textContent + ' | 차키캐치';
+      $('#agent-title').focus({ preventScroll: true });
+      return;
+    }
+    if (agentPage && !agentPage.hidden) {
+      agentPage.hidden = true;
+      $('#main').hidden = $('.site-header').hidden = $('.skip').hidden = false;
+      document.title = $('#page-title').textContent + ' | 차키캐치 관리자 대시보드';
+      if (activeTab === 'approval') approvals.show(false);
+      $('#agent-open').focus({ preventScroll: true });
+      window.scrollTo(0, dashboardScroll);
+    }
     if (location.hash === '#main' && activeTab) return;
     // Keep links saved from the former long dashboard working.
     const key = location.hash.replace(/^#\/?/, '').replace(/-title$/, '').replace('photo-exclusions', 'photos');
