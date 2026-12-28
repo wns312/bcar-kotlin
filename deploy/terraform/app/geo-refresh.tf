@@ -184,21 +184,12 @@ resource "aws_cloudwatch_event_rule" "geo_collection" {
     source        = ["aws.batch"]
     "detail-type" = ["Batch Job State Change"]
     detail = {
-      status   = ["SUCCEEDED", "FAILED"]
-      jobQueue = [aws_batch_job_queue.main.arn, aws_batch_job_queue.detail.arn]
-      "$or" = [
-        {
-          jobName = ["collect-draft", { prefix = "collect-detail-" }]
-        },
-        {
-          jobDefinition = [for definition in [
-            aws_batch_job_definition.asset_sync[0],
-            aws_batch_job_definition.asset_shard[0],
-            aws_batch_job_definition.asset_incremental[0],
-            aws_batch_job_definition.asset_report_incremental[0],
-          ] : { prefix = "${definition.arn_prefix}:" }]
-        },
-      ]
+      # Only the last detail chain submits assign-cars. The inventory is already
+      # updated even if ad assignment fails. Terminal events carry stoppedAt.
+      jobQueue  = [aws_batch_job_queue.main.arn]
+      jobName   = ["assign-cars"]
+      container = { command = ["--next=true"] }
+      status    = ["SUCCEEDED", "FAILED"]
     }
   })
   tags = local.tags
