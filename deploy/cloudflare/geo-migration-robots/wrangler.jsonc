@@ -1,0 +1,16 @@
+{
+  "name": "bcar-geo-migration-robots",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-28",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "bcarmotors.com/robots.txt*", "zone_name": "bcarmotors.com" },
+    { "pattern": "www.bcarmotors.com/robots.txt*", "zone_name": "bcarmotors.com" }
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.05,
+    "traces": { "enabled": true, "head_sampling_rate": 0.01 }
+  }
+}
