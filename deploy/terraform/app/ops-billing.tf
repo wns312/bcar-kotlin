@@ -1,12 +1,9 @@
 # Only the billing function has Cost Explorer access. Scope is fixed at deployment.
-variable "ops_cost_scope" {
-  type        = string
-  default     = "project"
-  description = "Project cost allocation tag in this AWS account. Account totals require explicit opt-in."
-  validation {
-    condition     = contains(["project", "account"], var.ops_cost_scope)
-    error_message = "Choose project or account."
-  }
+resource "aws_cognito_user_group" "billing_account" {
+  count        = local.ops ? 1 : 0
+  user_pool_id = aws_cognito_user_pool.ops[0].id
+  name         = "billing-account"
+  description  = "Allow billing readers to also see costs for the deployment account."
 }
 
 resource "aws_cognito_user_group" "billing" {
@@ -34,7 +31,7 @@ resource "aws_iam_role_policy" "ops_cost" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Effect = "Allow", Action = "ce:GetCostAndUsage", Resource = "*" },
+      { Effect = "Allow", Action = ["ce:GetCostAndUsage", "ce:ListCostAllocationTags"], Resource = "*" },
       {
         Effect   = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"]
         Resource = aws_dynamodb_table.ops_requests[0].arn
@@ -68,7 +65,7 @@ resource "aws_lambda_function" "ops_cost" {
     variables = {
       CACHE_TABLE     = aws_dynamodb_table.ops_requests[0].name
       BILLING_ACCOUNT = data.aws_caller_identity.asset_backfill[0].account_id
-      COST_PROJECT    = var.ops_cost_scope == "project" ? var.project_name : ""
+      COST_PROJECT    = var.project_name
     }
   }
   depends_on = [aws_iam_role_policy.ops_cost]

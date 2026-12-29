@@ -31,7 +31,8 @@ OPERATOR_READS = {"get_resource_status", "preview_draft"}
 BILLING_READS = {"get_cost_summary", "get_resource_status"}
 
 TOOLS = [
-    tool("get_cost_summary", "이번 달과 지난달 UTC 기준 일별·서비스별 AWS 비용. 청구 범위와 추정 여부, 누락 날짜를 확인하세요."),
+    tool("get_account_cost_summary", "별도 권한으로만 배포 계정 전체의 이번 달·지난달 AWS 비용을 조회합니다. 다른 프로젝트도 포함됩니다."),
+    tool("get_cost_summary", "BCAR 프로젝트 태그 기준 이번 달과 지난달 UTC 일별·서비스별 AWS 비용. 청구 범위와 추정 여부, 누락 날짜를 확인하세요."),
     tool("get_resource_status", "BCAR DynamoDB 용량·최근 24시간 사용량과 운영 Lambda 배포 상태."),
     tool("preview_draft", "목록 수집 1회 실행 전 정기 일정·큐·중복 제출 제한 확인. 실행하지 않습니다."),
     tool("retry_failed_draft", "명시적 승인 후 가장 최근에 실패한 목록 수집만 새 단독 작업으로 실행. 상세·광고 연결 없음.",
@@ -78,7 +79,7 @@ AGENT_ROLES = {"POST /agent/mcp": "AGENT_ROLE_ID", "POST /staff-agent/mcp": "STA
 def overview(allowed, actor):
     # Older MCP clients cache the tool catalogue. Resolve both read permissions
     # from the same allowlist as tools/call. Never include financials for agents.
-    access = {"version": "1.2.0", "billing": "get_cost_summary" in allowed,
+    access = {"version": "1.3.0", "billing": "get_cost_summary" in allowed,
               "resources": "get_resource_status" in allowed}
     if actor:
         access["principal_ref"] = hashlib.sha256(("bcar-ops-v1/" + actor).encode()).hexdigest()
@@ -94,20 +95,27 @@ def overview(allowed, actor):
             print("overview unavailable", name, type(exc).__name__)
             return {"unavailable": True}
 
-    # Run the three reads concurrently to stay inside the API Gateway deadline.
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        cost = pool.submit(read, "get_cost_summary")
+    def compact(name):
+        summary = read(name)
+        result = {k: v for k, v in summary.items() if k not in ("current_month", "previous_month")}
+        for period in ("current_month", "previous_month"):
+            if period in summary:
+                result[period] = {k: v for k, v in summary[period].items() if k != "daily"}
+        return result
+
+    # Separate, explicitly authorized projections. Never substitute the account for missing tags.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        project = pool.submit(compact, "get_cost_summary")
         resources = pool.submit(read, "get_resource_status")
+        account = pool.submit(compact, "get_account_cost_summary") if "get_account_cost_summary" in allowed else None
         data = read("get_geo_status")
-    summary = cost.result()
-    compact = {k: v for k, v in summary.items() if k not in ("current_month", "previous_month")}
-    for period in ("current_month", "previous_month"):
-        if period in summary:
-            compact[period] = {k: v for k, v in summary[period].items() if k != "daily"}
-    return {**data, "access": access, "aws": {"cost": compact, "resources": resources.result()}}
+    aws = {"cost": project.result(), "resources": resources.result()}
+    if account:
+        aws["account_cost"] = account.result()
+    return {**data, "access": access, "aws": aws}
 
 
-def rpc(message, operator, agent=False, billing=False, actor=None):
+def rpc(message, operator, agent=False, billing=False, actor=None, account_view=False):
     if not isinstance(message, dict):
         message = {}
     rid, method, params = message.get("id"), message.get("method"), message.get("params", {})
@@ -128,7 +136,7 @@ def rpc(message, operator, agent=False, billing=False, actor=None):
         version = params.get("protocolVersion")
         return send(result={"protocolVersion": version if version in VERSIONS else VERSIONS[0],
                             "capabilities": {"tools": {"listChanged": False}},
-                            "serverInfo": {"name": "bcar-ops", "version": "1.2.0"}})
+                            "serverInfo": {"name": "bcar-ops", "version": "1.3.0"}})
     if method == "ping":
         return send(result={})
     if method in ("resources/list", "resources/templates/list", "prompts/list"):
@@ -138,6 +146,8 @@ def rpc(message, operator, agent=False, billing=False, actor=None):
         names.update(WRITES | OPERATOR_READS)
     if not agent and billing:
         names.update(BILLING_READS)
+        if account_view:
+            names.add("get_account_cost_summary")
     allowed = [t for t in TOOLS if t["name"] in names]
     if method == "tools/list":
         return send(result={"tools": allowed})
@@ -206,10 +216,11 @@ def handler(event, context):
         groups = re.split(r"[,\s]+", groups.strip("[]"))
     if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
         return response(403)
-    billing = False
+    authorized = set()
     method = message.get("method") if isinstance(message, dict) else None
     if not agent and method in ("tools/list", "tools/call"):
         params = message.get("params", {})
-        if method == "tools/list" or (isinstance(params, dict) and params.get("name") in BILLING_READS | {"get_geo_status"}):
-            billing = operations.billing_member(claims) if os.environ.get("OPS_POOL") else "billing" in groups
-    return rpc(message, "operators" in groups, agent=agent, billing=billing, actor=claims.get("sub"))
+        if method == "tools/list" or (isinstance(params, dict) and params.get("name") in BILLING_READS | {"get_geo_status", "get_account_cost_summary"}):
+            authorized = operations.billing_groups(claims)
+    return rpc(message, "operators" in groups, agent=agent, billing="billing" in authorized,
+               actor=claims.get("sub"), account_view="billing-account" in authorized)

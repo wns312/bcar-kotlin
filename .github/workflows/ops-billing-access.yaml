@@ -7,6 +7,12 @@ on:
         description: "Verified BCAR principal reference from the account's get_geo_status"
         required: true
         type: string
+      scope:
+        description: "Account totals include all projects. Grant separately after project access."
+        required: true
+        type: choice
+        options: [project, account]
+        default: project
       action:
         description: "Change only billing read access for this one BCAR account"
         required: true
@@ -35,6 +41,7 @@ jobs:
           aws-region: ${{ secrets.AWS_REGION }}
       - name: Check pool, resolve one confirmed account, and verify read membership
         env:
+          VIEW: ${{ inputs.scope }}
           ACTION: ${{ inputs.action }}
           PRINCIPAL: ${{ inputs.principal_ref }}
         shell: python
@@ -71,15 +78,22 @@ jobs:
               raise SystemExit("Only a confirmed enabled account may receive access")
           subject = ["--user-pool-id", pool, "--username", account["Username"]]
 
-          def member():
-              return any(g["GroupName"] == "billing" for g in request("admin-list-groups-for-user", *subject)["Groups"])
+          group = {"project": "billing", "account": "billing-account"}[os.environ["VIEW"]]
 
-          before = member()
-          if action == "grant" and not before:
-              request("admin-add-user-to-group", *subject, "--group-name", "billing")
-          elif action == "revoke" and before:
-              request("admin-remove-user-from-group", *subject, "--group-name", "billing")
-          after = member()
-          if action != "check" and after != (action == "grant"):
+          def groups():
+              return {g["GroupName"] for g in request("admin-list-groups-for-user", *subject)["Groups"]}
+
+          before = groups()
+          if action == "grant" and group not in before:
+              if group == "billing-account" and "billing" not in before:
+                  raise SystemExit("Grant project read access first")
+              request("admin-add-user-to-group", *subject, "--group-name", group)
+          elif action == "revoke":
+              if group == "billing" and "billing-account" in before:
+                  request("admin-remove-user-from-group", *subject, "--group-name", "billing-account")
+              if group in before:
+                  request("admin-remove-user-from-group", *subject, "--group-name", group)
+          after = groups()
+          if action != "check" and (group in after) != (action == "grant"):
               raise SystemExit("Group membership verification failed")
-          print("billing read access:", before, "->", after)
+          print(group, "read access:", group in before, "->", group in after)
