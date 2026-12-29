@@ -21,6 +21,8 @@ export interface Env {
   GEO_ADMIN_RELEASE?: string;
   GEO_PLATFORM_RBAC?: string;
   GEO_PARTNER_ENABLED?: string;
+  GEO_INVENTORY_ENABLED?: string;
+  GEO_INVENTORY_VALIDITY_MS?: string;
   ACCESS_ADMIN_EMAILS?: string;
   STAFF_AGENT_FUNCTION?: string;
   STAFF_AGENT_REGION?: string;

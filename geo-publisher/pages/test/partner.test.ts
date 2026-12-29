@@ -57,6 +57,12 @@ test("tenant and assignment filters survive delegation, revocation and suspensio
     return serve(() => partner(request, env));
   };
   const me = new Request(customerOrigin + "/api/partner/me");
+  assert.equal((await call("aowner", "inventory")).status, 404);
+  const inventory = new Request(customerOrigin + "/api/partner/inventory", {
+    method:"POST", headers:{ Cookie:cookies.get("aowner")!, Origin:customerOrigin, "Content-Type":"application/json",
+      "X-Chakey-Request":"partner" }, body:JSON.stringify({action:"renew"}),
+  });
+  assert.equal((await partner(inventory, {...env, GEO_INVENTORY_ENABLED:"true", GEO_PLATFORM_RBAC:"true"})).status,503);
   assert.equal((await partner(me, { ...env, GEO_PARTNER_ENABLED: undefined })).status, 404);
   assert.equal((await call("unknown", "me")).status, 401);
   const visible = async (member: string, ids: string[]) => {

@@ -70,7 +70,7 @@ export async function verifyPlatformApi(request: Request, env: Env) {
   const { pathname } = new URL(request.url);
   if (/^\/api\/admin\/(?:accounts|platform-admins(?:\/[a-f0-9-]+)?)\/?$/.test(pathname)) {
     if (!actor.master) throw new RequestError(403, "master_required");
-  } else if (!/^\/api\/admin\/(?:agent|approvals|events|internal-browser|listing|margins|push|consultations(?:\/BCAR-[0-9A-F]{16})?)\/?$/.test(pathname)) {
+  } else if (!/^\/api\/admin\/(?:agent|approvals|events|internal-browser|inventory|listing|margins|push|consultations(?:\/BCAR-[0-9A-F]{16})?)\/?$/.test(pathname)) {
     throw new RequestError(403, "insufficient_role");
   }
   return actor;

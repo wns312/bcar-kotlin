@@ -1,4 +1,5 @@
 import { migrate } from "./migrate.ts";
+import { issuePartnerSession } from "../src/partner-access.ts";
 import { indexNowKey } from "../src/indexnow.ts";
 import { stripTypeScriptTypes } from "node:module";
 import { gunzipSync } from "node:zlib";
@@ -224,6 +225,8 @@ test("ChaKey admin host shares accounts, checks both authentication methods and 
     method: "POST", headers: { ...headers, Origin: origin, "Content-Type": "application/json" },
     body: JSON.stringify(data), redirect: "manual",
   });
+  assert.equal((await get("/api/admin/inventory", { "Cf-Access-Jwt-Assertion": await jwt() })).status, 404);
+  assert.equal((await app.dispatchFetch(site + "/api/partner/inventory")).status, 404);
   const home = await get("/?test=1");
   assert.equal(home.headers.get("Location"), "/staff/?test=1");
   assert.match(await (await get("/robots.txt")).text(), /Disallow: \//);
@@ -1621,6 +1624,7 @@ test("master issues an invitation, binds the first verified subject and revokes 
   const release = "a".repeat(64);
   const app = productionRuntime(false, old, "live", {
     GEO_PLATFORM_RBAC: "true", ACCESS_ADMIN_AUD: "dedicated", GEO_ADMIN_RELEASE: release,
+    GEO_INVENTORY_ENABLED: "true", GEO_PARTNER_ENABLED: "true", GEO_INVENTORY_VALIDITY_MS: "3600000",
   });
   t.after(() => app.dispose());
   const db = (await app.getBindings()).GEO_DB as D1Database;
@@ -1677,6 +1681,8 @@ test("master issues an invitation, binds the first verified subject and revokes 
   };
   const login = await freshLogin();
   const inbox = "/api/admin/consultations";
+  const inventory = "/api/admin/inventory";
+  assert.equal((await call(inventory, login)).status, 403);
   assert.equal((await call(inbox, login)).status, 403);
   assert.equal(await state(), "pending");
   const dashboard = await call("/admin/", login);
@@ -1693,15 +1699,58 @@ test("master issues an invitation, binds the first verified subject and revokes 
     await db.prepare("INSERT INTO consultation_push_devices(endpoint,actor,p256dh,auth,last_id) VALUES (?,?,'k','a',0)")
       .bind(crypto.randomUUID(), actor).run();
   }
+  // Exercise both real Pages entry points with local Access keys and a synthetic dealer.
+  const site = "https://chakeycatch.com";
+  const partner = "/api/partner/inventory";
+  assert.equal((await app.dispatchFetch(site + inventory)).status, 404);
+  assert.equal((await app.dispatchFetch(admin + partner)).status, 404);
+  assert.equal((await app.dispatchFetch(site + partner)).status, 401);
+  assert.equal((await app.dispatchFetch(admin + inventory)).status, 401);
+  await db.batch([
+    db.prepare("INSERT INTO dealerships VALUES ('shop','city','sample','41461','active')"),
+    db.prepare("INSERT INTO partner_users VALUES ('user','active')"),
+    db.prepare("INSERT INTO dealership_memberships(id,dealership_id,user_id,role,state) VALUES ('owner','shop','user','owner','pending')"),
+    db.prepare("UPDATE dealership_memberships SET state='active',verified_by=(SELECT id FROM platform_accounts WHERE role='master') WHERE id='owner'"),
+  ]);
+  const cookie = (await issuePartnerSession(db, { userId:"user", verifiedAt:Date.now() }, "owner")).split(";")[0];
+  const usePartner = (body?: unknown, origin=site) => app.dispatchFetch(site+partner, {
+    method: body ? "POST" : "GET", body: JSON.stringify(body),
+    headers: { Cookie:cookie, Origin:origin, "Content-Type":"application/json", "X-Chakey-Request":"partner" }
+  });
+  const binding = { action:"bind", bindingId:"link", source:"carmodoo", externalAgency:"source",
+    dealershipId:"shop", contactRef:"contact", evidenceRef:"proof", expiresMs:Date.now()+3600000 };
+  assert.equal((await usePartner(binding)).status,403);
+  assert.equal((await call(inventory, login, "POST", binding, old)).status,403);
+  assert.equal((await call(inventory, login, "POST", binding)).status,200);
+  const register = { action:"register", requestId:crypto.randomUUID(), bindingId:"link", ownerAgencyKey:"source",
+    externalId:"stock", presentation:"A1001", plate:"00가1001", regionCode:"41461", assignedId:null,
+    trade:"direct", confirmed:true, priceManwon:1200 };
+  assert.equal((await call(inventory, owner, "POST", register)).status,403);
+  assert.equal((await usePartner(register,old)).status,403);
+  const created = await usePartner(register);
+  assert.equal(created.status,200);
+  const stock = await created.json();
+  assert.equal(stock.state,"pending");
+  const review = await (await call(inventory, login)).json();
+  assert.equal(review.rows[0].listingId,stock.listingId);
+  assert.equal(review.rows[0].untilMs-review.rows[0].confirmedMs,3600000);
+  const block = {action:"block",reasonRef:"case1",requestId:crypto.randomUUID(),listingId:stock.listingId,version:stock.version};
+  assert.equal((await usePartner(block)).status,403);
+  assert.equal((await call(inventory, login, "POST", block)).status,200);
+  assert.equal((await (await usePartner()).json()).rows[0].state,"blocked");
+  await db.prepare("UPDATE dealership_memberships SET state='suspended' WHERE id='owner'").run();
+  assert.equal((await usePartner()).status,401);
   const suspend = { action: "suspend", version: 1, reason: "휴직" };
   assert.equal((await call(item, login, "PATCH", suspend)).status, 403);
   assert.equal((await call(item, owner, "PATCH", suspend)).status, 200);
   assert.equal((await call(item, owner, "PATCH", suspend)).status, 409);
   assert.equal(await state(), "suspended");
+  assert.equal((await call(inventory, login)).status, 403);
   assert.equal((await call(inbox, login)).status, 403);
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM consultation_push_devices").first("n"), 0);
   assert.equal((await call(item, owner, "PATCH", { action: "restore", version: 2, reason: "복귀" })).status, 200);
   assert.equal((await call(inbox, login)).status, 401);
+  assert.equal((await call(inventory, login)).status, 401);
   assert.equal((await call(inbox, await freshLogin())).status, 200);
   const changes = (await (await call(item, owner)).json()).history;
   assert.deepEqual(changes.map(v => [v.version, v.action, v.byMe]), [[3,"restore",1], [2,"suspend",1], [1,"issue",1]]);
