@@ -56,6 +56,7 @@ def query(ce, today, account, project):
                           "estimated": row["estimated"]})
         return {"start": first.isoformat(), "end_exclusive": until.isoformat(),
                 "estimated": estimated, "missing_dates": missing, "matched": bool(services),
+                "reported_usd": str(sum(services.values())) if services else None,
                 "total_usd": str(sum(services.values())) if services and not missing else None,
                 "by_service_usd": {k: str(v) for k, v in sorted(services.items(), key=lambda t: -t[1])},
                 "daily": daily}

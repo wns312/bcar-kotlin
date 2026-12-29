@@ -163,11 +163,13 @@ internal class StaticPublisher(
                     .replace("{{inventoryMode}}", mode)
                     .replace("{{listingNumbers}}", json.writeValueAsString(catalog.listingNumbers).replace("<", "\\u003c"))
                 val agent = if (publicR2) resource("static/admin/agent.html").bufferedReader().use { it.readText() } else ""
+
                 fun dashboard(portal: String, files: String, agentTitle: String) = admin
                     .replace("{{agent}}", agent)
                     .replace("{{agentTitle}}", agentTitle)
                     .replace("{{portal}}", portal)
                     .replace("{{files}}", files)
+
                 writeText(stage, "admin/index.html", dashboard("admin", "/", "운영 도우미"))
                 if (publicR2) {
                     writeText(stage, "staff/dashboard.html", dashboard("staff", "/staff/", "담당자 도우미"))

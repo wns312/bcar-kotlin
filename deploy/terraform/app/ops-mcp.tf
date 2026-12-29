@@ -168,6 +168,9 @@ resource "aws_iam_role_policy" "ops" {
         Resource = "*"
       },
       {
+        Effect = "Allow", Action = "cognito-idp:AdminListGroupsForUser", Resource = aws_cognito_user_pool.ops[0].arn
+      },
+      {
         Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.ops_cost[0].arn
       },
       {
@@ -247,6 +250,7 @@ resource "aws_lambda_function" "ops" {
       GEO_LOG_GROUP     = aws_cloudwatch_log_group.geo_build[0].name
       GEO_COLLECTION    = aws_codebuild_project.geo_refresh["collection"].name
       GEO_APPROVAL      = aws_codebuild_project.geo_refresh["approval"].name
+      OPS_POOL          = aws_cognito_user_pool.ops[0].id
       COST_FUNCTION     = aws_lambda_function.ops_cost[0].function_name
       AGENT_FUNCTIONS   = jsonencode({ for name, config in local.agents : name => config.name })
       CARS_TABLE        = aws_dynamodb_table.cars.name

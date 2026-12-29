@@ -1,5 +1,7 @@
 """Stateless MCP Streamable HTTP, JSON responses only (API Gateway payload v2)."""
 import base64
+import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -26,7 +28,7 @@ def tool(name, description, properties=None, required=None):
 
 WRITES = {"run_batch", "retry_failed_draft", "cancel_queued_draft"}
 OPERATOR_READS = {"get_resource_status", "preview_draft"}
-BILLING_READS = {"get_cost_summary"}
+BILLING_READS = {"get_cost_summary", "get_resource_status"}
 
 TOOLS = [
     tool("get_cost_summary", "이번 달과 지난달 UTC 기준 일별·서비스별 AWS 비용. 청구 범위와 추정 여부, 누락 날짜를 확인하세요."),
@@ -44,7 +46,7 @@ TOOLS = [
     tool("get_batch_error_logs", "실패한 BCAR 배치의 최근 오류 로그 발췌. 시각·오류 원문 일부·코드 위치를 제공하고 민감한 값은 생략.",
          {"job_id": ID}, ["job_id"]),
     tool("get_collection_stats", "최근 성공한 목록 수집과 그 이후 상세 수집 구간별 처리량·잔여·중단 사유."),
-    tool("get_geo_status", "GEO 자동 갱신과 승인 반영 상태, 공개 후보·게시 건수와 최근 24시간의 0대 전환 기록."),
+    tool("get_geo_status", "GEO 자동 갱신·승인 상태와 재고. 비용 조회 권한이 있으면 AWS 비용 및 운영 지표도 요약합니다."),
     tool("run_batch", "사용자가 명시적으로 승인한 경우에만 운영 차량 목록 1회 수집. 매물을 변경하며 상세·업로드는 실행하지 않음. 재시도 시 같은 UUID 사용.",
          {"request_id": ID, "confirm": {"type": "string", "enum": ["collect-draft"]}}, ["request_id", "confirm"]),
 ]
@@ -71,6 +73,38 @@ AGENT_READS = {"get_batch_status", "get_batch_logs", "get_batch_error_logs", "ge
 
 
 AGENT_ROLES = {"POST /agent/mcp": "AGENT_ROLE_ID", "POST /staff-agent/mcp": "STAFF_AGENT_ROLE_ID"}
+
+
+def overview(allowed, actor):
+    # Older MCP clients cache the tool catalogue. Resolve both read permissions
+    # from the same allowlist as tools/call. Never include financials for agents.
+    access = {"version": "1.2.0", "billing": "get_cost_summary" in allowed,
+              "resources": "get_resource_status" in allowed}
+    if actor:
+        access["principal_ref"] = hashlib.sha256(("bcar-ops-v1/" + actor).encode()).hexdigest()
+    if not access["billing"]:
+        return {**operations.call("get_geo_status", {}), "access": access}
+
+    def read(name):
+        if name not in allowed:
+            return {"unavailable": True}
+        try:
+            return operations.call(name, {})
+        except Exception as exc:
+            print("overview unavailable", name, type(exc).__name__)
+            return {"unavailable": True}
+
+    # Run the three reads concurrently to stay inside the API Gateway deadline.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        cost = pool.submit(read, "get_cost_summary")
+        resources = pool.submit(read, "get_resource_status")
+        data = read("get_geo_status")
+    summary = cost.result()
+    compact = {k: v for k, v in summary.items() if k not in ("current_month", "previous_month")}
+    for period in ("current_month", "previous_month"):
+        if period in summary:
+            compact[period] = {k: v for k, v in summary[period].items() if k != "daily"}
+    return {**data, "access": access, "aws": {"cost": compact, "resources": resources.result()}}
 
 
 def rpc(message, operator, agent=False, billing=False, actor=None):
@@ -117,7 +151,7 @@ def rpc(message, operator, agent=False, billing=False, actor=None):
         print(json.dumps({"action": name, "subject": actor, "request": args["request_id"],
                           "target": args.get("job_id")}))
     try:
-        data = operations.call(name, args)
+        data = overview(names, actor) if name == "get_geo_status" and not agent else operations.call(name, args)
         if name in WRITES:
             print(json.dumps({"action": name, "request": args["request_id"], "job": data.get("job_id")}))
         print("tool", name, "ok")
@@ -172,4 +206,10 @@ def handler(event, context):
         groups = re.split(r"[,\s]+", groups.strip("[]"))
     if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
         return response(403)
-    return rpc(message, "operators" in groups, agent=agent, billing="billing" in groups, actor=claims.get("sub"))
+    billing = False
+    method = message.get("method") if isinstance(message, dict) else None
+    if not agent and method in ("tools/list", "tools/call"):
+        params = message.get("params", {})
+        if method == "tools/list" or (isinstance(params, dict) and params.get("name") in BILLING_READS | {"get_geo_status"}):
+            billing = operations.billing_member(claims) if os.environ.get("OPS_POOL") else "billing" in groups
+    return rpc(message, "operators" in groups, agent=agent, billing=billing, actor=claims.get("sub"))

@@ -298,6 +298,21 @@ def ensure_idle(batch):
                 raise Rejected("Pipeline active or queue state uncertain.")
 
 
+def billing_member(claims):
+    # Do not wait for token refresh to grant or revoke financial read access.
+    # API Gateway has verified this Cognito access token and its issuer.
+    username = claims.get("username")
+    if not username or not claims.get("sub"):
+        return False
+    try:
+        page = client("cognito-idp").admin_list_groups_for_user(
+            UserPoolId=os.environ["OPS_POOL"], Username=username, Limit=60)
+        return any(group["GroupName"] == "billing" for group in page["Groups"])
+    except Exception as exc:
+        print("billing membership unavailable", type(exc).__name__)
+        return False
+
+
 def cost_summary():
     result = client("lambda", submit=True).invoke(
         FunctionName=os.environ["COST_FUNCTION"], InvocationType="RequestResponse", Payload=b"{}")

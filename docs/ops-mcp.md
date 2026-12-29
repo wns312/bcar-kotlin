@@ -43,15 +43,19 @@
 
 ## 비용·운영 도구 (1.2)
 
-새 그룹에 사용자를 자동 등록하지 않는다. 기존 OAuth 범위는 그대로 두고 Cognito 그룹을 확인한다. 배포와 그룹 반영 후 새 액세스 토큰으로 도구 목록을 갱신한다. AWS Core 세션이 만료돼도 전용 MCP 인증이 유효하면 사용할 수 있다. 두 IAM 도우미 경로에는 아래 기능을 노출하지 않는다.
+새 그룹에 사용자를 자동 등록하지 않는다. 기존 OAuth 범위는 그대로 두고 Cognito 그룹을 확인한다. 운영에서는 비용 관련 호출마다 Cognito에서 billing 소속을 재확인하며 조회 실패 시 비용 정보를 숨긴다. 권한 변경 후 클라이언트의 도구 목록을 갱신한다. AWS Core 세션이 만료돼도 전용 MCP 인증이 유효하면 사용할 수 있다. 두 IAM 도우미 경로에는 아래 기능을 노출하지 않는다.
 
 | 도구 | 그룹 | 사용 범위 |
 |---|---|---|
 | `get_cost_summary` | billing | 인자 없음. 이번 달과 지난달 일별·서비스별 UnblendedCost(USD), UTC 기간 끝은 미포함. estimated, missing_dates, matched, cached, queried_at 구분 |
-| `get_resource_status` | operators | 차량·자료 참조 두 테이블의 대략적 크기와 항목 수, 최근 완료된 UTC 24시간의 기본 테이블 소비 용량과 제한 이벤트 합계·관측 수, 비용 및 도우미 Lambda 상태. 누락은 null이며 인덱스·전체 비용은 별도 |
+| `get_resource_status` | operators 또는 billing | 차량·자료 참조 두 테이블의 대략적 크기와 항목 수, 최근 완료된 UTC 24시간의 기본 테이블 소비 용량과 제한 이벤트 합계·관측 수, 비용 및 도우미 Lambda 상태. 누락은 null이며 인덱스·전체 비용은 별도 |
 | `preview_draft` | operators | 시간대·쿨다운·실행 충돌 확인. 슬롯을 예약하지 않으며 제출 직전에 다시 검사한다 |
 | `retry_failed_draft` | operators | 최신 실패한 목록 job_id, 새 request_id와 confirm=retry-failed-draft. 원하는 대상을 확인하고 명시적으로 승인한 경우에만 단독 목록 수집으로 새로 실행한다. 원본 명령·환경·연결 작업을 복사하지 않는다 |
 | `cancel_queued_draft` | operators | MCP 제출 당시 request_id와 반환된 job_id 두 개 및 confirm=cancel-queued-draft. 24시간 안에 SUBMITTED/PENDING/RUNNABLE 작업만 취소 요청한다. 시작과 경합할 수 있어 취소 여부는 get_batch_status로 확인한다 |
+
+기존 클라이언트의 `get_geo_status`도 billing 사용자에게는 동일한 두 AWS 조회 함수를 호출해 `aws.cost`와 `aws.resources`를 함께 제공한다. 일별 값은 전용 도구에만 포함한다. `reported_usd`는 자료가 있는 날짜의 부분합이며 누락일이 있으면 월 합계 `total_usd`는 null이다. 각 조회가 실패하면 해당 항목만 unavailable로 표시한다.
+
+권한 변경은 GitHub Actions의 `BCAR billing access`에서 main과 prod 환경을 사용한다. 본인이 인증한 `get_geo_status`의 `access.principal_ref`를 대조하고 대상과 승인 범위를 확인한 후 check, grant 또는 revoke를 선택한다. 이 참조값은 계정 식별용이며 인증 수단으로 사용할 수 없다. 확인된 단일 사용자에 한해 billing 소속을 변경한다. 배치 제출 권한은 포함되지 않는다. 토큰이나 비밀번호를 입력하지 않는다.
 
 비용 조회는 전용 Lambda가 us-east-1 Cost Explorer를 호출한다. AWS에서 Cost Explorer와 Project 비용 할당 태그를 활성화하고 BCAR 태그 적용 범위를 검토한다. 기본 `ops_cost_scope = "project"`는 배포 계정과 Project 태그를 모두 거른다. 공통비·미태깅 사용량은 빠지며, 태그 결과가 없다고 무비용인 것은 아니다. `account`는 해당 계정 전체를 공개하므로 별도 승인하고 적용한다. 청구 데이터는 지연되며 조회 시각은 원천의 최종 정산 시각이 아니다. 당일 최초 요청에만 두 달을 함께 조회한다. 캐시 작성 중에는 잠시 대기 후 재조회한다. 미완료 페이지나 다른 통화가 반환되면 집계를 거부한다. API 요청은 페이지당 과금될 수 있다.
 
@@ -59,7 +63,7 @@
 
 ## 배포와 확인
 
-`deploy/terraform/app`에서 기존 Terraform 경로로 관리한다. 운영에서만 `ops_mcp_enabled`를 켠다. 인증 없는 POST는 401이어야 하고 보호 리소스 메타데이터는 두 경로 모두 200이어야 한다. 조회 전용은 5개, billing만 추가하면 6개, operators만 추가하면 10개, 두 그룹 모두 있으면 11개를 확인한다. 테스트를 목적으로 운영 배치를 실행하지 않는다.
+`deploy/terraform/app`에서 기존 Terraform 경로로 관리한다. 운영에서만 `ops_mcp_enabled`를 켠다. 인증 없는 POST는 401이어야 하고 보호 리소스 메타데이터는 두 경로 모두 200이어야 한다. 조회 전용은 5개, billing만 추가하면 7개, operators만 추가하면 10개, 두 그룹 모두 있으면 11개를 확인한다. 테스트를 목적으로 운영 배치를 실행하지 않는다.
 
 ```bash
 python3 -m unittest discover -s tools -p test_ops_mcp.py

@@ -485,7 +485,7 @@ class FinanceTests(unittest.TestCase):
             req["requestContext"]["authorizer"]["jwt"]["claims"]["cognito:groups"] = ["billing"]
             return json.loads(server.handler(req, None)["body"])
         tools = finance(message("tools/list"))["result"]["tools"]
-        self.assertEqual(server.AGENT_READS | {"get_cost_summary"}, {t["name"] for t in tools})
+        self.assertEqual(server.AGENT_READS | {"get_cost_summary", "get_resource_status"}, {t["name"] for t in tools})
         self.assertIn("error", finance(message("tools/call", name="get_cost_summary", arguments={"account": "other"})))
         for name in server.WRITES:
             for allowed in (False, True):
@@ -573,3 +573,43 @@ class FinanceTests(unittest.TestCase):
         payload.read.return_value = b'{"current_month":{},"previous_month":{}}'
         aws.invoke.return_value = {"Payload": payload}
         self.assertEqual({}, operations.cost_summary()["current_month"])
+
+    @patch.dict(os.environ, OPS_POOL="pool")
+    @patch.object(operations, "client")
+    @patch.object(operations, "call")
+    def test_current_membership_required_for_overview_and_direct_reads(self, call, client):
+        def read(name):
+            request = event(message("tools/call", name=name))
+            request["requestContext"]["authorizer"]["jwt"]["claims"].update({
+                "sub": "private-subject", "username": "private-login", "cognito:groups": "[billing]"})
+            return json.loads(server.handler(request,None)["body"])
+        def fake(name, args):
+            return {"get_geo_status": {"collection": {"status": "SUCCEEDED"}},
+                    "get_cost_summary": {"current_month": {"daily": [], "reported_usd": "1.5"}},
+                    "get_resource_status": {"tables": {}}}[name]
+        call.side_effect = fake
+        lookup = client.return_value.admin_list_groups_for_user
+        lookup.return_value = {"Groups": []}
+        denied = read("get_geo_status")["result"]["structuredContent"]
+        self.assertNotIn("aws", denied)
+        self.assertNotIn("private-", str(denied))
+        self.assertIn("error", read("get_cost_summary"))
+        call.assert_called_once_with("get_geo_status", {})
+        lookup.return_value = {"Groups": [{"GroupName": "billing"}]}
+        data = read("get_geo_status")["result"]["structuredContent"]
+        self.assertEqual({"reported_usd":"1.5"}, data["aws"]["cost"]["current_month"])
+        self.assertEqual({"tables":{}}, data["aws"]["resources"])
+        self.assertFalse(read("get_cost_summary")["result"]["isError"])
+        lookup.side_effect = RuntimeError("sensitive")
+        self.assertIn("error", read("get_cost_summary"))
+        self.assertNotIn("aws", read("get_geo_status")["result"]["structuredContent"])
+
+    @patch.object(operations, "call")
+    def test_agent_and_operator_overview_do_not_include_financials(self, call):
+        call.return_value = {"approval": None}
+        for agent, billing in ((True,True),(False,False)):
+            r = server.rpc(message("tools/call",name="get_geo_status"), True,agent=agent,billing=billing)
+            data = json.loads(r["body"])["result"]["structuredContent"]
+            self.assertNotIn("aws", data)
+            self.assertEqual(not agent, "access" in data)
+        self.assertEqual(2,call.call_count)
