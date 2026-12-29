@@ -86,9 +86,10 @@ function parseDay(value: string | null) {
   return Number.isFinite(time) && new Date(time).toISOString().startsWith(value) ? time - kstOffset : NaN;
 }
 
-export async function reportEvents(request: Request, env: Env): Promise<Response> {
+export async function reportEvents(request: Request, env: Env, staff = false): Promise<Response> {
   const db = env.GEO_DB!;
   const query = new URL(request.url).searchParams;
+  const report = staff ? "staff_report_events" : "report_events";
   const period = query.get("days") ?? "7";
   const listing = query.get("listing");
   if (!["1", "7", "30"].includes(period) || (listing !== null && !listingIdPattern.test(listing))) {
@@ -102,38 +103,38 @@ export async function reportEvents(request: Request, env: Env): Promise<Response
     return error(400, "invalid_filter");
   }
   const bounds = [since, until];
-  if (query.get("view") === "log" || query.get("view") === "visitors") return activityLog(env, query, bounds, listing);
-  if (query.get("view") === "acquisition") return acquisitionReport(env, query, since, until);
+  if (query.get("view") === "log" || query.get("view") === "visitors") return activityLog(env, query, bounds, listing, staff);
+  if (query.get("view") === "acquisition") return acquisitionReport(env, query, since, until, report);
   const byListing = listing === null ? "listing_id IS NOT NULL" : "listing_id = ?";
   const [summary, listings, status, acquisition, sources, discovery] = await db.batch<Record<string, unknown>>([
-    db.prepare(`SELECT name, SUM(action_count) AS count FROM report_events WHERE received_at >= ? AND received_at < ?
+    db.prepare(`SELECT name, SUM(action_count) AS count FROM ${report} WHERE received_at >= ? AND received_at < ?
       AND (detail IS NULL OR detail NOT GLOB '*_seen:*') GROUP BY name`).bind(...bounds),
     db.prepare(`WITH top_listings AS (
-      SELECT listing_id FROM report_events WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND ${byListing}
+      SELECT listing_id FROM ${report} WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND ${byListing}
       GROUP BY listing_id ORDER BY SUM(action_count) DESC, listing_id LIMIT 25
     )
-    SELECT listing_id AS listingId, name, SUM(action_count) AS count FROM report_events
+    SELECT listing_id AS listingId, name, SUM(action_count) AS count FROM ${report}
     WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND listing_id IN (SELECT listing_id FROM top_listings)
     GROUP BY listing_id, name ORDER BY listing_id, name`)
       .bind(...bounds, ...(listing === null ? [] : [listing]), ...bounds),
     db.prepare(`SELECT MAX(received_at) AS lastReceivedAt, COALESCE(SUM(action_count), 0) AS count, COUNT(DISTINCT visit_id) AS visits
-      FROM report_events WHERE received_at >= ? AND received_at < ?`).bind(...bounds),
+      FROM ${report} WHERE received_at >= ? AND received_at < ?`).bind(...bounds),
     db.prepare(`SELECT v.channel, v.medium, v.campaign, COUNT(DISTINCT e.visit_id) AS visits,
       SUM(e.name IN ('page_view', 'listing_view')) AS views,
       SUM(e.name = 'consultation_open') AS opens, SUM(e.name = 'consultation_received') AS receipts
-      FROM report_events e JOIN visits v ON v.id = e.visit_id
+      FROM ${report} e JOIN visits v ON v.id = e.visit_id
       WHERE e.received_at >= ? AND e.received_at < ?
       GROUP BY v.channel, v.medium, v.campaign ORDER BY visits DESC, v.channel, v.medium, v.campaign LIMIT 50`).bind(...bounds),
-    topSources(db, since, until),
+    topSources(db, since, until, report),
     // Attribute a receipt only to earlier clicks on that listing in the same visit.
     // Count it once even if the visitor returned to the recommendation several times.
     db.prepare(`WITH actions AS (
       SELECT id, visit_id, step, listing_id, name, detail, substr(detail, instr(detail, ':') + 1) AS theme
-      FROM report_events WHERE received_at >= ? AND received_at < ?
+      FROM ${report} WHERE received_at >= ? AND received_at < ?
         AND ((name = 'navigation' AND (detail GLOB 'theme_*:*' OR detail GLOB 'pick_seen:*'))
           OR (name = 'listing_click' AND detail GLOB 'pick:*'))
     ), receipts AS (
-      SELECT DISTINCT a.theme, r.id FROM actions a JOIN report_events r
+      SELECT DISTINCT a.theme, r.id FROM actions a JOIN ${report} r
         ON r.visit_id = a.visit_id AND r.listing_id = a.listing_id AND r.step > a.step
       WHERE a.name = 'listing_click' AND r.name = 'consultation_received' AND r.received_at >= ? AND r.received_at < ?
     )
@@ -142,7 +143,7 @@ export async function reportEvents(request: Request, env: Env): Promise<Response
       (SELECT COUNT(*) FROM receipts WHERE theme = a.theme) AS receipts
     FROM actions a GROUP BY a.theme ORDER BY a.theme`).bind(...bounds, ...bounds),
   ]);
-  const { agents, added, latest, crawlerUnavailable } = await agentReport(env, since, until);
+  const { agents, added, latest, crawlerUnavailable } = await agentReport(env, since, until, report);
   if (added) {
     const total = summary.results.find(row => row.name === "agent_view");
     if (total) total.count = Number(total.count) + added;
@@ -157,7 +158,8 @@ export async function reportEvents(request: Request, env: Env): Promise<Response
   });
 }
 
-async function activityLog(env: Env, query: URLSearchParams, bounds: number[], listing: string | null) {
+async function activityLog(env: Env, query: URLSearchParams, bounds: number[], listing: string | null, staff: boolean) {
+  const classified = staff ? "staff_classified_events" : "classified_events";
   const db = env.GEO_DB!;
   const visit = query.get("visit");
   const visitor = query.get("visitor");
@@ -191,7 +193,7 @@ async function activityLog(env: Env, query: URLSearchParams, bounds: number[], l
     }
   }
   const size = query.get("export") === "1" ? 500 : 30;
-  if (grouped) return visitorGroups(db, conditions, bindings, cursor, size);
+  if (grouped) return visitorGroups(db, conditions, bindings, cursor, size, classified);
   if (visitor) {
     conditions.push("COALESCE(v.visitor_id, v.id) = ?");
     bindings.push(visitor);
@@ -211,6 +213,7 @@ async function activityLog(env: Env, query: URLSearchParams, bounds: number[], l
       const archive = await crawlerLog(env)?.history(bounds[0], bounds[1], agent, listing,
         cursor?.split("-").map(Number) ?? [], size + 1);
       hits = archive?.hits ?? [];
+      if (staff) hits = hits.filter(hit => !hit.listingId || /^v[a-f0-9]{21}$/.test(hit.listingId));
       resume = archive?.resume;
       // Avoid repeatedly reading older D1 rows while paging through a crawler burst.
       if (resume) {
@@ -228,7 +231,7 @@ async function activityLog(env: Env, query: URLSearchParams, bounds: number[], l
     e.listing_id AS listingId, e.detail, e.action_count AS actionCount, e.last_photo AS lastPhoto, e.visit_id AS visitId, v.channel, v.medium, v.campaign,
     v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal,
     v.entry_page AS entryPage, v.entry_listing AS entryListing
-    FROM classified_events e LEFT JOIN visits v ON v.id = e.visit_id
+    FROM ${classified} e LEFT JOIN visits v ON v.id = e.visit_id
     WHERE ${conditions.join(" AND ")} ORDER BY position ${direction}, e.id ${direction} LIMIT ?`)
     .bind(...bindings, size + 1).all<{ id: number; position: number }>();
   if (hits.length) {
@@ -248,12 +251,13 @@ async function activityLog(env: Env, query: URLSearchParams, bounds: number[], l
 
 // Choose the latest matching action per browser *before* paginating. A legacy
 // visit without a browser ID remains its own group. Bots have no visit.
-async function visitorGroups(db: D1Database, conditions: string[], bindings: (string | number)[], cursor: string | null, size: number) {
+async function visitorGroups(db: D1Database, conditions: string[], bindings: (string | number)[], cursor: string | null, size: number,
+  classified: "classified_events" | "staff_classified_events") {
   if (cursor) bindings.push(...cursor.split("-").map(Number));
   const { results } = await db.prepare(`WITH actions AS (
     SELECT e.id, e.action_count, e.received_at AS receivedAt, e.visit_id AS visitId,
            COALESCE(v.visitor_id, v.id) AS visitorId, v.visitor_id IS NULL AS visitOnly
-    FROM classified_events e JOIN visits v ON e.visit_id = v.id
+    FROM ${classified} e JOIN visits v ON e.visit_id = v.id
     WHERE ${conditions.join(" AND ")}
   ), counts AS (
     SELECT visitorId, SUM(action_count) AS actionCount, COUNT(DISTINCT visitId) AS visitCount,
@@ -266,7 +270,7 @@ async function visitorGroups(db: D1Database, conditions: string[], bindings: (st
   )
   SELECT l.*, e.name, e.page, e.is_internal AS internal, e.listing_id AS listingId, v.channel, v.medium, v.campaign,
     v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal, v.entry_page AS entryPage
-  FROM latest l JOIN classified_events e ON l.lastId = e.id JOIN visits v ON v.id = e.visit_id
+  FROM latest l JOIN ${classified} e ON l.lastId = e.id JOIN visits v ON v.id = e.visit_id
   ${cursor ? "WHERE (l.receivedAt, l.lastId) < (?, ?)" : ""}
   ORDER BY l.receivedAt DESC, l.lastId DESC LIMIT ?`)
     .bind(...bindings, size + 1).all<{lastId: number; receivedAt: number}>();

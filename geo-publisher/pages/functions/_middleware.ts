@@ -1,3 +1,5 @@
+import { portal } from "../src/onboarding/portal.ts";
+import { onboardingEnabled } from "../src/onboarding/shared.ts";
 import { partner } from "../src/partner.ts";
 import { themePath } from "../src/themes.ts";
 import { indexNowKey } from "../src/indexnow.ts";
@@ -21,6 +23,8 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
   const adminHost = url.origin === adminOrigin;
   const adminPage = path === "/admin" || path.startsWith("/admin/") || path === "/admin.js" || path === "/admin.css";
   const staffPage = path === "/staff" || path.startsWith("/staff/");
+  if ((adminHost && path.startsWith("/admin/dealerships/")) ||
+      (customerHost && path.startsWith("/partner/"))) return portal(request, env);
   if (adminHost) {
     if (!isAdminOrigin(request, env)) return error(404, "not_found");
     const read = request.method === "GET" || request.method === "HEAD";
@@ -143,7 +147,7 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     }
     return rewriter.transform(asset);
   }
-  return adminPage ? protectAdminPage(asset, adminHost, admin, manageOperators) : asset;
+  return adminPage ? protectAdminPage(asset, adminHost, admin, manageOperators, onboardingEnabled(env) && !!env.GEO_ONBOARDING_RELEASE) : asset;
 }
 
 export const onRequest: PagesFunction<Env> = ({ request, env, next, waitUntil }) => {

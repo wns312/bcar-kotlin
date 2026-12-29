@@ -97,10 +97,11 @@ export function recordAgent(request: Request, env: Env, path: string): Promise<u
 
 type AgentCount = { agent: string; count: number; listings: number };
 
-export async function agentReport(env: Env, since: number, until: number) {
+export async function agentReport(env: Env, since: number, until: number,
+  report: "report_events" | "staff_report_events" = "report_events") {
   const [legacy, crawlers] = await Promise.all([
     env.GEO_DB!.prepare(`SELECT detail AS agent, COUNT(*) AS count, SUM(page = 'detail') AS listings
-      FROM report_events WHERE source = 'agent' AND received_at >= ? AND received_at < ?
+      FROM ${report} WHERE source = 'agent' AND received_at >= ? AND received_at < ?
       GROUP BY detail`).bind(since, until).all<AgentCount>(),
     crawlerLog(env)?.report(since, until).catch(() => {
       console.error("GEO crawler summary unavailable");

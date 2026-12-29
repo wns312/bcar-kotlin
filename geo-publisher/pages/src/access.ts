@@ -3,12 +3,13 @@ import { accessIssuer, remoteKeys } from "./access-keys.ts";
 import { adminOrigin, customerOrigin, RequestError, type Env } from "./http.ts";
 import { platformRole, type AccessIdentity, type PlatformActor } from "./platform-admins.ts";
 
-async function verifyAccess(request: Request, env: Env): Promise<AccessIdentity> {
+async function verifyAccess(request: Request, env: Env, partner = false): Promise<AccessIdentity> {
   const issuer = accessIssuer(env.ACCESS_TEAM_DOMAIN);
   const adminHost = new URL(request.url).origin === adminOrigin;
-  const audience = (adminHost ? env.ACCESS_ADMIN_AUD ?? env.ACCESS_AUD : env.ACCESS_AUD)?.trim();
+  const audience = (partner ? env.ACCESS_PARTNER_AUD : adminHost ? env.ACCESS_ADMIN_AUD ?? env.ACCESS_AUD : env.ACCESS_AUD)?.trim();
   const admins = (env.ACCESS_ADMIN_EMAILS ?? "").split(",").map(email => email.trim().toLowerCase()).filter(Boolean);
-  if (!issuer || !audience || !admins.length) {
+  if (!issuer || !audience || (!partner && !admins.length) ||
+      (partner && [env.ACCESS_AUD?.trim(), env.ACCESS_ADMIN_AUD?.trim()].includes(audience))) {
     throw new RequestError(503, "access_unavailable");
   }
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
@@ -22,12 +23,27 @@ async function verifyAccess(request: Request, env: Env): Promise<AccessIdentity>
     throw new RequestError(401, "access_required");
   });
 
+  const partnerAud = env.ACCESS_PARTNER_AUD?.trim();
+  if (!partner && partnerAud && partnerAud !== audience && (Array.isArray(payload.aud) ? payload.aud : [payload.aud]).includes(partnerAud)) {
+    throw new RequestError(401, "access_required");
+  }
+  if (partner && (payload.aud !== audience && (!Array.isArray(payload.aud) ||
+      payload.aud.length !== 1 || payload.aud[0] !== audience))) throw new RequestError(401, "access_required");
   const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
   if (payload.type !== "app" || !email || typeof payload.sub !== "string" || !payload.sub.trim() ||
       typeof payload.iat !== "number" || !Number.isSafeInteger(payload.iat) || payload.iat * 1000 > Date.now()) {
-    throw new RequestError(403, "admin_required");
+    throw new RequestError(403, partner ? "partner_identity_required" : "admin_required");
   }
   return { issuer, subject: payload.sub, issuedAt: payload.iat * 1000, email, listed: admins.includes(email) };
+}
+
+export async function verifyPartnerIdentity(request: Request, env: Env) {
+  if (new URL(request.url).origin !== customerOrigin) throw new RequestError(404, "not_found");
+  const identity = await verifyAccess(request, env, true);
+  if (identity.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identity.email)) {
+    throw new RequestError(403, "partner_identity_required");
+  }
+  return identity;
 }
 
 export async function verifyAdmin(request: Request, env: Env) {
@@ -70,14 +86,14 @@ export async function verifyPlatformApi(request: Request, env: Env) {
   const { pathname } = new URL(request.url);
   if (/^\/api\/admin\/(?:accounts|platform-admins(?:\/[a-f0-9-]+)?)\/?$/.test(pathname)) {
     if (!actor.master) throw new RequestError(403, "master_required");
-  } else if (!/^\/api\/admin\/(?:agent|approvals|events|internal-browser|inventory|listing|margins|push|consultations(?:\/BCAR-[0-9A-F]{16})?)\/?$/.test(pathname)) {
+  } else if (!/^\/api\/admin\/(?:agent|approvals|events|internal-browser|inventory|dealerships|listing|margins|push|consultations(?:\/BCAR-[0-9A-F]{16})?)\/?$/.test(pathname)) {
     throw new RequestError(403, "insufficient_role");
   }
   return actor;
 }
 
 export function protectAdminPage(
-  response: Response, adminHost = false, actor?: PlatformActor, manageOperators = false,
+  response: Response, adminHost = false, actor?: PlatformActor, manageOperators = false, onboard = false,
 ): Response {
   // The R2 release is shared with the original host, where "/" is the customer site.
   if (adminHost && response.body && response.headers.get("Content-Type")?.startsWith("text/html")) {
@@ -89,6 +105,9 @@ export function protectAdminPage(
         link.setInnerContent(adminOrigin + "/staff/");
       } })
       .on("#account-admin", { element(link) {
+        if (onboard && actor?.platformId) {
+          link.before('<a class="header-contact" href="/admin/dealerships/">상사 관리</a>', { html: true });
+        }
         if (actor?.master && manageOperators) link.setAttribute("href", "/admin/platform-admins.html");
         // Older dashboards still look this element up unconditionally.
         else if (actor?.platformId && !actor.master) link.replace('<template id="account-admin"></template>', { html: true });

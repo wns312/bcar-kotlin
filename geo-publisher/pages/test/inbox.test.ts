@@ -1755,3 +1755,57 @@ test("master issues an invitation, binds the first verified subject and revokes 
   const changes = (await (await call(item, owner)).json()).history;
   assert.deepEqual(changes.map(v => [v.version, v.action, v.byMe]), [[3,"restore",1], [2,"suspend",1], [1,"issue",1]]);
 });
+
+test("enabling partners preserves staff tools without exposing dealer receipts, listings or traffic", async t => {
+  const admin = "https://admin.chakeycatch.com";
+  const app = productionRuntime(false, "https://bcarmotors.com", "live", {
+    GEO_PLATFORM_RBAC: "true", GEO_PARTNER_ENABLED: "true", GEO_INVENTORY_ENABLED: "true",
+  });
+  t.after(() => app.dispose());
+  const db = (await app.getBindings()).GEO_DB as D1Database;
+  await migrate(db);
+  await db.prepare("INSERT INTO platform_accounts VALUES ('root',?,'local-test-user','master','active',NULL)").bind(issuer).run();
+  const user = { username: "staff.test", password: crypto.randomUUID() };
+  const post = (path: string, body: unknown, extra = {}) => app.dispatchFetch(admin + path, {
+    method: "POST", headers: { Origin: admin, "Content-Type": "application/json", ...extra }, body: JSON.stringify(body),
+  });
+  const owner = { "Cf-Access-Jwt-Assertion": await jwt() };
+  assert.equal((await post("/api/admin/accounts", { ...user, action: "create" }, owner)).status, 201);
+  const login = await post("/staff/login", user);
+  assert.equal(login.status, 200);
+  const headers = { Cookie: login.headers.get("Set-Cookie")!.split(";")[0] };
+  const get = (path: string) => app.dispatchFetch(admin + "/staff/api/" + path, { headers });
+  for (const path of ["agent", "margins", "approvals?status", "events", "consultations"]) {
+    assert.equal((await get(path)).status, 200, path);
+  }
+  for (const path of ["inventory", "dealerships", "accounts", "platform-admins"]) {
+    assert.equal((await get(path)).status, 404);
+    assert.equal((await app.dispatchFetch(admin + "/api/admin/" + path, { headers })).status, 401);
+  }
+  assert.equal((await app.dispatchFetch("https://chakeycatch.com/api/partner/me", { headers })).status, 401);
+  await db.prepare("INSERT INTO dealerships VALUES('x','city','test','41461','active')").run();
+  await db.prepare("INSERT INTO partner_listings VALUES('dealer1','x',NULL,'41461','11가2345',1,'published')").run();
+  const now = Date.now();
+  const legacy = "v" + "1".repeat(21);
+  const reserved = "p" + "2".repeat(21);
+  for (const id of ["dealer1", legacy]) {
+    const visit = crypto.randomUUID();
+    await db.prepare("INSERT INTO visits(id,channel,medium,entry_page,entry_listing,created_at) VALUES (?,'direct','unknown','detail',?,?)")
+      .bind(visit, id, now).run();
+    await db.prepare(`INSERT INTO consultations(idempotency_key,receipt,listing_id,contact,message,created_at,updated_at,pending_visit,pending_step)
+      VALUES(?,?,?,'fixture','test',?,?,?,2)`).bind(id, id, id, now, now, visit).run();
+  }
+  await db.prepare(`INSERT INTO events(source,event_id,schema_version,name,page,listing_id,received_at)
+    VALUES('browser','evt',1,'listing_view','detail',?,?)`).bind(reserved, now).run();
+  for (const id of ["dealer1", reserved]) assert.equal((await get("listing?id=" + id)).status, 404);
+  for (const path of ["consultations","events","events?view=visitors","events?view=log&includeInternal=1&export=1",
+    "events?view=acquisition&group=paths"]) {
+    const response = await get(path);
+    assert.equal(response.status, 200, path);
+    const body = await response.text();
+    assert.ok(body.includes(legacy), path);
+    assert.ok(!body.includes("dealer1") && !body.includes(reserved), path);
+  }
+  const all = await app.dispatchFetch(admin + "/api/admin/events?view=log", { headers: owner });
+  assert.ok((await all.text()).includes("dealer1"));
+});

@@ -27,14 +27,16 @@ const measures = `COUNT(*) AS visits, COUNT(DISTINCT visitor) AS visitors,
   COALESCE(SUM(receipts), 0) AS receipts, COALESCE(SUM(receipts > 0), 0) AS converted,
   COALESCE(SUM(kind = 'ai'), 0) AS aiVisits`;
 
-export function topSources(db: D1Database, since: number, until: number) {
+export function topSources(db: D1Database, since: number, until: number,
+  report: "report_events" | "staff_report_events" = "report_events") {
   return db.prepare(`SELECT ${source} AS sourceKey, v.channel, CASE WHEN v.medium = 'app' THEN 'app' END AS kind,
       COUNT(DISTINCT e.visit_id) AS visits
-    FROM report_events e JOIN visits v ON v.id = e.visit_id WHERE e.received_at >= ? AND e.received_at < ?
+    FROM ${report} e JOIN visits v ON v.id = e.visit_id WHERE e.received_at >= ? AND e.received_at < ?
     GROUP BY sourceKey, v.channel, kind ORDER BY visits DESC, sourceKey, v.channel, kind LIMIT 5`).bind(since, until);
 }
 
-export async function acquisitionReport(env: Env, query: URLSearchParams, since: number, until: number) {
+export async function acquisitionReport(env: Env, query: URLSearchParams, since: number, until: number,
+  report: "report_events" | "staff_report_events" = "report_events") {
   const db = env.GEO_DB!;
   const group = query.get("group") ?? "source";
   const page = Number(query.get("page") ?? "0");
@@ -63,7 +65,7 @@ export async function acquisitionReport(env: Env, query: URLSearchParams, since:
     SELECT visit_id, MAX(received_at) AS lastAt,
       SUM(name IN ('page_view','listing_view')) AS views,
       SUM(name = 'consultation_open') AS opens, SUM(name = 'consultation_received') AS receipts
-    FROM report_events WHERE received_at >= ? AND received_at < ? AND visit_id IS NOT NULL GROUP BY visit_id
+    FROM ${report} WHERE received_at >= ? AND received_at < ? AND visit_id IS NOT NULL GROUP BY visit_id
   ), attributed AS (
     SELECT v.id AS visitId, COALESCE(v.visitor_id, v.id) AS visitor, v.created_at AS startedAt,
       v.entry_page AS entryPage, v.entry_listing AS entryListing, v.channel, v.medium, v.campaign,
@@ -88,7 +90,7 @@ export async function acquisitionReport(env: Env, query: URLSearchParams, since:
     const ids = items.map(row => row.visitId);
     const views = await db.prepare(`SELECT visit_id AS visitId, page, listing_id AS listingId, received_at AS receivedAt FROM (
       SELECT visit_id, page, listing_id, received_at, ROW_NUMBER() OVER (PARTITION BY visit_id ORDER BY step, id) AS n
-      FROM report_events WHERE visit_id IN (${ids.map(() => "?").join(",")})
+      FROM ${report} WHERE visit_id IN (${ids.map(() => "?").join(",")})
         AND name IN ('page_view','listing_view') AND step > 1 AND received_at < ?
       ) WHERE n <= 5 ORDER BY visit_id, n`).bind(...ids, until).all();
     for (const item of items) {
@@ -96,7 +98,7 @@ export async function acquisitionReport(env: Env, query: URLSearchParams, since:
         .map(({page, listingId, receivedAt}) => ({page, listingId, receivedAt}));
     }
   }
-  const { agents, crawlerUnavailable } = await agentReport(env, since, until);
+  const { agents, crawlerUnavailable } = await agentReport(env, since, until, report);
   return json({since, until, group, page, hasMore: result.results.length > size, totals: totals.results[0],
     rows: items, agents, crawlerUnavailable});
 }

@@ -39,3 +39,12 @@ export async function partnerSession(request: Request, db: D1Database) {
   if (!membership) throw new RequestError(401, "login_required");
   return { key, ...membership };
 }
+
+export async function closePartnerSession(request: Request, db: D1Database) {
+  const current = await partnerSession(request, db).catch(caught => {
+    if (caught instanceof RequestError && caught.status === 401) return null;
+    throw caught;
+  });
+  if (current) await db.prepare("DELETE FROM partner_sessions WHERE digest=?").bind(current.key).run();
+  return cookieName + "=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0";
+}

@@ -1,5 +1,8 @@
 import { customerMode, customerOrigin, error, json, type Env } from "./http.ts";
 import { handleInventory } from "./inventory/api.ts";
+import { verifyPartnerIdentity } from "./access.ts";
+import { onboardingEnabled, requireFresh } from "./onboarding/shared.ts";
+import { team } from "./onboarding/team.ts";
 import { partnerSession } from "./partner-access.ts";
 
 const recent = 15 * 60 * 1000;
@@ -15,8 +18,24 @@ export async function partner(request: Request, env: Env) {
   }
   const db = env.GEO_DB;
   if (!db) return error(503, "database_unavailable");
+  const onboard = onboardingEnabled(env);
+  if (env.GEO_ONBOARDING_ENABLED === "true" && !onboard) return error(404, "not_found");
   const session = await partnerSession(request, db);
   const { key, role, dealershipId, membershipId, canManage } = session;
+  if (onboard) {
+    const { issuer, subject, email } = await verifyPartnerIdentity(request, env);
+    const same = await db.prepare(`SELECT 1 FROM active_partner_sessions s JOIN partner_identities i ON s.user_id=i.id
+      WHERE s.digest=? AND i.issuer=? AND i.subject=? AND i.email=?`).bind(key, issuer, subject, email).first();
+    if (!same) return error(401, "login_required");
+    if (path === "team") {
+      if (role !== "owner") return error(403, "owner_required");
+      if (request.method !== "GET") requireFresh(session.verifiedAt);
+      return team(request, db, key);
+    }
+  } else if (await db.prepare("SELECT 1 FROM partner_applications WHERE id=?").bind(membershipId).first()) {
+    // Turning onboarding off cannot turn an Access-bound session into a cookie-only session.
+    return error(404, "not_found");
+  }
   if (path === "inventory") {
     if (request.method === "POST" && request.headers.get("X-Chakey-Request") !== "partner") {
       return error(403, "invalid_origin");
