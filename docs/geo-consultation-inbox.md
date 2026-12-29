@@ -101,12 +101,12 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 
 ## 운영 연결
 
-1. 기존 D1은 백업 후 `0004_acquisition.sql`까지 마이그레이션을 먼저 적용한다. 신규 D1에는 `0001_inbox.sql`부터 순서대로 적용한다. 이벤트 원장 복사와 상담 트리거 교체가 포함되므로 적용 완료 후 Functions를 배포한다.
+1. 기존 D1은 백업 후 실제 스키마와 적용 이력을 대조해 `0011_platform_admins.sql`까지 누락된 마이그레이션만 순서대로 적용한다. [기존 운영 DB의 복구 기록](chakeycatch-membership/README.md)을 확인한다. 신규 D1에는 `0001_inbox.sql`부터 순서대로 적용한다. 이벤트 원장 복사와 상담 트리거 교체가 포함되므로 적용 완료 후 Functions를 배포한다.
 2. 운영 Pages Functions는 모든 경로에서 실행하도록 배포한다. `GEO_EVENTS_ENABLED=true`로 수집을 켜고 **Refresh BCAR Motors inventory**를 실행해 HTML과 JS를 다시 발행한다. 운영용 생성기는 수동·정기 발행 모두 `site.analyticsEnabled=true`를 적용한다. 외부 공개 여부는 `GEO_PUBLIC_LIVE`와 Cloudflare Access에서 별도로 제어한다.
 3. 운영 전 아래 개인정보 안내·동의 및 요청 제한 설정을 점검한다. 유입 태그가 있는 테스트 링크로 들어가 방문 상세에서 첫 화면과 상담 접수 연결, 비관리자 차단 여부를 확인한다.
 
 - Pages에서 `GEO_DB` D1 바인딩과 마이그레이션을 환경별로 구성한다. 인증된 검토 환경의 데이터베이스는 운영과 분리한다. 로컬 설정의 데이터베이스 ID는 모의 값이다. 페이지에서 상담을 활성화할 때 함수에 `GEO_PUBLIC_ORIGIN`을 정확한 HTTPS origin으로 지정하고 `GEO_INBOX_ENABLED=true`를 설정한다. 이 구성을 통해 미리보기와 기본 프로젝트 호스트에서 운영 문의를 받는 일을 막는다. 이벤트 운영 수집은 별도로 `GEO_EVENTS_ENABLED=true`를 설정한다. [Pages Functions 바인딩](https://developers.cloudflare.com/pages/functions/bindings/)
-- 관리자 Access 앱이 `/admin`, `/admin/*`, `/api/admin/*`를 보호하도록 설정하고 기본 Pages 도메인과 다른 배포 주소에서 접근을 확인한다. 함수에는 `ACCESS_TEAM_DOMAIN`에 팀의 HTTPS origin, `ACCESS_AUD`에 앱 대상 ID, `ACCESS_ADMIN_EMAILS`에 쉼표로 구분한 실제 담당자 주소를 설정한다. 검토 중에는 프로젝트 미리보기 자체도 Access로 제한한다. Pages **Fail closed** 설정을 선택해 함수 한도에 도달한 경로도 접근 검사를 건너뛰지 않게 한다. 테스트·운영별 바인딩, JWT, 주소를 배포 설정에서 관리한다. [Access를 적용한 자체 호스팅 앱](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) · [Pages Fail open / closed](https://developers.cloudflare.com/pages/functions/routing/#fail-open--closed)
+- 관리자 Access 앱이 `/admin`, `/admin/*`, `/api/admin/*`를 보호하도록 설정하고 기본 Pages 도메인과 다른 배포 주소에서 접근을 확인한다. 함수에는 `ACCESS_TEAM_DOMAIN`에 팀의 HTTPS origin, `ACCESS_AUD`에 기존 앱 대상 ID, `ACCESS_ADMIN_AUD`에 관리자 전용 앱 대상 ID를 설정한다. `ACCESS_ADMIN_EMAILS`는 기존 허용 목록이다. 신규 운영 관리자는 D1에서 발급한다. 검토 중에는 프로젝트 미리보기 자체도 Access로 제한한다. Pages **Fail closed** 설정을 선택해 함수 한도에 도달한 경로도 접근 검사를 건너뛰지 않게 한다. 테스트·운영별 바인딩, JWT, 주소를 배포 설정에서 관리한다. [Access를 적용한 자체 호스팅 앱](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) · [Pages Fail open / closed](https://developers.cloudflare.com/pages/functions/routing/#fail-open--closed)
 - 공개 전에 같은 사이트의 `/api/consultations`와 `/api/events`를 대상으로 Cloudflare WAF 요청 제한을 적용하고 예상 정상 동작량으로 조정한다. Cloudflare Free 영역에서는 IP별 10초 단위의 제한 규칙 한 개를 두 경로에 적용할 수 있다. 애플리케이션은 요청 크기, Origin과 고정 스키마를 별도로 검증한다. [Cloudflare Rate Limiting Rules](https://developers.cloudflare.com/waf/rate-limiting-rules/)
 - D1 대시보드의 **Analytics**에서 `rowsRead`, `rowsWritten`, 저장 크기를 확인한다. Functions는 프로젝트 **Functions**와 계정 Workers 사용량을 확인한다. 무료 한도는 확인일 기준 Functions와 Workers 합산 일 10만 요청, D1 일 500만 읽기·10만 쓰기 행, 무료 DB당 500MB다. 인덱스 유지에도 쓰기 행이 발생한다. 대시보드는 기간으로 인덱싱된 이벤트 원장에 직접 집계하므로 실제 트래픽에서 읽기량을 확인한다. [Pages Functions 요금](https://developers.cloudflare.com/pages/functions/pricing/) · [D1 요금](https://developers.cloudflare.com/d1/platform/pricing/) · [D1 한도](https://developers.cloudflare.com/d1/platform/limits/) · [D1 Analytics](https://developers.cloudflare.com/d1/observability/metrics-analytics/)
 - 운영 개인정보 안내, 고객 문의의 보관·삭제 절차와 방문 이벤트 보관 기간을 확정한다. 첫 버전은 방문 원장에서 조회하며 집계 보관과 자동 정리는 다음 운영 연결에 포함한다. 향후 메일 알림은 발송 도메인과 담당자가 확정된 뒤 별도 큐 또는 아웃박스로 연결한다. 실제 접수 트랜잭션의 성공 여부와 알림 재시도는 독립적으로 다루며, 알림에는 관리자 화면으로 이동할 수 있는 최소 정보만 제공한다.
@@ -115,7 +115,7 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 
 [관리자 로그인](https://admin.chakeycatch.com/staff/)에서 발급된 아이디와 비밀번호를 입력하거나 기존 이메일 인증을 선택한다. [관리자 전용 주소](https://admin.chakeycatch.com/)도 이 로그인 화면으로 연결된다. [이메일 관리자 홈](https://admin.chakeycatch.com/admin/)은 계속 Cloudflare Access 이메일 인증을 사용한다. 두 방식 모두 문의 처리, 방문 분석, 매물 공개 상태 관리와 기기별 푸시 알림을 지원한다.
 
-- 이메일 인증 관리자가 [계정 관리](https://admin.chakeycatch.com/admin/accounts.html)에서 담당자별로 **계정 추가**를 누른다. 신뢰하는 담당자에게만 발급한다. 계정 소유자는 고객 연락처를 조회하고 매물 공개 상태와 가격 마진을 변경할 수 있다.
+- [마스터가 운영 관리자를 발급·정지·복구](chakeycatch-membership/README.md)한다. 기존 아이디 계정도 마스터가 [계정 관리](https://admin.chakeycatch.com/admin/accounts.html)에서 담당자별로 **계정 추가**를 누른다. 신뢰하는 담당자에게만 발급한다. 계정 소유자는 고객 연락처를 조회하고 매물 공개 상태와 가격 마진을 변경할 수 있다.
 - 아이디는 영문·숫자로 시작하는 3~32자이며 점, 밑줄, 하이픈을 허용한다. 대소문자는 구분하지 않는다. 비밀번호는 12~128자로 설정한다. 비밀번호를 소스나 대화에 남기지 않는다.
 - 아이디 로그인 세션은 12시간 동안 유지된다. 로그아웃은 현재 세션을 종료한다. 푸시 알림은 기기에 남으므로 공용 기기에서 켜지 않는다. 관리자가 비밀번호를 재설정하거나 계정을 삭제하면 해당 계정의 모든 세션과 푸시 등록이 해제된다. 재설정 후 알림을 받으려면 다시 로그인해 푸시를 켠다.
 - 아이디 로그인으로 푸시를 받을 때는 [담당자 문의함](https://admin.chakeycatch.com/staff/#/inbox)에서 기기를 등록한다. 알림을 누르면 해당 로그인 방식의 문의함이 열린다. 로그인 쿠키와 웹 푸시 구독은 도메인별로 저장되므로 이전 후 새 주소에서 다시 로그인하고 알림을 켠다.
@@ -141,7 +141,7 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 1. [솔라피에서 발신번호를 등록](https://solapi.com/guides/senderid)하고 문자 발송 잔액과 [API 권한](https://solapi.com/developers/api/authentication-api-key)을 확인한다. 발송이 발생한 수신번호마다 비용이 든다.
 2. Cloudflare Worker `bcar-geo-consultation-sms`의 `GEO_DB`를 실제 상담 D1과 대조한다. 저장소의 Wrangler 설정은 로컬 검사용이므로 운영 배포에 그대로 사용하지 않는다. 공개 주소와 미리보기 주소는 열지 않는다.
 3. `SMS_TO_1`과 `SMS_TO_2`는 서로 다른 담당자 휴대폰 번호다. 두 번호와 `SMS_FROM`(등록된 발신번호, 숫자만), `SOLAPI_API_KEY`, `SOLAPI_API_SECRET`은 모두 Worker의 암호화된 비밀값으로 설정한다. 소스, 대화, 배포 로그에 값을 남기지 않는다.
-4. 발송 준비가 끝나면 D1 백업 후 [outbox.sql](../deploy/cloudflare/geo-consultation-sms/outbox.sql)을 한 번 적용한다. 이때부터 신규 접수만 집계한다. 활성화 전까지 `SMS_ENABLED=false`와 빈 실행 일정을 유지한다. 활성화 시 `SMS_ENABLED=true`와 UTC 기준 5분 주기의 Cron Trigger `*/5 0-12,23 * * *`를 설정한다. 첫 발송은 양쪽 휴대폰 수신까지 확인한다.
+4. 0011까지 적용한 문자 발송용 D1을 백업한 후 [outbox.sql](../deploy/cloudflare/geo-consultation-sms/outbox.sql)을 적용한다. 기존 발송함에도 다시 적용해 트리거를 교체할 수 있다. 상사로 연결되지 않은 신규 접수만 집계한다. 활성화 전까지 `SMS_ENABLED=false`와 빈 실행 일정을 유지한다. 활성화 시 `SMS_ENABLED=true`와 UTC 기준 5분 주기의 Cron Trigger `*/5 0-12,23 * * *`를 설정한다. 첫 발송은 양쪽 휴대폰 수신까지 확인한다.
 
 ### 확인과 중지
 

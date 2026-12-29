@@ -1,5 +1,5 @@
+import { migrate, insertInquiry } from "./migrate.ts";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import worker from "../push-worker.ts";
@@ -11,8 +11,7 @@ test("independent device cursors, overnight summary, retries, stale subscription
   }));
   t.after(() => mf.dispose());
   const db = (await mf.getBindings()).GEO_DB as D1Database;
-  await db.prepare("CREATE TABLE consultations (id INTEGER PRIMARY KEY)").run();
-  await db.prepare(readFileSync(new URL("../migrations/0005_push.sql", import.meta.url), "utf8")).run();
+  await migrate(db);
   const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const device = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
   const raw = async k => Buffer.from(await crypto.subtle.exportKey("raw", k)).toString("base64url");
@@ -43,7 +42,8 @@ test("independent device cursors, overnight summary, retries, stale subscription
   });
   let now = Date.parse("2026-12-20T22:00:00+09:00");
   t.mock.method(Date, "now", () => now);
-  await db.prepare("INSERT INTO consultations VALUES (1),(2)").run();
+  await insertInquiry(db, 1);
+  await insertInquiry(db, 2);
   await tick();
   now = Date.parse("2026-12-21T07:59:59+09:00");
   await tick();
@@ -59,7 +59,14 @@ test("independent device cursors, overnight summary, retries, stale subscription
   assert.equal(attempts.length, 3);
   assert.equal(attempts[2], chrome);
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM consultation_push_devices").first("n"), 1);
-  await db.prepare("INSERT INTO consultations VALUES (3)").run();
+  // Routed inquiries advance the legacy cursor without notifying the operator.
+  await db.prepare("INSERT INTO dealerships VALUES ('shop','city','1','11000','active')").run();
+  await db.prepare("INSERT INTO partner_listings VALUES ('dealer1','shop',NULL,'11000','11가1234',1,'published')").run();
+  await insertInquiry(db, 3, "dealer1");
+  await tick();
+  assert.equal(attempts.length, 3);
+  assert.equal(await db.prepare("SELECT last_id FROM consultation_push_devices").first("last_id"), 3);
+  await insertInquiry(db, 4);
   env.ACCESS_ADMIN_EMAILS = "";
   await tick();
   assert.equal(attempts.length, 3);

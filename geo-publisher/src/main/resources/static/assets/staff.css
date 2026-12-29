@@ -27,6 +27,7 @@ p:empty,[hidden] { display:none; }
 .or::before,.or::after { content:""; height:1px; background:var(--line); flex:1; }
 .sign-in .btn { width:100%; min-height:49px; }
 .help { margin-top:17px; text-align:center; font-size:13px; }
+.account-admin #platform-link { display:inline-block; margin-bottom:16px; font-size:15px; font-weight:700; text-decoration:underline; }
 .account-admin main { width:min(100% - 32px,760px); margin:44px auto; }
 .account-admin .account-card { margin:26px 0; padding-block:22px; }
 .section-title,.actions,li,.share { display:flex; align-items:center; gap:8px; }

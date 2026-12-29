@@ -49,7 +49,11 @@ export async function receiveConsultation(request: Request, env: Env): Promise<R
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(idempotency_key) DO NOTHING`)
       .bind(key, receipt, listing, contact, message, now, now, visit?.id ?? null, visit?.step ?? null),
     lookup,
-  ]);
+  ]).catch(caught => {
+    if (caught instanceof Error && caught.message.includes("listing_unavailable")) return null;
+    throw caught;
+  });
+  if (!results) return error(409, "listing_unavailable");
   const [insert, saved] = results.slice(-2);
   const row = saved.results[0];
   if (!row) throw new Error("Consultation insert did not produce a row");
@@ -85,7 +89,7 @@ export async function listConsultations(request: Request, db: D1Database): Promi
   const where = filters.length ? "WHERE " + filters.join(" AND ") : "";
   const { results } = await db.prepare(`SELECT id, receipt, listing_id AS listingId, contact, message, status,
     version, created_at AS createdAt, updated_at AS updatedAt
-    FROM consultations ${where} ORDER BY id DESC LIMIT ?`).bind(...bindings, pageSize + 1).all<{ id: number }>();
+    FROM legacy_consultations ${where} ORDER BY id DESC LIMIT ?`).bind(...bindings, pageSize + 1).all<{ id: number }>();
   const consultations = results.slice(0, pageSize);
   return json({ consultations, next: results.length > pageSize ? consultations.at(-1)?.id : null });
 }
@@ -99,8 +103,9 @@ export async function updateConsultation(request: Request, db: D1Database, actor
   const [updated, existing] = await db.batch<{ status: string; version: number; updatedAt: number }>([
     db.prepare(`UPDATE consultations
       SET status = ?, version = version + 1, updated_at = ?, updated_by = ?
-      WHERE receipt = ? AND version = ? AND status <> ?`).bind(status, Date.now(), actor, receipt, version, status),
-    db.prepare("SELECT status, version, updated_at AS updatedAt FROM consultations WHERE receipt = ?").bind(receipt),
+      WHERE receipt = ? AND version = ? AND status <> ?
+        AND NOT EXISTS (SELECT 1 FROM consultation_scope WHERE consultation_id=consultations.id)`).bind(status, Date.now(), actor, receipt, version, status),
+    db.prepare("SELECT status, version, updated_at AS updatedAt FROM legacy_consultations WHERE receipt = ?").bind(receipt),
   ]);
   const row = existing.results[0];
   if (!row) return error(404, "not_found");

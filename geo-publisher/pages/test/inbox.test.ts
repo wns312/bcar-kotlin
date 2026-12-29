@@ -1,3 +1,4 @@
+import { migrate } from "./migrate.ts";
 import { indexNowKey } from "../src/indexnow.ts";
 import { stripTypeScriptTypes } from "node:module";
 import { gunzipSync } from "node:zlib";
@@ -66,14 +67,6 @@ before(async () => {
   await migrate(db);
 });
 
-async function migrate(database: D1Database, files = ["0001_inbox.sql", "0002_visits.sql", "0003_visitors.sql", "0004_acquisition.sql", "0005_push.sql", "0006_staff.sql", "0007_admin_traffic.sql", "0008_event_bursts.sql"]) {
-  for (const file of files) {
-    const sql = readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8");
-    const statements = sql.replace(/^--.*$/gm, "").trim().split(/;\s*\n(?=CREATE |DROP |ALTER |INSERT )/);
-    await database.batch(statements.map(statement => database.prepare(statement)));
-  }
-}
-
 after(async () => {
   await runtime?.dispose();
   rmSync(temporary, { recursive: true, force: true });
@@ -95,7 +88,7 @@ function post(path: string, body: unknown, key?: string, origin = host) {
 const inquiry = { listingId: listing, contact: "reply@example.test", message: "가상의 구매 문의입니다." };
 const validEvent = { name: "listing_view", page: "detail", version: 1, listingId: listing };
 
-function productionRuntime(split = false, origin = host, mode = "") {
+function productionRuntime(split = false, origin = host, mode = "", overrides: Record<string, string> = {}) {
   const crawler = stripTypeScriptTypes(readFileSync("crawler-worker.ts", "utf8"));
   const options = split ? {
     scriptPath: undefined,
@@ -131,6 +124,7 @@ function productionRuntime(split = false, origin = host, mode = "") {
       ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: application, ACCESS_ADMIN_EMAILS: adminEmail,
       STAFF_PASSWORD_PEPPER: crypto.randomUUID(), GEO_PUSH_PUBLIC_KEY: "test-public-key", GEO_PUBLIC_ORIGIN: origin,
       GEO_CHAKEY_MODE: mode, GEO_PUBLIC_LIVE: "true", GEO_INBOX_ENABLED: "true", GEO_EVENTS_ENABLED: "true",
+      ...overrides,
     },
     outboundService: () => Response.json({ keys: [publicJwk] }),
     serviceBindings: { ASSETS: () => new Response("old static deployment") },
@@ -1619,4 +1613,96 @@ test("only Access administrators can send bounded same-origin questions to the p
   } finally {
     await app.dispose();
   }
+});
+
+test("master issues an invitation, binds the first verified subject and revokes existing sessions immediately", async t => {
+  const admin = "https://admin.chakeycatch.com";
+  const old = "https://bcarmotors.com";
+  const release = "a".repeat(64);
+  const app = productionRuntime(false, old, "live", {
+    GEO_PLATFORM_RBAC: "true", ACCESS_ADMIN_AUD: "dedicated", GEO_ADMIN_RELEASE: release,
+  });
+  t.after(() => app.dispose());
+  const db = (await app.getBindings()).GEO_DB as D1Database;
+  await migrate(db);
+  const master = crypto.randomUUID();
+  const bootstrap = db.prepare(readFileSync("operations/bootstrap-master.sql", "utf8"));
+  assert.equal(await bootstrap.bind(issuer, master).first("role"), "master");
+  assert.equal(await bootstrap.bind(issuer, crypto.randomUUID()).first(), null);
+  await assert.rejects(db.prepare("UPDATE platform_accounts SET state='suspended'").run(), /last_master/);
+  const bucket = await app.getR2Bucket("GEO_PUBLIC_BUCKET");
+  const page = '<a id="account-admin" href="/admin/accounts.html">계정</a>';
+  const html = { httpMetadata: { contentType: "text/html; charset=utf-8" } };
+  const hash = createHash("sha256").update(page).digest("hex");
+  await bucket.put("geo-public/inventory/objects/" + hash, page, html);
+  await bucket.put("geo-public/inventory/current.json", JSON.stringify({
+    version: 1, routes: {}, entrypoints: { "admin/index.html": hash },
+  }));
+  await bucket.put("geo-public/admin/" + release + "/admin/platform-admins.html", "operators", html);
+  const token = (sub: string, email: string, age = 0) => new SignJWT({ email, type: "app" })
+    .setProtectedHeader({ alg: "RS256", kid: publicJwk.kid }).setIssuer(issuer).setSubject(sub)
+    .setAudience("dedicated").setIssuedAt(Math.floor(Date.now() / 1000) - age).setExpirationTime("1h").sign(privateKey);
+  const call = (path: string, jwt: string, method = "GET", body?: unknown, origin = admin) =>
+    app.dispatchFetch(admin + path, {
+      method, headers: { "Cf-Access-Jwt-Assertion": jwt, Origin: origin, "Content-Type": "application/json", Accept: "text/html" },
+      body: JSON.stringify(body),
+    });
+  const api = "/api/admin/platform-admins";
+  const screen = "/admin/platform-admins.html";
+  const owner = await token(master, adminEmail);
+  const operator = crypto.randomUUID();
+  const email = "operator@example.test";
+  const input = { name: "관리자", email: email.toUpperCase(), reason: "검수" };
+  const stale = await token(operator, email, 60);
+  assert.equal((await call(api, await jwt())).status, 401);
+  assert.equal((await call(api, await token(crypto.randomUUID(), adminEmail))).status, 403);
+  assert.match(await (await call("/admin/", owner)).text(), /href="\/admin\/platform-admins.html"/);
+  assert.equal(await (await call(screen, owner)).text(), "operators");
+  assert.equal((await call(api, owner, "POST", input, old)).status, 403);
+  assert.equal((await call(api, await token(master, adminEmail, 901), "POST", input)).status, 401);
+  assert.equal((await call(api, owner, "POST", { ...input, email: adminEmail })).status, 409);
+  assert.equal((await call(api, owner, "POST", { ...input, role: "master" })).status, 400);
+  const issued = await call(api, owner, "POST", input);
+  assert.equal(issued.status, 201);
+  const { id } = await issued.json();
+  const item = api + "/" + id;
+  assert.equal((await call(api, owner, "POST", input)).status, 409);
+  const state = async () => (await (await call(api, owner)).json()).admins[0].state;
+  assert.equal(await state(), "pending");
+  assert.match(await (await call("/admin/", stale)).text(), /로그아웃 후 다시 인증/);
+  // JWT timestamps have one-second precision. Wait until a fresh token postdates the grant.
+  const freshLogin = async () => {
+    await new Promise(resolve => setTimeout(resolve, 1020 - Date.now() % 1000));
+    return token(operator, email);
+  };
+  const login = await freshLogin();
+  const inbox = "/api/admin/consultations";
+  assert.equal((await call(inbox, login)).status, 403);
+  assert.equal(await state(), "pending");
+  const dashboard = await call("/admin/", login);
+  assert.equal(dashboard.status, 200);
+  assert.doesNotMatch(await dashboard.text(), /\/admin\/accounts\.html/);
+  assert.equal(await state(), "active");
+  assert.equal((await call(inbox, login)).status, 200);
+  for (const path of [api, item, screen, "/admin/accounts.html", "/api/admin/accounts"]) {
+    assert.equal((await call(path, login)).status, 403, path);
+  }
+  assert.equal((await call("/admin/", await token(crypto.randomUUID(), email))).status, 403);
+  assert.equal((await call(inbox, await token(operator, adminEmail))).status, 403);
+  for (const actor of [id, email]) {
+    await db.prepare("INSERT INTO consultation_push_devices(endpoint,actor,p256dh,auth,last_id) VALUES (?,?,'k','a',0)")
+      .bind(crypto.randomUUID(), actor).run();
+  }
+  const suspend = { action: "suspend", version: 1, reason: "휴직" };
+  assert.equal((await call(item, login, "PATCH", suspend)).status, 403);
+  assert.equal((await call(item, owner, "PATCH", suspend)).status, 200);
+  assert.equal((await call(item, owner, "PATCH", suspend)).status, 409);
+  assert.equal(await state(), "suspended");
+  assert.equal((await call(inbox, login)).status, 403);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM consultation_push_devices").first("n"), 0);
+  assert.equal((await call(item, owner, "PATCH", { action: "restore", version: 2, reason: "복귀" })).status, 200);
+  assert.equal((await call(inbox, login)).status, 401);
+  assert.equal((await call(inbox, await freshLogin())).status, 200);
+  const changes = (await (await call(item, owner)).json()).history;
+  assert.deepEqual(changes.map(v => [v.version, v.action, v.byMe]), [[3,"restore",1], [2,"suspend",1], [1,"issue",1]]);
 });

@@ -1,4 +1,5 @@
 import { buildPushPayload } from "@block65/webcrypto-web-push";
+import { uuidPattern } from "./src/http.ts";
 import { pushEndpoint } from "./src/push.ts";
 
 interface Bindings {
@@ -31,10 +32,18 @@ async function deliver(env: Bindings, device: Device, claim: string, latest: num
     .bind(endpoint, claim).run();
   const allowed = actor.startsWith("staff:")
     ? await db.prepare("SELECT 1 FROM staff_accounts WHERE id=?").bind(actor).first()
-    : env.ACCESS_ADMIN_EMAILS.split(",").some(a => a.trim().toLowerCase() === actor);
+    : uuidPattern.test(actor)
+      ? await db.prepare("SELECT 1 FROM platform_permissions WHERE id=? AND can_review").bind(actor).first()
+      : env.ACCESS_ADMIN_EMAILS.split(",").some(a => a.trim().toLowerCase() === actor);
   if (!pushEndpoint(endpoint) || !allowed) return remove();
-  const count = await db.prepare("SELECT COUNT(*) AS total FROM consultations WHERE id>? AND id<=?")
+  const count = await db.prepare("SELECT COUNT(*) AS total FROM legacy_consultations WHERE id>? AND id<=?")
     .bind(device.last_id, latest).first<number>("total");
+  const advance = () => db.prepare("UPDATE consultation_push_devices SET last_id=?, failures=0, next_attempt=0, claim=NULL WHERE endpoint=? AND claim=?")
+    .bind(latest, endpoint, claim).run();
+  if (!count) {
+    await advance();
+    return;
+  }
   let status = 0;
   try {
     const ttl = lifetime();
@@ -50,8 +59,7 @@ async function deliver(env: Bindings, device: Device, claim: string, latest: num
   }
   if (status === 404 || status === 410) return remove();
   if (status >= 200 && status < 300) {
-    await db.prepare("UPDATE consultation_push_devices SET last_id=?, failures=0, next_attempt=0, claim=NULL WHERE endpoint=? AND claim=?")
-      .bind(latest, endpoint, claim).run();
+    await advance();
     return;
   }
   const delay = Math.min(60, 2 ** device.failures) * 60000;

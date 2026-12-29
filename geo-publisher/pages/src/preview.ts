@@ -88,11 +88,23 @@ export async function fromPreview(
   return fromRelease(bucket, pathname, head, previewPrefix);
 }
 
+const accountFiles = new Set([
+  "/admin/platform-admins.html", "/admin/platform-admins.css", "/admin/platform-admins.js",
+  "/admin/accounts.html", "/assets/staff.css",
+]);
+
 export async function fromPublic(
   bucket: R2Bucket | undefined,
   pathname: string,
   head = false,
+  adminRelease?: string,
 ): Promise<Response | undefined> {
+  if (adminRelease && accountFiles.has(pathname)) {
+    if (!fingerprint.test(adminRelease)) throw new RequestError(503, "admin_unavailable");
+    const file = await bucket?.get(`geo-public/admin/${adminRelease}${pathname}`);
+    if (!file) throw new RequestError(503, "admin_unavailable");
+    return objectResponse(file, head);
+  }
   return fromRelease(bucket, pathname, head, publicPrefix);
 }
 

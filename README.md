@@ -6,6 +6,7 @@
 
 - [모듈 구조](docs/modules.md)
 - [차키캐치 고객 화면 디자인 가이드](docs/chakeycatch-design.md)
+- [차키캐치 운영 계정과 상사별 권한](docs/chakeycatch-membership/README.md)
 
 - [앱 실행 가이드](docs/app-run.md)
 - [Terraform 운영 가이드](docs/infra-terraform.md)

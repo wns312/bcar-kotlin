@@ -1,25 +1,14 @@
-import { createRemoteJWKSet, jwtVerify } from "jose";
-import type { JWTVerifyGetKey } from "jose";
-import { adminOrigin, customerOrigin, RequestError } from "./http.ts";
-import type { Env } from "./http.ts";
+import { jwtVerify } from "jose";
+import { accessIssuer, remoteKeys } from "./access-keys.ts";
+import { adminOrigin, customerOrigin, RequestError, type Env } from "./http.ts";
+import { platformRole, type AccessIdentity, type PlatformActor } from "./platform-admins.ts";
 
-const keySets = new Map<string, JWTVerifyGetKey>();
-
-function remoteKeys(issuer: string): JWTVerifyGetKey {
-  let keys = keySets.get(issuer);
-  if (!keys) {
-    keys = createRemoteJWKSet(new URL(issuer + "/cdn-cgi/access/certs"), { timeoutDuration: 2500 });
-    keySets.set(issuer, keys);
-  }
-  return keys;
-}
-
-export async function verifyAdmin(request: Request, env: Env): Promise<string> {
-  const issuer = env.ACCESS_TEAM_DOMAIN?.trim();
-  const audience = env.ACCESS_AUD?.trim();
+async function verifyAccess(request: Request, env: Env): Promise<AccessIdentity> {
+  const issuer = accessIssuer(env.ACCESS_TEAM_DOMAIN);
+  const adminHost = new URL(request.url).origin === adminOrigin;
+  const audience = (adminHost ? env.ACCESS_ADMIN_AUD ?? env.ACCESS_AUD : env.ACCESS_AUD)?.trim();
   const admins = (env.ACCESS_ADMIN_EMAILS ?? "").split(",").map(email => email.trim().toLowerCase()).filter(Boolean);
-  if (!issuer || !/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.cloudflareaccess\.com$/.test(issuer) ||
-      !audience || !admins.length) {
+  if (!issuer || !audience || !admins.length) {
     throw new RequestError(503, "access_unavailable");
   }
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
@@ -34,13 +23,62 @@ export async function verifyAdmin(request: Request, env: Env): Promise<string> {
   });
 
   const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
-  if (payload.type !== "app" || !admins.includes(email)) {
+  if (payload.type !== "app" || !email || typeof payload.sub !== "string" || !payload.sub.trim() ||
+      typeof payload.iat !== "number" || !Number.isSafeInteger(payload.iat) || payload.iat * 1000 > Date.now()) {
     throw new RequestError(403, "admin_required");
   }
-  return email;
+  return { issuer, subject: payload.sub, issuedAt: payload.iat * 1000, email, listed: admins.includes(email) };
 }
 
-export function protectAdminPage(response: Response, adminHost = false): Response {
+export async function verifyAdmin(request: Request, env: Env) {
+  const identity = await verifyAccess(request, env);
+  if (!identity.listed) throw new RequestError(403, "admin_required");
+  return identity.email;
+}
+
+async function platformActor(request: Request, env: Env, landing: boolean): Promise<PlatformActor> {
+  const identity = await verifyAccess(request, env);
+  const enabled = env.GEO_PLATFORM_RBAC === "true";
+  const adminHost = new URL(request.url).origin === adminOrigin;
+  if (!identity.listed && !(enabled && adminHost && env.GEO_PUBLIC_LIVE === "true" && env.GEO_PUBLIC_BUCKET)) {
+    throw new RequestError(403, "admin_required");
+  }
+  const actor = identity.email;
+  if (!enabled && env.GEO_PARTNER_ENABLED !== "true") return { actor, identity, master: false };
+  if (!env.GEO_DB) throw new RequestError(503, "database_unavailable");
+  const role = await platformRole(env.GEO_DB, identity, enabled && adminHost && landing);
+  return { actor, identity, platformId: role.id, master: Boolean(role.can_manage_admins) };
+}
+
+export async function verifyPlatformPage(request: Request, env: Env) {
+  const { pathname, origin } = new URL(request.url);
+  const operators = pathname.startsWith("/admin/platform-admins.");
+  if (operators && (env.GEO_PLATFORM_RBAC !== "true" || origin !== adminOrigin)) {
+    throw new RequestError(404, "not_found");
+  }
+  const landing = request.method === "GET" && (pathname === "/admin/" || pathname === "/admin/index.html");
+  const actor = await platformActor(request, env, landing);
+  if (actor.platformId && !actor.master && (operators || pathname.startsWith("/admin/accounts."))) {
+    throw new RequestError(403, "master_required");
+  }
+  return actor;
+}
+
+export async function verifyPlatformApi(request: Request, env: Env) {
+  const actor = await platformActor(request, env, false);
+  if (!actor.platformId) return actor;
+  const { pathname } = new URL(request.url);
+  if (/^\/api\/admin\/(?:accounts|platform-admins(?:\/[a-f0-9-]+)?)\/?$/.test(pathname)) {
+    if (!actor.master) throw new RequestError(403, "master_required");
+  } else if (!/^\/api\/admin\/(?:agent|approvals|events|internal-browser|listing|margins|push|consultations(?:\/BCAR-[0-9A-F]{16})?)\/?$/.test(pathname)) {
+    throw new RequestError(403, "insufficient_role");
+  }
+  return actor;
+}
+
+export function protectAdminPage(
+  response: Response, adminHost = false, actor?: PlatformActor, manageOperators = false,
+): Response {
   // The R2 release is shared with the original host, where "/" is the customer site.
   if (adminHost && response.body && response.headers.get("Content-Type")?.startsWith("text/html")) {
     response = new HTMLRewriter()
@@ -49,6 +87,14 @@ export function protectAdminPage(response: Response, adminHost = false): Respons
       } })
       .on('.share a[href="/staff/"]', { element(link) {
         link.setInnerContent(adminOrigin + "/staff/");
+      } })
+      .on("#account-admin", { element(link) {
+        if (actor?.master && manageOperators) link.setAttribute("href", "/admin/platform-admins.html");
+        // Older dashboards still look this element up unconditionally.
+        else if (actor?.platformId && !actor.master) link.replace('<template id="account-admin"></template>', { html: true });
+      } })
+      .on("#platform-link", { element(link) {
+        if (actor?.master && manageOperators) link.removeAttribute("hidden");
       } })
       .transform(response);
   }

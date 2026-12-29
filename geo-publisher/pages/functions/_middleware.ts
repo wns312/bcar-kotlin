@@ -1,9 +1,10 @@
+import { partner } from "../src/partner.ts";
 import { themePath } from "../src/themes.ts";
 import { indexNowKey } from "../src/indexnow.ts";
 import { staffActor, staffSession } from "../src/staff.ts";
 import { recordAgent } from "../src/agents.ts";
 import { inAppSource } from "../src/in-app.ts";
-import { protectAdminPage, verifyAdmin } from "../src/access.ts";
+import { protectAdminPage, verifyAdmin, verifyPlatformPage } from "../src/access.ts";
 import { adminOrigin, customerMode, customerOrigin, error, isAdminOrigin, isCustomerOrigin, RequestError, serve } from "../src/http.ts";
 import type { Env } from "../src/http.ts";
 import { fromPreview, fromPublic } from "../src/preview.ts";
@@ -37,6 +38,7 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     return error(404, "not_found");
   } else if (customerHost) {
     // Explicitly allow only customer routes on the host without admin Access policies.
+    if (path.startsWith("/api/partner/")) return partner(request, env);
     if (path === "/api/consultations" || path === "/api/events") return next();
     if (!readableFiles.has(path) && !readableSections.test(path) && path !== `/${indexNowKey}.txt`) {
       return error(404, "not_found");
@@ -69,7 +71,20 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     const result = await fromPublic(env.GEO_PUBLIC_BUCKET, asset, request.method === "HEAD");
     return result ? protectAdminPage(result, adminHost) : error(503, "staff_unavailable");
   }
-  if (env.GEO_PUBLIC_LIVE !== "true" || adminPage) await verifyAdmin(request, env);
+  let admin;
+  if (adminPage) {
+    try {
+      admin = await verifyPlatformPage(request, env);
+    } catch (caught) {
+      if (!(caught instanceof RequestError) || caught.code !== "reauth_required" ||
+          request.method !== "GET" || !request.headers.get("Accept")?.includes("text/html")) throw caught;
+      return protectAdminPage(new Response(
+        '<!doctype html><html lang="ko"><meta charset="utf-8"><title>재인증 필요</title>' +
+        '<p>계정 권한이 변경되었습니다. <a href="/cdn-cgi/access/logout">로그아웃 후 다시 인증</a>해 주세요.</p></html>',
+        { status: 401, headers: { "Content-Type": "text/html; charset=utf-8" } },
+      ));
+    }
+  } else if (env.GEO_PUBLIC_LIVE !== "true") await verifyAdmin(request, env);
   if (path.startsWith("/api/")) return next();
   if (request.method !== "GET" && request.method !== "HEAD") return error(405, "method_not_allowed");
   if (env.GEO_PUBLIC_LIVE === "true" && path === `/${indexNowKey}.txt`) {
@@ -79,7 +94,9 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     } });
   }
   if (!adminPage && !readableFiles.has(path) && !readableSections.test(path)) return error(404, "not_found");
-  const asset = await fromPublic(env.GEO_PUBLIC_BUCKET, path, request.method === "HEAD");
+  const manageOperators = adminHost && env.GEO_PLATFORM_RBAC === "true";
+  const asset = await fromPublic(env.GEO_PUBLIC_BUCKET, path, request.method === "HEAD",
+    manageOperators ? env.GEO_ADMIN_RELEASE : undefined);
   if (!asset) return error(503, "inventory_unavailable");
   // Preserve campaign tags and inventory filters on same-site slash redirects.
   if (asset.status === 308 && (path === "/cars" || path.startsWith("/cars/"))) {
@@ -126,7 +143,7 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     }
     return rewriter.transform(asset);
   }
-  return adminPage ? protectAdminPage(asset, adminHost) : asset;
+  return adminPage ? protectAdminPage(asset, adminHost, admin, manageOperators) : asset;
 }
 
 export const onRequest: PagesFunction<Env> = ({ request, env, next, waitUntil }) => {

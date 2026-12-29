@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#ffe373">
+  <link rel="icon" type="image/svg+xml" href="/assets/chakey-symbol.svg?v=drive">
+  <link rel="apple-touch-icon" href="/assets/drive/touch-icon.png">
+  <title>운영 관리자 계정 관리 | 차키캐치</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/admin/platform-admins.css">
+  <script src="/admin/traffic.js" defer></script>
+  <script src="/admin/platform-admins.js" defer></script>
+</head>
+<body data-inventory="public">
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="symbols" aria-hidden="true">
+  <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 12l2 2 4-5"/></symbol>
+  <symbol id="person" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 20v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1m4-13v7m-3.5-3.5h7"/></symbol>
+  <symbol id="magnifier" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M4 16a2 2 0 0 1-1-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 1"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="m14 10-4 4m0-7 3-3a5 5 0 0 1 7 7l-3 3M7 10l-3 3a5 5 0 0 0 7 7l3-3"/></symbol>
+</svg>
+<header><div class="shell top">
+  <a class="brand" href="/admin/" aria-label="차키캐치 관리자 홈"><img src="/assets/chakey-catch.svg?v=drive" width="436" height="106" alt="차키캐치"></a>
+  <span class="role"><svg aria-hidden="true"><use href="#shield"/></svg>마스터</span>
+  <a class="home" href="/admin/"><svg aria-hidden="true"><use href="#back"/></svg>관리자 홈</a>
+</div></header>
+<main class="shell">
+  <h1>계정 관리<img src="/assets/drive/key-mini.svg" width="48" height="42" alt=""></h1>
+  <nav aria-label="계정 종류">
+    <a href="/admin/platform-admins.html" aria-current="page">운영 관리자</a>
+    <a href="/admin/accounts.html">담당자 계정</a>
+  </nav>
+  <p id="message" role="status" hidden></p>
+  <div class="layout">
+    <section class="panel issue" aria-labelledby="issue-title" id="issue">
+      <h2 id="issue-title"><svg aria-hidden="true"><use href="#person"/></svg>운영 관리자 발급</h2>
+      <p>매물 승인과 상담 처리, 통계 조회가 가능합니다. 계정 관리는 마스터만 할 수 있습니다.</p>
+      <form id="issue-form" method="post">
+        <label>이름<input name="name" required maxlength="40" autocomplete="off" placeholder="담당자 이름"></label>
+        <label>로그인 이메일<input name="email" required type="email" maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="name@example.com"></label>
+        <label>발급 사유<input name="reason" maxlength="200" required placeholder="예) 매물 검수 담당자 합류"></label>
+        <button type="submit" class="primary" disabled>계정 발급</button>
+      </form>
+      <p class="hint">발급한 이메일로 로그인 코드를 받아 인증하면 계정이 활성화됩니다. 초대 메일은 자동 발송되지 않습니다.</p>
+    </section>
+    <div class="directory">
+      <section class="panel list" aria-labelledby="list-title">
+        <div class="bar">
+          <h2 id="list-title">운영 관리자 <span id="total"></span></h2>
+          <a href="#issue" class="mobile-issue">＋ 계정 발급</a>
+          <button id="reload" class="square" title="새로고침" aria-label="새로고침"><svg aria-hidden="true"><use href="#refresh"/></svg></button>
+        </div>
+        <div class="filters">
+          <label class="search"><svg aria-hidden="true"><use href="#magnifier"/></svg><input type="search" aria-label="이름 또는 이메일 검색" placeholder="이름 또는 이메일 검색" id="search"></label>
+          <select aria-label="계정 상태" id="filter">
+            <option value="">전체 상태</option><option value="active">활성</option><option value="pending">인증 대기</option><option value="suspended">정지</option>
+          </select>
+        </div>
+        <p id="status" role="status">목록을 불러오는 중입니다.</p>
+        <div id="empty" hidden>
+          <img src="/assets/drive/drive-dog.svg" alt="" width="162" height="94">
+          <strong>아직 운영 관리자가 없습니다</strong><p>계정을 발급하면 이곳에서 관리할 수 있어요.</p>
+        </div>
+        <ul id="admins"></ul>
+        <div id="pager" hidden>
+          <button type="button" id="prev">이전</button><span id="page"></span><button type="button" id="next">다음</button>
+        </div>
+      </section>
+      <div class="share">
+        <svg aria-hidden="true"><use href="#link"/></svg>
+        <div><strong>운영 관리자 로그인 주소</strong><a id="url" href="https://admin.chakeycatch.com/admin/" target="_blank" rel="noopener">https://admin.chakeycatch.com/admin/</a></div>
+        <button type="button" id="copy-url"><svg aria-hidden="true"><use href="#copy"/></svg>주소 복사</button>
+      </div>
+    </div>
+  </div>
+</main>
+<dialog id="editor" aria-labelledby="title">
+  <form id="confirm">
+    <h2 id="title"></h2>
+    <div class="recipient"><strong id="name"></strong><span id="email"></span></div>
+    <p id="summary"></p>
+    <label id="reason-wrap">변경 사유<input id="reason" maxlength="200" autocomplete="off" placeholder="변경 사유를 입력하세요"></label>
+    <p role="alert" id="error"></p>
+    <div class="buttons"><button type="button" id="cancel">취소</button><button type="submit" id="save" class="primary"></button></div>
+  </form>
+</dialog>
+<dialog id="log" aria-labelledby="log-title">
+  <div class="bar"><h2 id="log-title">변경 이력</h2><button type="button" id="close-log">닫기</button></div>
+  <p id="who"></p><p role="status" id="loading"></p><ol id="history"></ol>
+</dialog>
+</body>
+</html>
