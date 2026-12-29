@@ -36,7 +36,7 @@ jobs:
       - run: node --test --test-concurrency=1 test/*.test.ts ../../deploy/cloudflare/geo-consultation-sms/worker.test.mjs
 
   extension:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     defaults:
       run:
