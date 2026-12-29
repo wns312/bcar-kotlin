@@ -16,13 +16,13 @@ ops_mcp_callbacks = [
 # wns312/bcar-agent e3e485d, Python 3.13 arm64, admin Langfuse project
 admin_agent_package = {
   bucket     = "bcar-terraform-state"
-  key        = "artifacts/bcar-agent/c264943c89e957fa3fef5bf677375b8b15be3307682f7a71b157aa9aec8ca2cf.zip"
-  version_id = "r9_TpbDIELDFNd2hyibXaID7SApcS.Lr"
+  key        = "artifacts/bcar-agent/4937e72bd3d009c0c9d8260102ffdd6067bbd794a3c29d94935bcebe561f853c.zip"
+  version_id = "nxmXt9N0OCLq7NRzVKCfNJ6h45lsRyfA"
 }
 
 # wns312/bcar-agent e3e485d, separate staff graph, handler and Langfuse project
 staff_agent_package = {
   bucket     = "bcar-terraform-state"
-  key        = "artifacts/bcar-staff-agent/77ed7360a4fedeefdd856a0fde0f8e5b7b50ac2b9e526d939d00f867d590f12a.zip"
-  version_id = "xcCfdKWM5snYGX8jiwSx5pXglb1iOo83"
+  key        = "artifacts/bcar-staff-agent/96b5a8e1344b7bb3fc93cfa66416fca41fbae8b200b732466c79509a15828822.zip"
+  version_id = "O7TfzKm4hyJqQRyiXdfCIizb05l6Sepq"
 }
