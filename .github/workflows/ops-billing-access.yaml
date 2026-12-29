@@ -1,0 +1,85 @@
+name: BCAR billing access
+
+on:
+  workflow_dispatch:
+    inputs:
+      principal_ref:
+        description: "Verified BCAR principal reference from the account's get_geo_status"
+        required: true
+        type: string
+      action:
+        description: "Change only billing read access for this one BCAR account"
+        required: true
+        type: choice
+        options: [check, grant, revoke]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bcar-production-billing-access
+  cancel-in-progress: false
+
+jobs:
+  billing:
+    if: github.ref == 'refs/heads/main'
+    environment: prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+      - name: Check pool, resolve one confirmed account, and verify read membership
+        env:
+          ACTION: ${{ inputs.action }}
+          PRINCIPAL: ${{ inputs.principal_ref }}
+        shell: python
+        run: |
+          import hashlib, json, os, re, subprocess
+
+          def request(cmd, *args):
+              completed = subprocess.run(["aws", "cognito-idp", cmd, "--region", "ap-northeast-2",
+                                          "--output", "json", "--no-cli-pager", *args],
+                                         text=True, capture_output=True)
+              if completed.returncode:
+                  raise SystemExit("Cognito operation failed: " + cmd)
+              return json.loads(completed.stdout or "{}")
+
+          action = os.environ["ACTION"]
+          ref = os.environ["PRINCIPAL"]
+          if not re.fullmatch("[0-9a-f]{64}", ref) or action not in ("check", "grant", "revoke"):
+              raise SystemExit("Invalid input")
+          pools = request("list-user-pools", "--max-results", "60")["UserPools"]
+          matches = [p["Id"] for p in pools if p["Name"] == "bcar-prod-ops-mcp"]
+          if len(matches) != 1:
+              raise SystemExit("Expected a single production MCP user pool")
+          pool = matches[0]
+          users = request("list-users", "--user-pool-id", pool, "--attributes-to-get", "sub")["Users"]
+          accounts = []
+          for user in users:
+              sub = next(a["Value"] for a in user["Attributes"] if a["Name"] == "sub")
+              if hashlib.sha256(("bcar-ops-v1/" + sub).encode()).hexdigest() == ref:
+                  accounts.append(user)
+          if len(accounts) != 1:
+              raise SystemExit("No unique account matches this reference")
+          account = accounts[0]
+          if action == "grant" and (not account["Enabled"] or account["UserStatus"] != "CONFIRMED"):
+              raise SystemExit("Only a confirmed enabled account may receive access")
+          subject = ["--user-pool-id", pool, "--username", account["Username"]]
+
+          def member():
+              return any(g["GroupName"] == "billing" for g in request("admin-list-groups-for-user", *subject)["Groups"])
+
+          before = member()
+          if action == "grant" and not before:
+              request("admin-add-user-to-group", *subject, "--group-name", "billing")
+          elif action == "revoke" and before:
+              request("admin-remove-user-from-group", *subject, "--group-name", "billing")
+          after = member()
+          if action != "check" and after != (action == "grant"):
+              raise SystemExit("Group membership verification failed")
+          print("billing read access:", before, "->", after)
