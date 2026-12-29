@@ -1008,7 +1008,11 @@ class StaticPublisherTest {
                     assertEquals(0xffe373, image.getRGB(0, 0) and 0xffffff)
                 }
             }
-            val screens = if (mode == "public") listOf("staff/login.html", "staff/dashboard.html", "admin/accounts.html", "admin/platform-admins.html") else emptyList()
+            val screens = if (mode == "public") {
+                listOf("staff/login.html", "staff/dashboard.html", "admin/accounts.html", "admin/platform-admins.html")
+            } else {
+                emptyList()
+            }
             for (screen in screens + "admin/index.html") {
                 val document = Jsoup.parse(output.resolve(screen).readText())
                 assertEquals(touchIcon, document.select("link[rel=apple-touch-icon]").attr("href"))
