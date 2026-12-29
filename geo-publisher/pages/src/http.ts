@@ -17,6 +17,10 @@ export interface Env {
   GEO_REVIEW_EMAILS?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
+  ACCESS_ADMIN_AUD?: string;
+  GEO_ADMIN_RELEASE?: string;
+  GEO_PLATFORM_RBAC?: string;
+  GEO_PARTNER_ENABLED?: string;
   ACCESS_ADMIN_EMAILS?: string;
   STAFF_AGENT_FUNCTION?: string;
   STAFF_AGENT_REGION?: string;
@@ -83,6 +87,10 @@ export async function readJson(request: Request, maxBytes: number): Promise<Reco
   if (request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
     throw new RequestError(415, "invalid_content_type");
   }
+  return readJsonObject(request, maxBytes);
+}
+
+export async function readJsonObject(request: Request, maxBytes: number): Promise<Record<string, unknown>> {
   if (Number(request.headers.get("Content-Length")) > maxBytes) {
     throw new RequestError(413, "body_too_large");
   }

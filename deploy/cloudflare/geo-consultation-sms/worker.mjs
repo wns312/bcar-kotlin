@@ -53,7 +53,8 @@ async function notify(env, recipient, to) {
   // Only one concurrent invocation can claim each row.
   const claim = await db.prepare(`UPDATE consultation_sms
     SET state='sending', batch=?, attempted_at=?, attempts=attempts+1
-    WHERE recipient=? AND state='pending' AND (attempted_at IS NULL OR attempted_at <= ?)`)
+    WHERE recipient=? AND state='pending' AND (attempted_at IS NULL OR attempted_at <= ?)
+      AND NOT EXISTS (SELECT 1 FROM consultation_scope WHERE consultation_id=consultation_sms.consultation_id)`)
     .bind(batch, now, recipient, now - 60000).run();
   if (!claim.meta.changes) return true;
   // The database request may finish after 22:00. Defer without spending a retry.

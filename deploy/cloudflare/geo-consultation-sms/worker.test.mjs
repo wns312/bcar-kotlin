@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import worker from "./worker.mjs";
@@ -9,8 +9,9 @@ function setup(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const run = name => db.exec(readFileSync(new URL(name, import.meta.url), "utf8"));
-  for (const migration of ["0001_inbox", "0002_visits", "0003_visitors", "0004_acquisition"]) {
-    run("../../../geo-publisher/pages/migrations/" + migration + ".sql");
+  const migrations = "../../../geo-publisher/pages/migrations/";
+  for (const migration of readdirSync(new URL(migrations, import.meta.url)).filter(f => f.endsWith(".sql")).sort()) {
+    run(migrations + migration);
   }
   function save(id) {
     db.prepare(`INSERT INTO consultations (idempotency_key, receipt, listing_id, contact, message, created_at, updated_at)
@@ -132,4 +133,18 @@ test("no send with missing settings, no blind repeat after ambiguous acceptance 
   await tick();
   assert.equal(send.mock.callCount(), 2);
   assert.deepEqual(states(), ["unknown", "failed"]);
+});
+
+test("routed inquiries never enqueue legacy SMS or send stale queued rows", async t => {
+  const { db, save, tick, states } = setup(t);
+  const send = t.mock.method(globalThis, "fetch", async () => accepted());
+  db.exec("INSERT INTO dealerships VALUES ('shop','city','1','11000','active')");
+  db.exec("INSERT INTO partner_listings VALUES ('car101','shop',NULL,'11000','11가1234',1,'published')");
+  save("routed");
+  assert.deepEqual(states(), []);
+  db.exec(`INSERT INTO consultation_sms (consultation_id,recipient)
+    SELECT consultation_id,1 FROM consultation_scope`);
+  await tick();
+  assert.deepEqual(states(), ["pending"]);
+  assert.equal(send.mock.callCount(), 0);
 });

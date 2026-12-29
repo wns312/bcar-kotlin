@@ -1,3 +1,4 @@
+import { migrate, insertInquiry } from "./migrate.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -62,19 +63,18 @@ test("one inbox can alert two opted-in browsers and both SMS recipients independ
   const mf = new Miniflare(convertV4MiniflareOptions({ cf: false, workers: [pushWorker, smsWorker] }));
   t.after(() => mf.dispose());
   const db = (await mf.getBindings(pushWorker.name)).GEO_DB as D1Database;
-  await db.prepare("CREATE TABLE consultations (id INTEGER PRIMARY KEY)").run();
-  await db.prepare(readFileSync("migrations/0005_push.sql", "utf8")).run();
+  await migrate(db);
   const staff = "staff:" + crypto.randomUUID();
-  await db.prepare("CREATE TABLE staff_accounts (id TEXT PRIMARY KEY)").run();
-  await db.prepare("INSERT INTO staff_accounts VALUES (?)").bind(staff).run();
-  const outbox = readFileSync(sms + "outbox.sql", "utf8").split(/;\s*\n(?=CREATE )/);
+  await db.prepare("INSERT INTO staff_accounts VALUES (?, 'staff', 'salt', 'test', 1, 'master')").bind(staff).run();
+  const outbox = readFileSync(sms + "outbox.sql", "utf8").split(/;\s*\n(?=CREATE |DROP )/);
   await db.batch(outbox.map(q => db.prepare(q)));
   for (const endpoint of ["https://web.push.apple.com/local", "https://fcm.googleapis.com/fcm/send/local"]) {
     const device = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
     await db.prepare("INSERT INTO consultation_push_devices(endpoint,actor,p256dh,auth,last_id) VALUES(?,?,?,?,0)")
       .bind(endpoint, endpoint.includes("apple.com") ? staff : actor, await raw(device.publicKey), Buffer.alloc(16, 1).toString("base64url")).run();
   }
-  await db.prepare("INSERT INTO consultations VALUES(1),(2)").run();
+  await insertInquiry(db, 1);
+  await insertInquiry(db, 2);
   const workers = await Promise.all([mf.getWorker(pushWorker.name), mf.getWorker(smsWorker.name)]);
   for (const time of [morning, morning + 5 * 60000]) {
     const results = await Promise.all(workers.map(w => w.scheduled({ scheduledTime: new Date(time) })));

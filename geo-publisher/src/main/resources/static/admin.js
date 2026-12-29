@@ -64,7 +64,8 @@
 
   const staff = location.pathname === '/staff/';
   const portal = staff ? '/staff/' : '/admin/';
-  $('#account-admin').hidden = staff || document.body.dataset.inventory !== 'public';
+  const accountsLink = $('#account-admin');
+  if (accountsLink) accountsLink.hidden = staff || document.body.dataset.inventory !== 'public';
   $('#staff-logout').hidden = !staff;
   $('#staff-logout').addEventListener('click', async event => {
     event.currentTarget.disabled = true;

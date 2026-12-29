@@ -975,6 +975,9 @@ class StaticPublisherTest {
                 assertTrue(robots.lines().contains("Disallow: /"))
             }
             assertEquals(mode == "public", output.resolve("staff/login.html").exists())
+            for (suffix in listOf("html", "css", "js")) {
+                assertEquals(mode == "public", output.resolve("admin/platform-admins.$suffix").exists())
+            }
             if (mode == "public") {
                 val staff = Jsoup.parse(output.resolve("staff/dashboard.html").readText())
                 assertEquals(listOf("/staff/traffic.js", "/staff/admin.js", "/staff/agent.js"), staff.select("script[src]").eachAttr("src"))
@@ -1005,7 +1008,7 @@ class StaticPublisherTest {
                     assertEquals(0xffe373, image.getRGB(0, 0) and 0xffffff)
                 }
             }
-            val screens = if (mode == "public") listOf("staff/login.html", "staff/dashboard.html", "admin/accounts.html") else emptyList()
+            val screens = if (mode == "public") listOf("staff/login.html", "staff/dashboard.html", "admin/accounts.html", "admin/platform-admins.html") else emptyList()
             for (screen in screens + "admin/index.html") {
                 val document = Jsoup.parse(output.resolve(screen).readText())
                 assertEquals(touchIcon, document.select("link[rel=apple-touch-icon]").attr("href"))
