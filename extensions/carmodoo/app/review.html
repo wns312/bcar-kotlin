@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>카모두 재고 등록 | 차키캐치</title>
+  <link rel="icon" href="chakey-192.png">
+  <link rel="stylesheet" href="review.css">
+  <script type="module" src="review.js"></script>
+</head>
+<body>
+  <header><div class="wrap bar">
+    <img src="chakey-catch.svg" width="151" alt="차키캐치">
+    <span class="product">상사 전용</span>
+    <span class="spacer"></span>
+    <a class="link" href="review.html#demo" target="_blank" rel="noopener" id="try">예시로 연습하기</a>
+    <span id="demo" hidden>연습 모드 · 실제 전송 없음</span>
+  </div></header>
+  <main class="wrap">
+    <div class="title">
+      <h1>카모두 재고 등록 <img src="key-mini.svg" alt="" width="48"></h1>
+      <ol id="steps">
+        <li>매물 선택</li><li>변경 확인</li><li>처리 결과</li>
+      </ol>
+    </div>
+    <section id="guide" class="panel" hidden>
+      <h2 id="guideTitle">크롬에서 카모두 매물 화면을 열어주세요</h2>
+      <p id="guideText">로그인 후 자사 보유 매물 목록이나 상세 화면에서 차키캐치 확장 프로그램 아이콘을 누르세요.</p>
+      <p>확장 프로그램은 현재 화면만 한 번 읽습니다. 검색 조건을 바꾸거나 다른 페이지를 열어 수집하지 않습니다.</p>
+      <a class="button" href="https://carmodoo.co.kr/" target="_blank" rel="noopener noreferrer">카모두 열기</a>
+      <a class="button main" href="review.html#demo" target="_blank" rel="noopener">예시로 연습하기</a>
+    </section>
+
+    <div id="workspace" hidden>
+      <section class="panel connection">
+        <div><h2 id="shop">상사 계정 연결</h2>
+          <p id="notice" role="status">이 창의 다른 탭에서 상사 로그인 후 연결을 확인하세요.</p></div>
+        <div class="buttons" id="connectActions">
+          <a class="button" href="https://chakeycatch.com/partner/" target="_blank" rel="noopener noreferrer">상사 로그인 ↗</a>
+          <button id="connect">연결 확인</button>
+        </div>
+      </section>
+      <section class="panel inventory">
+        <div class="sectionHead">
+          <div><h2 id="sectionTitle"></h2><p id="subtitle"></p></div>
+          <strong id="count"></strong>
+        </div>
+        <div class="scroll">
+          <table>
+            <caption id="caption">카모두 매물</caption>
+            <thead id="columns"></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <div id="tips">
+          <p id="hint"></p>
+          <label id="consentLabel"><input type="checkbox" id="consent"><span id="agreement"></span></label>
+        </div>
+      </section>
+      <div class="footer">
+        <p id="feedback" role="status" aria-live="polite"></p>
+        <div class="buttons">
+          <button id="back" hidden>선택 수정</button>
+          <button id="next" class="main" disabled>변경 확인</button>
+        </div>
+      </div>
+    </div>
+    <footer>선택하지 않은 재고는 그대로 유지됩니다. 자동 갱신이나 판매 처리는 하지 않습니다.</footer>
+  </main>
+</body>
+</html>

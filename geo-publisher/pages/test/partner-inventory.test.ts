@@ -182,6 +182,11 @@ test("one submitted plate under concurrent requests; a vehicle cannot use two pl
   await approve(await cmd(boss, registration(1002)), 1002);
   const both = await Promise.allSettled([cmd(boss, registration(1010)), cmd(other, registration(1010, "B"))]);
   assert.equal(both.filter((x) => x.status === "fulfilled").length, 1);
+  const shared = await Promise.allSettled([
+    cmd(dealer, registration(1014)),
+    cmd(member("Asecond"), { ...registration(1015), externalId: "item1014", assignedId: "Asecond" }),
+  ]);
+  assert.equal(shared.filter(x => x.status === "fulfilled").length, 1);
   const second = await cmd(other, registration(1011, "B"));
   await assert.rejects(approve(second, 1002, "B")); // same verified identity as A
   assert.equal(await visible(second), null);

@@ -32,13 +32,25 @@ export function plateKey(value: unknown) {
   return key(value.normalize("NFC").replace(/\s/g, ""), /^(?:[가-힣]{2})?[0-9]{2,3}[가-힣][0-9]{4}$/u);
 }
 
+export function directStock(input: Fields) {
+  if (input.confirmed !== true || input.trade !== "direct") reject();
+  return {
+    ownerAgencyKey: key(input.ownerAgencyKey),
+    externalId: key(input.externalId),
+    presentation: key(input.presentation, /^(?=.*[0-9])[가-힣A-Za-z0-9-]{1,48}$/u),
+    plate: plateKey(input.plate),
+    trade: "direct",
+    priceManwon: positive(input.priceManwon, 10000000),
+  };
+}
+
 function parseCommand(input: Fields, validityMs: number) {
   const { requestId, action } = input;
   const base = ["requestId", "action", "listingId", "version"];
   const common = { requestId: key(requestId, uuidPattern), action: key(action) };
   const current = () => ({ ...common, id: key(input.listingId, listingPattern), version: positive(input.version) });
   switch (action) {
-    case "register":
+    case "register": {
       shape(
         input,
         "requestId",
@@ -54,24 +66,22 @@ function parseCommand(input: Fields, validityMs: number) {
         "priceManwon",
         "confirmed",
       );
-      if (input.confirmed !== true || input.trade !== "direct") reject();
+      const { trade, priceManwon, ...identity } = directStock(input);
       return {
         ...common,
         id: null,
         version: 0,
         data: {
           bindingId: key(input.bindingId),
-          ownerAgencyKey: key(input.ownerAgencyKey),
-          externalId: key(input.externalId),
-          presentation: key(input.presentation, /^(?=.*[0-9])[가-힣A-Za-z0-9-]{1,48}$/u),
-          plate: plateKey(input.plate),
+          ...identity,
           regionCode: key(input.regionCode, /^[0-9]{5}$/),
           assignedId: input.assignedId === null ? null : key(input.assignedId),
-          trade: "direct",
-          priceManwon: positive(input.priceManwon, 10000000),
+          trade,
+          priceManwon,
           validityMs: positive(validityMs),
         },
       };
+    }
     case "price":
       shape(input, ...base, "priceManwon");
       return { ...current(), data: { priceManwon: positive(input.priceManwon, 10000000) } };
@@ -142,12 +152,21 @@ export async function inventoryCommand(db: D1Database, session: Session, input: 
   const tenant =
     session.kind === "partner" ? "a.dealership_id" : "(SELECT dealership_id FROM inventory_stock WHERE listing_id=?)";
   const args = session.kind === "partner" ? [] : [id];
+  // The preview can only see assigned rows. Serialize competing registrations
+  // for one active Carmodoo reference, even across dealers with different plates.
+  // A retry still reads its own prior event by fingerprint below.
+  const guard = cmd.id === null ? {
+    sql: `NOT EXISTS (SELECT 1 FROM inventory_stock s JOIN inventory_bindings b ON b.id=s.binding_id
+      WHERE b.source='carmodoo' AND s.binding_id=? AND s.external_id=?
+        AND s.stock_state NOT IN ('sold','returned','withdrawn'))`,
+    args: [cmd.data.bindingId, cmd.data.externalId],
+  } : { sql: "1", args: [] };
   // D1 batch is transactional. Resolve live authority inside the INSERT, including on retries.
   const write = db
     .prepare(
       `INSERT INTO inventory_events(actor_kind,actor_id,dealership_id,request_id,
       fingerprint,listing_id,action,expected_version,data)
-    SELECT ?,a.id,${tenant},?,?,?,?,?,? FROM (${who.sql}) a WHERE 1
+    SELECT ?,a.id,${tenant},?,?,?,?,?,? FROM (${who.sql}) a WHERE ${guard.sql}
     ON CONFLICT(actor_kind,actor_id,request_id) DO NOTHING`,
     )
     .bind(
@@ -160,6 +179,7 @@ export async function inventoryCommand(db: D1Database, session: Session, input: 
       cmd.version,
       JSON.stringify(cmd.data),
       ...who.args,
+      ...guard.args,
     );
   const read = db
     .prepare(
