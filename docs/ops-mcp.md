@@ -108,3 +108,12 @@ curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$MCP_URL"
    미인증 요청과 직원 세션만 있는 요청은 관리자 API에 접근할 수 없어야 한다.
 5. 비활성화 시 운영 Pages에서 설정을 제거하고 재배포한다. 설정이 빠지면 버튼을 숨기고 POST를 거부한다.
    인프라까지 제거할 경우 먼저 전용 키를 폐기한 후 패키지 변수를 null로 되돌리고 Terraform 계획을 검토한다.
+
+### 에이전트별 Langfuse 추적
+
+운영 도우미는 도쿄 리전의 `bcar-admin`, 담당자 도우미는 `bcar-staff` 프로젝트에 기록한다. 프로젝트별 API 키는 서울 SSM Parameter Store에 각각 `/bcar/prod/langfuse/admin`과 `/bcar/prod/langfuse/staff` 이름으로 저장한다. 기본 AWS 관리형 SSM 키를 사용하는 SecureString에 `{"publicKey":"pk-lf-…","secretKey":"sk-lf-…"}` 구조로 등록한다. 각 실행 역할은 자기 파라미터 하나만 읽는다. Terraform과 Pages에는 Langfuse 키를 넣지 않는다.
+
+- 요청당 실행, 분류, 실제 호출 도구 하나를 기록한다. 도구 조회 한 건은 trace 1개와 observation 3개로 4단위이며 도구 호출이 없는 응답은 3단위다. 평가나 Topics 분석 사용량은 별도다.
+- 질문, 답변, 계정 식별자, 차량번호, 작업 ID, 도구 인수와 반환 데이터는 제외한다. 프로젝트 이름이 다르거나 키가 없을 때는 전송을 건너뛴다. 전송 실패 시에도 도우미의 조회 결과는 유지한다.
+- 검증할 때 두 도우미에서 각각 ‘최근 배치 상태’를 조회하고 해당 프로젝트에만 `agent.request`, `classify`, `get_batch_status`가 하나의 trace ID로 수신됐는지 확인한다. 키가 변경되면 캐시 갱신까지 최대 5분이 걸린다.
+- GitHub Actions의 `Verify BCAR agent tracing`을 main에서 수동 실행하면 각 역할의 SecureString 등록 여부, 상태 조회 성공, 수집 API의 전송 승인 여부를 확인한다. 키와 응답 내용은 출력하지 않는다. 둘 중 하나라도 미확인 상태이면 검증은 실패한다.

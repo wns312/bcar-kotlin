@@ -1,0 +1,53 @@
+name: Verify BCAR agent tracing
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: bcar-agent-verification
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: prod
+    steps:
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-northeast-2
+          allowed-account-ids: "313736530215"
+      - name: Check fixed read-only queries and tracing without logging answers or keys
+        shell: python
+        run: |
+          import base64, json, pathlib, subprocess, tempfile
+
+          def aws(*args):
+              result = subprocess.run(["aws", *args, "--output", "json", "--no-cli-pager"],
+                                      capture_output=True, text=True, timeout=55)
+              if result.returncode:
+                  raise SystemExit("AWS check failed for " + args[1])
+              return json.loads(result.stdout)
+
+          complete = True
+          for role in ("admin", "staff"):
+              function = "bcar-prod-" + role + "-agent"
+              path = "/bcar/prod/langfuse/" + role
+              items = aws("ssm", "describe-parameters", "--parameter-filters",
+                          "Key=Name,Option=Equals,Values=" + path,
+                          "--query", "Parameters[].Type")
+              configured = items == ["SecureString"]
+              with tempfile.TemporaryDirectory() as directory:
+                  file = pathlib.Path(directory) / "reply.json"
+                  result = aws("lambda", "invoke", "--function-name", function,
+                               "--payload", json.dumps({"message": "최근 배치 상태"}),
+                               "--cli-binary-format", "raw-in-base64-out",
+                               "--log-type", "Tail", str(file))
+                  ok = (not result.get("FunctionError") and
+                        json.loads(file.read_bytes()).get("source") == "get_batch_status")
+                  accepted = b"Langfuse trace accepted" in base64.b64decode(result["LogResult"])
+                  print(f"{role} SecureString={configured} lookup={ok} trace_accepted={accepted}")
+                  complete &= configured and ok and accepted
+          if not complete:
+              raise SystemExit("Verify both project credentials and Langfuse delivery.")

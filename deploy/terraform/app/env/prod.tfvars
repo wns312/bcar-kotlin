@@ -13,16 +13,16 @@ ops_mcp_callbacks = [
   "https://chatgpt.com/connector/oauth/lM2e_TLqm-KF",
 ]
 
-# wns312/bcar-agent b794e29, Python 3.13 arm64
+# wns312/bcar-agent e3e485d, Python 3.13 arm64, admin Langfuse project
 admin_agent_package = {
   bucket     = "bcar-terraform-state"
-  key        = "artifacts/bcar-agent/a181bdbc07d55702b1bd72203aca11237ccd234dbe2789b08ef53dfb0d9123e8.zip"
-  version_id = "s6gSsR0rr2KlYaNDA0JTEAQWdVKmvq9g"
+  key        = "artifacts/bcar-agent/c264943c89e957fa3fef5bf677375b8b15be3307682f7a71b157aa9aec8ca2cf.zip"
+  version_id = "r9_TpbDIELDFNd2hyibXaID7SApcS.Lr"
 }
 
-# wns312/bcar-agent e8187f7, separate staff graph and handler
+# wns312/bcar-agent e3e485d, separate staff graph, handler and Langfuse project
 staff_agent_package = {
   bucket     = "bcar-terraform-state"
-  key        = "artifacts/bcar-staff-agent/ce1eb61ea8e31cd9afdedd5055b6f3e79d760262d80153d34622110ac09f8de1.zip"
-  version_id = "3esPFbrezKEbCThfrrKr80VC50zVqnRI"
+  key        = "artifacts/bcar-staff-agent/77ed7360a4fedeefdd856a0fde0f8e5b7b50ac2b9e526d939d00f867d590f12a.zip"
+  version_id = "xcCfdKWM5snYGX8jiwSx5pXglb1iOo83"
 }

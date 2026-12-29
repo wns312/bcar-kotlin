@@ -18,6 +18,11 @@ variable "staff_agent_package" {
 }
 
 locals {
+  # SecureString values live outside Terraform and are never loaded into state.
+  agent_trace_parameters = {
+    for portal in keys(local.agents) : portal => "/${var.project_name}/${var.environment}/langfuse/${portal}"
+    if var.environment == "prod"
+  }
   agents = { for portal, config in {
     admin = {
       package       = var.admin_agent_package
@@ -32,6 +37,24 @@ locals {
       role_variable = "STAFF_AGENT_ROLE_ID"
     }
   } : portal => merge(config, { name = "${local.name_prefix}-${portal}-agent" }) if local.ops && config.package != null }
+}
+
+data "aws_caller_identity" "agent_tracing" {
+  count = length(local.agent_trace_parameters) > 0 ? 1 : 0
+}
+
+resource "aws_iam_role_policy" "agent_tracing" {
+  for_each = local.agent_trace_parameters
+  name     = "read-langfuse-project"
+  role     = aws_iam_role.agent[each.key].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "ssm:GetParameter"
+      Resource = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.agent_tracing[0].account_id}:parameter${each.value}"
+    }]
+  })
 }
 
 resource "aws_cloudwatch_log_group" "agent" {
@@ -89,9 +112,14 @@ resource "aws_lambda_function" "agent" {
   timeout           = 35
   memory_size       = 1024
   environment {
-    variables = { OPS_API_ID = aws_apigatewayv2_api.ops[0].id }
+    variables = merge(
+      { OPS_API_ID = aws_apigatewayv2_api.ops[0].id },
+      contains(keys(local.agent_trace_parameters), each.key) ? {
+        LANGFUSE_PARAMETER = local.agent_trace_parameters[each.key]
+      } : {}
+    )
   }
-  depends_on = [aws_iam_role_policy.agent]
+  depends_on = [aws_iam_role_policy.agent, aws_iam_role_policy.agent_tracing]
   tags       = local.tags
 }
 
