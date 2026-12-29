@@ -168,6 +168,27 @@ resource "aws_iam_role_policy" "ops" {
         Resource = "*"
       },
       {
+        Effect = "Allow", Action = "cognito-idp:AdminListGroupsForUser", Resource = aws_cognito_user_pool.ops[0].arn
+      },
+      {
+        Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.ops_cost[0].arn
+      },
+      {
+        Effect   = "Allow", Action = "lambda:GetFunctionConfiguration"
+        Resource = concat([aws_lambda_function.ops_cost[0].arn], [for config in local.agents : "arn:aws:lambda:${var.region}:${data.aws_caller_identity.asset_backfill[0].account_id}:function:${config.name}"])
+      },
+      {
+        Effect   = "Allow", Action = "dynamodb:DescribeTable"
+        Resource = [aws_dynamodb_table.cars.arn, aws_dynamodb_table.asset_references[0].arn]
+      },
+      {
+        Effect = "Allow", Action = "cloudwatch:GetMetricData", Resource = "*"
+      },
+      {
+        Effect   = "Allow", Action = "batch:CancelJob"
+        Resource = "arn:aws:batch:${var.region}:${data.aws_caller_identity.asset_backfill[0].account_id}:job/*"
+      },
+      {
         Effect   = "Allow"
         Action   = ["batch:SubmitJob"]
         Resource = [aws_batch_job_queue.main.arn, aws_batch_job_definition.main.arn]
@@ -181,6 +202,10 @@ resource "aws_iam_role_policy" "ops" {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
         Resource = aws_dynamodb_table.ops_requests[0].arn
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["request#*", "draft-lock", "retry#*"] }
+          Null                      = { "dynamodb:LeadingKeys" = "false" }
+        }
       }
     ]
   })
@@ -225,6 +250,11 @@ resource "aws_lambda_function" "ops" {
       GEO_LOG_GROUP     = aws_cloudwatch_log_group.geo_build[0].name
       GEO_COLLECTION    = aws_codebuild_project.geo_refresh["collection"].name
       GEO_APPROVAL      = aws_codebuild_project.geo_refresh["approval"].name
+      OPS_POOL          = aws_cognito_user_pool.ops[0].id
+      COST_FUNCTION     = aws_lambda_function.ops_cost[0].function_name
+      AGENT_FUNCTIONS   = jsonencode({ for name, config in local.agents : name => config.name })
+      CARS_TABLE        = aws_dynamodb_table.cars.name
+      ASSETS_TABLE      = aws_dynamodb_table.asset_references[0].name
       LOCK_TABLE        = aws_dynamodb_table.ops_requests[0].name
       SCHEDULE_HOURS    = split(" ", var.pipeline_schedule)[1]
     })

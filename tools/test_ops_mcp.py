@@ -104,7 +104,7 @@ class ProtocolTests(unittest.TestCase):
     @patch.object(operations, "call")
     def test_readers_cannot_submit_and_no_batch_overrides(self, call):
         self.assertEqual(5, len(rpc(message("tools/list"))["result"]["tools"]))
-        self.assertEqual(6, len(rpc(message("tools/list"), True)["result"]["tools"]))
+        self.assertEqual(10, len(rpc(message("tools/list"), True)["result"]["tools"]))
         args = dict(request_id=ID, confirm="collect-draft")
         for admin, bad in [(False, args), (True, {}), (True, dict(args, command="other")),
                            (True, dict(args, confirm="sync-upload")), (True, dict(args, request_id="bad"))]:
@@ -424,3 +424,192 @@ class OperationTests(unittest.TestCase):
         with self.assertRaises(operations.Rejected):
             operations.run_draft(ID)
         self.batch.submit_job.assert_not_called()
+
+    def test_preview_is_read_only(self):
+        with patch.object(operations, "check_window"):
+            self.assertTrue(operations.call("preview_draft", {})["eligible_now"])
+            self.db.get_item.return_value = {"Item": {"expires": {"N": "9999999999"}}}
+            with self.assertRaises(operations.Rejected):
+                operations.preview_draft()
+        self.batch.submit_job.assert_not_called()
+        self.db.transact_write_items.assert_not_called()
+
+    @patch.object(operations, "check_window")
+    def test_failed_draft_retry_is_scoped_locked_and_bound(self, _):
+        args = {"request_id": ID, "job_id": ID}
+        with patch.object(operations, "recent") as recent:
+            for job in (JOB, dict(JOB, jobId="other", status="FAILED"), dict(JOB, jobQueue="other", status="FAILED")):
+                recent.return_value = job
+                with self.assertRaises(operations.Rejected):
+                    operations.call("retry_failed_draft", args)
+            self.batch.submit_job.assert_not_called()
+            recent.return_value = dict(JOB, status="FAILED")
+            operations.call("retry_failed_draft", args)
+            self.assertEqual(3, len(self.db.transact_write_items.call_args.kwargs["TransactItems"]))
+            self.db.get_item.return_value = {"Item": {"retryOf": {"S": ID}, "jobId": {"S": ID}}}
+            self.assertTrue(operations.call("retry_failed_draft", args)["replayed"])
+            with self.assertRaises(operations.Rejected):
+                operations.run_draft(ID)
+            self.batch.submit_job.assert_called_once()
+
+    def test_cancel_only_recorded_pending_manual_jobs(self):
+        args = {"request_id": ID, "job_id": ID}
+        with self.assertRaises(operations.Rejected):
+            operations.cancel_queued_draft(args)
+        record = {"jobId": {"S": ID}, "expires": {"N": "9999999999"}}
+        self.db.get_item.return_value = {"Item": record}
+        for job in (dict(JOB, status="RUNNING"), dict(JOB, status="RUNNABLE", jobQueue="foreign"),
+                    dict(JOB, jobName="assign-cars", status="SUBMITTED")):
+            self.batch.describe_jobs.return_value = {"jobs": [job]}
+            with self.assertRaises(operations.Rejected):
+                operations.cancel_queued_draft(args)
+        self.batch.cancel_job.assert_not_called()
+        self.batch.describe_jobs.return_value = {"jobs": [dict(JOB, status="RUNNABLE")]}
+        self.assertTrue(operations.call("cancel_queued_draft", args)["check_status"])
+        record["cancelRequested"] = {"N": "1"}
+        self.assertTrue(operations.cancel_queued_draft(args)["replayed"])
+        self.batch.cancel_job.assert_called_once()
+        self.batch.terminate_job.assert_not_called()
+
+
+@patch.dict(os.environ, ENV, COST_FUNCTION="cost", BILLING_ACCOUNT="local", COST_PROJECT="bcar",
+            CACHE_TABLE="cache", AGENT_FUNCTIONS='{"staff":"staff"}', CARS_TABLE="cars", ASSETS_TABLE="refs")
+class FinanceTests(unittest.TestCase):
+    @patch.object(operations, "call")
+    def test_billing_separate_from_operators(self, call):
+        for privileged in [False, True]:
+            r = rpc(message("tools/call", name="get_cost_summary"), privileged)
+            self.assertIn("error", r)
+        def finance(body):
+            req = event(body)
+            req["requestContext"]["authorizer"]["jwt"]["claims"]["cognito:groups"] = ["billing"]
+            return json.loads(server.handler(req, None)["body"])
+        tools = finance(message("tools/list"))["result"]["tools"]
+        self.assertEqual(server.AGENT_READS | {"get_cost_summary", "get_resource_status"}, {t["name"] for t in tools})
+        self.assertIn("error", finance(message("tools/call", name="get_cost_summary", arguments={"account": "other"})))
+        for name in server.WRITES:
+            for allowed in (False, True):
+                self.assertIn("error", rpc(message("tools/call", name=name, arguments={"request_id": ID}), allowed))
+        call.assert_not_called()
+        call.return_value = {"cached": True}
+        self.assertTrue(finance(message("tools/call", name="get_cost_summary"))["result"]["structuredContent"]["cached"])
+
+    def test_month_boundary_pagination_tag_cache_and_missing_days(self):
+        import billing
+        db, ce = Mock(), Mock()
+        db.get_item.return_value = {}
+        def page(date, amount):
+            return {"ResultsByTime": [{"TimePeriod": {"Start": date}, "Estimated": True, "Groups": [
+                {"Keys": ["AWS Batch"], "Metrics": {"UnblendedCost": {"Unit": "USD", "Amount": amount}}}]}]}
+        ce.get_cost_and_usage.side_effect = [dict(page("2027-01-01", "0.2"), NextPageToken="more"),
+                                            page("2027-01-01", "0.1")]
+        now = int(datetime.fromisoformat("2027-01-01T00:10:00+00:00").timestamp())
+        result = billing.snapshot(db, ce, now)
+        self.assertEqual("0.3", result["current_month"]["total_usd"])
+        self.assertIsNone(result["previous_month"]["total_usd"])
+        self.assertTrue(result["current_month"]["estimated"])
+        params = ce.get_cost_and_usage.call_args.kwargs
+        self.assertEqual({"Start": "2026-12-01", "End": "2027-01-02"}, params["TimePeriod"])
+        self.assertEqual("Project", params["Filter"]["And"][1]["Tags"]["Key"])
+        self.assertEqual("more", params["NextPageToken"])
+        db.get_item.return_value = {"Item": db.put_item.call_args.kwargs["Item"]}
+        self.assertTrue(billing.snapshot(db, ce, now)["cached"])
+        self.assertEqual(2, ce.get_cost_and_usage.call_count)
+
+    def test_no_tag_results_and_partial_responses_never_look_like_zero(self):
+        import billing
+        ce = Mock()
+        ce.get_cost_and_usage.return_value = {"ResultsByTime": []}
+        today = datetime.now().date()
+        self.assertIsNone(billing.query(ce, today, "local", "bcar")["current_month"]["total_usd"])
+        ce.get_cost_and_usage.return_value["NextPageToken"] = "again"
+        with self.assertRaises(ValueError):
+            billing.query(ce, today, "local", "bcar")
+
+    @patch.object(operations, "client")
+    def test_resource_projection(self, client):
+        aws = client.return_value
+        aws.describe_table.return_value = {"Table": {"TableStatus": "ACTIVE", "ItemCount": 2, "TableSizeBytes": 320}}
+        aws.get_metric_data.return_value = {"MetricDataResults": [
+            {"Id": "m0", "StatusCode": "Complete", "Values": [10, 15]},
+            {"Id": "m1", "StatusCode": "PartialData", "Values": [8]}]}
+        aws.get_function_configuration.return_value = {"State": "Active", "Environment": {"k": "hidden"}}
+        result = operations.call("get_resource_status", {})
+        self.assertNotIn("hidden", str(result))
+        self.assertEqual(25, result["tables"]["cars"]["ConsumedReadCapacityUnits"]["sum"])
+        self.assertIsNone(result["tables"]["cars"]["ConsumedWriteCapacityUnits"])
+
+    def test_day_without_cost_groups_prevents_misleading_total(self):
+        import billing
+        ce = Mock()
+        ce.get_cost_and_usage.return_value = {"ResultsByTime": [
+            {"TimePeriod": {"Start": "2027-02-01"}, "Estimated": True, "Groups": []},
+            {"TimePeriod": {"Start": "2027-02-02"}, "Estimated": True, "Groups": [
+                {"Keys": ["AWS Batch"], "Metrics": {"UnblendedCost": {"Unit": "USD", "Amount": "12"}}}]}]}
+        result = billing.query(ce, datetime(2027, 2, 2).date(), "local", "bcar")["current_month"]
+        self.assertEqual(["2027-02-01"], result["missing_dates"])
+        self.assertTrue(result["matched"])
+        self.assertIsNone(result["total_usd"])
+        self.assertEqual("12", result["by_service_usd"]["AWS Batch"])
+
+    def test_concurrent_cost_requests_do_not_fan_out(self):
+        import billing
+        db, ce = Mock(), Mock()
+        db.get_item.return_value = {}
+        db.exceptions.ConditionalCheckFailedException = RuntimeError
+        db.put_item.side_effect = RuntimeError()
+        result = billing.snapshot(db, ce, 1777777777)
+        self.assertEqual("cost_snapshot_busy", result["error"])
+        ce.get_cost_and_usage.assert_not_called()
+
+    @patch.object(operations, "client")
+    def test_cost_function_called_without_parameters_and_internal_failure_hidden(self, client):
+        aws = client.return_value
+        aws.invoke.return_value = {"FunctionError": "internal detail"}
+        with self.assertRaisesRegex(operations.Rejected, "^Cost Explorer unavailable"):
+            operations.cost_summary()
+        aws.invoke.assert_called_once_with(FunctionName="cost", InvocationType="RequestResponse", Payload=b"{}")
+        payload = Mock()
+        payload.read.return_value = b'{"current_month":{},"previous_month":{}}'
+        aws.invoke.return_value = {"Payload": payload}
+        self.assertEqual({}, operations.cost_summary()["current_month"])
+
+    @patch.dict(os.environ, OPS_POOL="pool")
+    @patch.object(operations, "client")
+    @patch.object(operations, "call")
+    def test_current_membership_required_for_overview_and_direct_reads(self, call, client):
+        def read(name):
+            request = event(message("tools/call", name=name))
+            request["requestContext"]["authorizer"]["jwt"]["claims"].update({
+                "sub": "private-subject", "username": "private-login", "cognito:groups": "[billing]"})
+            return json.loads(server.handler(request,None)["body"])
+        def fake(name, args):
+            return {"get_geo_status": {"collection": {"status": "SUCCEEDED"}},
+                    "get_cost_summary": {"current_month": {"daily": [], "reported_usd": "1.5"}},
+                    "get_resource_status": {"tables": {}}}[name]
+        call.side_effect = fake
+        lookup = client.return_value.admin_list_groups_for_user
+        lookup.return_value = {"Groups": []}
+        denied = read("get_geo_status")["result"]["structuredContent"]
+        self.assertNotIn("aws", denied)
+        self.assertNotIn("private-", str(denied))
+        self.assertIn("error", read("get_cost_summary"))
+        call.assert_called_once_with("get_geo_status", {})
+        lookup.return_value = {"Groups": [{"GroupName": "billing"}]}
+        data = read("get_geo_status")["result"]["structuredContent"]
+        self.assertEqual({"reported_usd":"1.5"}, data["aws"]["cost"]["current_month"])
+        self.assertEqual({"tables":{}}, data["aws"]["resources"])
+        self.assertFalse(read("get_cost_summary")["result"]["isError"])
+        lookup.side_effect = RuntimeError("sensitive")
+        self.assertIn("error", read("get_cost_summary"))
+        self.assertNotIn("aws", read("get_geo_status")["result"]["structuredContent"])
+
+    @patch.object(operations, "call")
+    def test_agent_and_operator_overview_do_not_include_financials(self, call):
+        call.return_value = {"approval": None}
+        for agent, billing in ((True,True),(False,False)):
+            r = server.rpc(message("tools/call",name="get_geo_status"), True,agent=agent,billing=billing)
+            data = json.loads(r["body"])["result"]["structuredContent"]
+            self.assertNotIn("aws", data)
+            self.assertEqual(not agent, "access" in data)
+        self.assertEqual(2,call.call_count)
