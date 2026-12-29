@@ -9,7 +9,7 @@
 ## 기본 비활성 경로
 
 - `admin.chakeycatch.com/api/admin/inventory`는 관리자 Access와 활성 마스터·운영 관리자 권한을 검사한다. 초대만 받은 계정은 이 API에서 활성화되지 않는다. 중지된 계정이나 복구 이전의 토큰도 거절한다.
-- `chakeycatch.com/api/partner/inventory`는 내부 인증기가 발급한 소속별 세션을 요구한다. 쓰기는 동일 출처 JSON과 `X-Chakey-Request: partner`를 함께 검사한다. 외부 상사 로그인, 관리 화면 및 크롬 확장 프로그램은 별도 작업이다.
+- `chakeycatch.com/api/partner/inventory`는 내부 인증기가 발급한 소속별 세션을 요구한다. 쓰기는 동일 출처 JSON과 `X-Chakey-Request: partner`를 함께 검사한다. 로그인과 소속 관리는 [상사 전용 화면](dealership-onboarding.md)에서 처리한다. 상사 재고 편집 화면과 크롬 확장 프로그램은 별도 작업이다.
 - 두 경로 모두 기존 사이트의 live 모드와 `GEO_PLATFORM_RBAC=true`, `GEO_INVENTORY_ENABLED=true`가 필요하다. 상사 경로에는 `GEO_PARTNER_ENABLED=true`도 필요하다. 등록 및 재확인에는 `GEO_INVENTORY_VALIDITY_MS`로 양의 정수 유효기간을 정한다. 값이 없거나 잘못된 경우 수명 연장은 차단하고 기존 매물의 판매·반환·중지 처리는 유지한다.
 - 이 설정은 재고 검수용 API만 제어한다. 소비자 검색·상세 공개와 실제 알림 전송은 별도 검증을 마친 뒤 연결한다.
 

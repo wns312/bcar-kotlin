@@ -18,6 +18,9 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   ACCESS_ADMIN_AUD?: string;
+  ACCESS_PARTNER_AUD?: string;
+  GEO_ONBOARDING_ENABLED?: string;
+  GEO_ONBOARDING_RELEASE?: string;
   GEO_ADMIN_RELEASE?: string;
   GEO_PLATFORM_RBAC?: string;
   GEO_PARTNER_ENABLED?: string;

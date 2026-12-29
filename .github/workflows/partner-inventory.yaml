@@ -31,4 +31,5 @@ jobs:
         working-directory: .
       - run: npm ci
       - run: npm run check
+      - run: node --check onboarding/portal.js
       - run: node --test --test-concurrency=1 test/*.test.ts ../../deploy/cloudflare/geo-consultation-sms/worker.test.mjs
