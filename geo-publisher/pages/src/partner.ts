@@ -1,4 +1,5 @@
 import { customerMode, customerOrigin, error, json, type Env } from "./http.ts";
+import { handleInventory } from "./inventory/api.ts";
 import { partnerSession } from "./partner-access.ts";
 
 const recent = 15 * 60 * 1000;
@@ -8,11 +9,20 @@ export async function partner(request: Request, env: Env) {
   if (url.origin !== customerOrigin || env.GEO_PARTNER_ENABLED !== "true" || customerMode(env) !== "live") {
     return error(404, "not_found");
   }
+  const path = url.pathname.slice("/api/partner/".length);
+  if (path === "inventory" && (env.GEO_INVENTORY_ENABLED !== "true" || env.GEO_PLATFORM_RBAC !== "true")) {
+    return error(404, "not_found");
+  }
   const db = env.GEO_DB;
   if (!db) return error(503, "database_unavailable");
   const session = await partnerSession(request, db);
   const { key, role, dealershipId, membershipId, canManage } = session;
-  const path = url.pathname.slice("/api/partner/".length);
+  if (path === "inventory") {
+    if (request.method === "POST" && request.headers.get("X-Chakey-Request") !== "partner") {
+      return error(403, "invalid_origin");
+    }
+    return handleInventory(request, db, { kind: "partner", digest: key }, Number(env.GEO_INVENTORY_VALIDITY_MS));
+  }
 
   // Join the active session again in each query so a concurrent revocation takes effect.
   if (request.method === "GET") {
