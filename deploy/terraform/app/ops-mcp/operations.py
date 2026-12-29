@@ -298,29 +298,31 @@ def ensure_idle(batch):
                 raise Rejected("Pipeline active or queue state uncertain.")
 
 
-def billing_member(claims):
+def billing_groups(claims):
     # Do not wait for token refresh to grant or revoke financial read access.
     # API Gateway has verified this Cognito access token and its issuer.
     username = claims.get("username")
     if not username or not claims.get("sub"):
-        return False
+        return set()
     try:
         page = client("cognito-idp").admin_list_groups_for_user(
             UserPoolId=os.environ["OPS_POOL"], Username=username, Limit=60)
-        return any(group["GroupName"] == "billing" for group in page["Groups"])
+        return {group["GroupName"] for group in page["Groups"]} & {"billing", "billing-account"}
     except Exception as exc:
         print("billing membership unavailable", type(exc).__name__)
-        return False
+        return set()
 
 
-def cost_summary():
+def cost_summary(*, account_view=False):
     result = client("lambda", submit=True).invoke(
-        FunctionName=os.environ["COST_FUNCTION"], InvocationType="RequestResponse", Payload=b"{}")
+        FunctionName=os.environ["COST_FUNCTION"], InvocationType="RequestResponse",
+        Payload=b'{"scope":"account"}' if account_view else b"{}")
     if not result.get("FunctionError"):
         data = json.loads(result["Payload"].read())
         if data.get("error") == "cost_snapshot_busy":
             raise Rejected("Cost snapshot pending. Try again in one minute.")
-        if "current_month" in data and "previous_month" in data:
+        expected = "linked_account" if account_view else "linked_account_project_tag"
+        if data.get("scope") == expected and "current_month" in data and "previous_month" in data:
             return data
     raise Rejected("Cost Explorer unavailable. Check access and cost allocation tags.")
 
@@ -443,6 +445,8 @@ def run_draft(request_id, failed_id=None):
 def call(name, args):
     if name == "get_cost_summary":
         return cost_summary()
+    if name == "get_account_cost_summary":
+        return cost_summary(account_view=True)
     if name == "get_resource_status":
         return resource_status()
     if name == "preview_draft":

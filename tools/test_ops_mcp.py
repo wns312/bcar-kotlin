@@ -475,11 +475,14 @@ class OperationTests(unittest.TestCase):
 @patch.dict(os.environ, ENV, COST_FUNCTION="cost", BILLING_ACCOUNT="local", COST_PROJECT="bcar",
             CACHE_TABLE="cache", AGENT_FUNCTIONS='{"staff":"staff"}', CARS_TABLE="cars", ASSETS_TABLE="refs")
 class FinanceTests(unittest.TestCase):
+    @patch.object(operations, "billing_groups",return_value={"billing"})
     @patch.object(operations, "call")
-    def test_billing_separate_from_operators(self, call):
+    def test_billing_separate_from_operators(self, call, groups):
+        groups.return_value = set()
         for privileged in [False, True]:
             r = rpc(message("tools/call", name="get_cost_summary"), privileged)
             self.assertIn("error", r)
+        groups.return_value = {"billing"}
         def finance(body):
             req = event(body)
             req["requestContext"]["authorizer"]["jwt"]["claims"]["cognito:groups"] = ["billing"]
@@ -501,6 +504,7 @@ class FinanceTests(unittest.TestCase):
         def page(date, amount):
             return {"ResultsByTime": [{"TimePeriod": {"Start": date}, "Estimated": True, "Groups": [
                 {"Keys": ["AWS Batch"], "Metrics": {"UnblendedCost": {"Unit": "USD", "Amount": amount}}}]}]}
+        ce.list_cost_allocation_tags.return_value = {"CostAllocationTags":[]}
         ce.get_cost_and_usage.side_effect = [dict(page("2027-01-01", "0.2"), NextPageToken="more"),
                                             page("2027-01-01", "0.1")]
         now = int(datetime.fromisoformat("2027-01-01T00:10:00+00:00").timestamp())
@@ -570,7 +574,7 @@ class FinanceTests(unittest.TestCase):
             operations.cost_summary()
         aws.invoke.assert_called_once_with(FunctionName="cost", InvocationType="RequestResponse", Payload=b"{}")
         payload = Mock()
-        payload.read.return_value = b'{"current_month":{},"previous_month":{}}'
+        payload.read.return_value = b'{"scope":"linked_account_project_tag","current_month":{},"previous_month":{}}'
         aws.invoke.return_value = {"Payload": payload}
         self.assertEqual({}, operations.cost_summary()["current_month"])
 
@@ -613,3 +617,50 @@ class FinanceTests(unittest.TestCase):
             self.assertNotIn("aws", data)
             self.assertEqual(not agent, "access" in data)
         self.assertEqual(2,call.call_count)
+
+    @patch.object(operations, "call")
+    def test_account_view_requires_both_live_groups_including_in_overview(self, call):
+        call.side_effect = lambda name,args: {"name": name}
+        for billing, account, agent, permitted in ((False,True,False,False),(True,False,False,False),
+                                                    (True,True,True,False),(True,True,False,True)):
+            def send(name):
+                response = server.rpc(message("tools/call", name=name), True, billing=billing,
+                                      account_view=account, agent=agent)
+                return json.loads(response["body"])
+            self.assertEqual(permitted, "result" in send("get_account_cost_summary"))
+            overview = send("get_geo_status")["result"]["structuredContent"]
+            self.assertEqual(permitted, "account_cost" in overview.get("aws", {}))
+        self.assertIn("error", json.loads(server.rpc(message("tools/call", name="get_account_cost_summary",
+                      arguments={"account":"other"}), True, billing=True, account_view=True)["body"]))
+
+    def test_account_snapshot_separate_cache_and_no_cross_account_filter(self):
+        import billing
+        db, ce = Mock(), Mock()
+        db.get_item.return_value = {}
+        ce.get_cost_and_usage.return_value = {"ResultsByTime": []}
+        ce.list_cost_allocation_tags.return_value = {"CostAllocationTags":[{"TagKey":"Project","Status":"Inactive"}]}
+        project = billing.snapshot(db,ce,1777777777)
+        project_key = db.get_item.call_args.kwargs["Key"]
+        self.assertEqual("Inactive", project["project_tag_status"])
+        account = billing.snapshot(db,ce,1777777777,account_view=True)
+        self.assertNotEqual(project_key,db.get_item.call_args.kwargs["Key"])
+        self.assertEqual("linked_account",account["scope"])
+        self.assertEqual({"Dimensions":{"Key":"LINKED_ACCOUNT","Values":["local"]}},
+                         ce.get_cost_and_usage.call_args.kwargs["Filter"])
+        ce.list_cost_allocation_tags.assert_called_once_with(TagKeys=["Project"])
+        self.assertEqual("invalid_scope",billing.handler({"account":"other"},None)["error"])
+        with patch.dict(os.environ,COST_PROJECT=""):
+            with self.assertRaises(ValueError):
+                billing.snapshot(db,ce,1777777777)
+        ce.list_cost_allocation_tags.side_effect = RuntimeError("hidden")
+        self.assertEqual("unknown",billing.project_tag_status(ce))
+
+    @patch.object(operations, "client")
+    def test_reject_wrong_projection_during_rolling_updates(self, client):
+        payload = Mock()
+        client.return_value.invoke.return_value = {"Payload":payload}
+        payload.read.return_value = b'{"scope":"linked_account","current_month":{},"previous_month":{}}'
+        with self.assertRaises(operations.Rejected):
+            operations.cost_summary()
+        self.assertEqual("linked_account",operations.call("get_account_cost_summary",{})["scope"])
+        self.assertEqual(b'{"scope":"account"}',client.return_value.invoke.call_args.kwargs["Payload"])
