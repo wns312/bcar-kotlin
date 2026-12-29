@@ -41,9 +41,25 @@
 
 정기 실행 50분 전부터 15분 후까지와 파이프라인 실행 중에는 제출을 막는다. MCP 요청 간에는 DynamoDB 조건부 쓰기로 15분 동안 중복 제출을 차단한다. 같은 요청은 최소 24시간 동안 이전 작업 ID를 반환한다. 제출 응답이 끊기면 같은 ID로 조회하고 최근 배치 상태부터 확인한다. 다른 시스템이 직접 제출한 작업과의 동시성까지 잠그지는 않는다.
 
+## 비용·운영 도구 (1.2)
+
+새 그룹에 사용자를 자동 등록하지 않는다. 기존 OAuth 범위는 그대로 두고 Cognito 그룹을 확인한다. 배포와 그룹 반영 후 새 액세스 토큰으로 도구 목록을 갱신한다. AWS Core 세션이 만료돼도 전용 MCP 인증이 유효하면 사용할 수 있다. 두 IAM 도우미 경로에는 아래 기능을 노출하지 않는다.
+
+| 도구 | 그룹 | 사용 범위 |
+|---|---|---|
+| `get_cost_summary` | billing | 인자 없음. 이번 달과 지난달 일별·서비스별 UnblendedCost(USD), UTC 기간 끝은 미포함. estimated, missing_dates, matched, cached, queried_at 구분 |
+| `get_resource_status` | operators | 차량·자료 참조 두 테이블의 대략적 크기와 항목 수, 최근 완료된 UTC 24시간의 기본 테이블 소비 용량과 제한 이벤트 합계·관측 수, 비용 및 도우미 Lambda 상태. 누락은 null이며 인덱스·전체 비용은 별도 |
+| `preview_draft` | operators | 시간대·쿨다운·실행 충돌 확인. 슬롯을 예약하지 않으며 제출 직전에 다시 검사한다 |
+| `retry_failed_draft` | operators | 최신 실패한 목록 job_id, 새 request_id와 confirm=retry-failed-draft. 원하는 대상을 확인하고 명시적으로 승인한 경우에만 단독 목록 수집으로 새로 실행한다. 원본 명령·환경·연결 작업을 복사하지 않는다 |
+| `cancel_queued_draft` | operators | MCP 제출 당시 request_id와 반환된 job_id 두 개 및 confirm=cancel-queued-draft. 24시간 안에 SUBMITTED/PENDING/RUNNABLE 작업만 취소 요청한다. 시작과 경합할 수 있어 취소 여부는 get_batch_status로 확인한다 |
+
+비용 조회는 전용 Lambda가 us-east-1 Cost Explorer를 호출한다. AWS에서 Cost Explorer와 Project 비용 할당 태그를 활성화하고 BCAR 태그 적용 범위를 검토한다. 기본 `ops_cost_scope = "project"`는 배포 계정과 Project 태그를 모두 거른다. 공통비·미태깅 사용량은 빠지며, 태그 결과가 없다고 무비용인 것은 아니다. `account`는 해당 계정 전체를 공개하므로 별도 승인하고 적용한다. 청구 데이터는 지연되며 조회 시각은 원천의 최종 정산 시각이 아니다. 당일 최초 요청에만 두 달을 함께 조회한다. 캐시 작성 중에는 잠시 대기 후 재조회한다. 미완료 페이지나 다른 통화가 반환되면 집계를 거부한다. API 요청은 페이지당 과금될 수 있다.
+
+실행 도구는 주체·작업·요청 ID를 기록한다. 재실행과 취소 응답이 끊기면 중복 제출하지 말고 같은 ID와 상태 조회로 확인한다. 실패한 요청도 잠금이 남을 수 있다. 운영에서 시험 목적으로 호출하지 않는다. 실행 중 작업 강제 종료, 광고 배치 재시도, 임의 AWS 명령은 제공하지 않는다.
+
 ## 배포와 확인
 
-`deploy/terraform/app`에서 기존 Terraform 경로로 관리한다. 운영에서만 `ops_mcp_enabled`를 켠다. 인증 없는 POST는 401이어야 하고 보호 리소스 메타데이터는 두 경로 모두 200이어야 한다. 읽기 계정은 도구 5개, 운영자는 6개를 확인한다. 테스트를 목적으로 운영 배치를 실행하지 않는다.
+`deploy/terraform/app`에서 기존 Terraform 경로로 관리한다. 운영에서만 `ops_mcp_enabled`를 켠다. 인증 없는 POST는 401이어야 하고 보호 리소스 메타데이터는 두 경로 모두 200이어야 한다. 조회 전용은 5개, billing만 추가하면 6개, operators만 추가하면 10개, 두 그룹 모두 있으면 11개를 확인한다. 테스트를 목적으로 운영 배치를 실행하지 않는다.
 
 ```bash
 python3 -m unittest discover -s tools -p test_ops_mcp.py

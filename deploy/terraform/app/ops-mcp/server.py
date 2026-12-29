@@ -13,7 +13,7 @@ SCOPE = "bcar/ops"
 
 
 def tool(name, description, properties=None, required=None):
-    read = name != "run_batch"
+    read = name not in WRITES
     return {
         "name": name, "description": description,
         "inputSchema": {"type": "object", "properties": properties or {}, "required": required or [],
@@ -24,7 +24,20 @@ def tool(name, description, properties=None, required=None):
     }
 
 
+WRITES = {"run_batch", "retry_failed_draft", "cancel_queued_draft"}
+OPERATOR_READS = {"get_resource_status", "preview_draft"}
+BILLING_READS = {"get_cost_summary"}
+
 TOOLS = [
+    tool("get_cost_summary", "이번 달과 지난달 UTC 기준 일별·서비스별 AWS 비용. 청구 범위와 추정 여부, 누락 날짜를 확인하세요."),
+    tool("get_resource_status", "BCAR DynamoDB 용량·최근 24시간 사용량과 운영 Lambda 배포 상태."),
+    tool("preview_draft", "목록 수집 1회 실행 전 정기 일정·큐·중복 제출 제한 확인. 실행하지 않습니다."),
+    tool("retry_failed_draft", "명시적 승인 후 가장 최근에 실패한 목록 수집만 새 단독 작업으로 실행. 상세·광고 연결 없음.",
+         {"request_id": ID, "job_id": ID, "confirm": {"type": "string", "enum": ["retry-failed-draft"]}},
+         ["request_id", "job_id", "confirm"]),
+    tool("cancel_queued_draft", "명시적 승인 후 MCP로 제출한 대기 중 목록 수집만 취소. 제출 당시 request_id와 job_id 필요.",
+         {"request_id": ID, "job_id": ID, "confirm": {"type": "string", "enum": ["cancel-queued-draft"]}},
+         ["request_id", "job_id", "confirm"]),
     tool("get_batch_status", "최근 BCAR 배치 상태. 작업 ID 또는 종류 하나만 지정. 기본은 차량 목록.",
          {"job_id": ID, "kind": {"type": "string", "enum": list(operations.KINDS)}}),
     tool("get_batch_logs", "배치 실행별 오류 유형과 처리량 요약. 실패 시 민감한 값을 제외한 오류 발췌 포함.", {"job_id": ID}, ["job_id"]),
@@ -60,7 +73,7 @@ AGENT_READS = {"get_batch_status", "get_batch_logs", "get_batch_error_logs", "ge
 AGENT_ROLES = {"POST /agent/mcp": "AGENT_ROLE_ID", "POST /staff-agent/mcp": "STAFF_AGENT_ROLE_ID"}
 
 
-def rpc(message, operator, agent=False):
+def rpc(message, operator, agent=False, billing=False, actor=None):
     if not isinstance(message, dict):
         message = {}
     rid, method, params = message.get("id"), message.get("method"), message.get("params", {})
@@ -81,14 +94,17 @@ def rpc(message, operator, agent=False):
         version = params.get("protocolVersion")
         return send(result={"protocolVersion": version if version in VERSIONS else VERSIONS[0],
                             "capabilities": {"tools": {"listChanged": False}},
-                            "serverInfo": {"name": "bcar-ops", "version": "1.1.0"}})
+                            "serverInfo": {"name": "bcar-ops", "version": "1.2.0"}})
     if method == "ping":
         return send(result={})
     if method in ("resources/list", "resources/templates/list", "prompts/list"):
         return send(result={("resourceTemplates" if "templates" in method else method.split("/")[0]): []})
-    allowed = [t for t in TOOLS if operator or t["name"] != "run_batch"]
-    if agent:
-        allowed = [t for t in allowed if t["name"] in AGENT_READS]
+    names = AGENT_READS.copy()
+    if not agent and operator:
+        names.update(WRITES | OPERATOR_READS)
+    if not agent and billing:
+        names.update(BILLING_READS)
+    allowed = [t for t in TOOLS if t["name"] in names]
     if method == "tools/list":
         return send(result={"tools": allowed})
     if method != "tools/call":
@@ -97,8 +113,13 @@ def rpc(message, operator, agent=False):
     spec = next((t for t in allowed if t["name"] == name), None)
     if not spec or not valid(spec["inputSchema"], args):
         return error(-32602, "Unknown tool or invalid parameters")
+    if name in WRITES:
+        print(json.dumps({"action": name, "subject": actor, "request": args["request_id"],
+                          "target": args.get("job_id")}))
     try:
         data = operations.call(name, args)
+        if name in WRITES:
+            print(json.dumps({"action": name, "request": args["request_id"], "job": data.get("job_id")}))
         print("tool", name, "ok")
         return send(result={"content": [{"type": "text", "text": json.dumps(data)}],
                             "structuredContent": data, "isError": False})
@@ -149,4 +170,6 @@ def handler(event, context):
     groups = claims.get("cognito:groups", "")
     if isinstance(groups, str):
         groups = re.split(r"[,\s]+", groups.strip("[]"))
-    return rpc(message, "operators" in groups, agent=agent)
+    if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
+        return response(403)
+    return rpc(message, "operators" in groups, agent=agent, billing="billing" in groups, actor=claims.get("sub"))

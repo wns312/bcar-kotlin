@@ -1,4 +1,5 @@
 """Allowlisted BCAR operations. No caller-supplied AWS names or log messages."""
+import json
 import os
 import health
 import re
@@ -107,7 +108,7 @@ def client(service, *, submit=False):
     import boto3
     from botocore.config import Config
     return boto3.client(service, config=Config(
-        connect_timeout=2, read_timeout=4, retries={"total_max_attempts": 1 if submit else 2},
+        connect_timeout=2, read_timeout=20 if service == "lambda" and submit else 4, retries={"total_max_attempts": 1 if submit else 2},
     ))
 
 
@@ -297,31 +298,122 @@ def ensure_idle(batch):
                 raise Rejected("Pipeline active or queue state uncertain.")
 
 
-def run_draft(request_id):
+def cost_summary():
+    result = client("lambda", submit=True).invoke(
+        FunctionName=os.environ["COST_FUNCTION"], InvocationType="RequestResponse", Payload=b"{}")
+    if not result.get("FunctionError"):
+        data = json.loads(result["Payload"].read())
+        if data.get("error") == "cost_snapshot_busy":
+            raise Rejected("Cost snapshot pending. Try again in one minute.")
+        if "current_month" in data and "previous_month" in data:
+            return data
+    raise Rejected("Cost Explorer unavailable. Check access and cost allocation tags.")
+
+
+def resource_status():
+    db = client("dynamodb")
+    end = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    start = end - timedelta(days=1)
+    tables, metrics, fields = {}, [], {}
+    for alias in ("cars", "assets"):
+        table = os.environ[alias.upper() + "_TABLE"]
+        meta = db.describe_table(TableName=table)["Table"]
+        tables[alias] = {"state": meta["TableStatus"], "bytes_approx": meta["TableSizeBytes"],
+                         "items_approx": meta["ItemCount"]}
+        for name in ("ConsumedReadCapacityUnits", "ConsumedWriteCapacityUnits", "ReadThrottleEvents", "WriteThrottleEvents"):
+            mid = f"m{len(metrics)}"
+            fields[mid] = alias, name
+            tables[alias][name] = None
+            metrics.append({"Id": mid, "MetricStat": {"Metric": {
+                "Namespace": "AWS/DynamoDB", "MetricName": name,
+                "Dimensions": [{"Name": "TableName", "Value": table}]}, "Period": 3600, "Stat": "Sum"}})
+    usage = client("cloudwatch").get_metric_data(MetricDataQueries=metrics, StartTime=start, EndTime=end)
+    for row in usage["MetricDataResults"]:
+        alias, name = fields[row["Id"]]
+        if row["StatusCode"] == "Complete" and row["Values"] and not usage.get("NextToken"):
+            tables[alias][name] = {"sum": sum(row["Values"]), "samples": len(row["Values"])}
+    functions = {"billing": os.environ["COST_FUNCTION"], **json.loads(os.environ["AGENT_FUNCTIONS"])}
+    deployed = {}
+    service = client("lambda")
+    for alias, name in functions.items():
+        config = service.get_function_configuration(FunctionName=name)
+        deployed[alias] = {k: config.get(k) for k in ("Runtime", "State", "LastModified", "LastUpdateStatus", "Version")}
+    return {"start": start.isoformat(), "end_exclusive": end.isoformat(), "tables": tables, "functions": deployed}
+
+
+def preview_draft():
+    now = int(time.time())
+    check_window(now)
+    lock = client("dynamodb").get_item(TableName=os.environ["LOCK_TABLE"], Key={"id": {"S": "draft-lock"}},
+                                       ConsistentRead=True).get("Item")
+    if lock and int(lock["expires"]["N"]) >= now:
+        raise Rejected("Draft cooldown in progress.")
+    ensure_idle(client("batch"))
+    return {"eligible_now": True, "kind": "collect-draft", "next": False, "may_deactivate": True,
+            "checked_at": timestamp(now * 1000)}
+
+
+def cancel_queued_draft(args):
+    db = client("dynamodb")
+    key = {"id": {"S": "request#" + args["request_id"]}}
+    table = os.environ["LOCK_TABLE"]
+    prior = db.get_item(TableName=table, Key=key, ConsistentRead=True).get("Item", {})
+    job_id = args["job_id"]
+    if prior.get("jobId", {}).get("S") != job_id or int(prior["expires"]["N"]) <= int(time.time()):
+        raise Rejected("No matching recent manual submission.")
+    if "cancelRequested" in prior:
+        return {"job_id": job_id, "replayed": True, "check_status": True}
+    job = describe(client("batch"), job_id)
+    if (kind_of(job) != "collect-draft" or job["jobId"] != job_id
+            or job["status"] not in ("SUBMITTED", "PENDING", "RUNNABLE")):
+        raise Rejected("Only queued manual draft jobs can be cancelled.")
+    try:
+        db.update_item(TableName=table, Key=key, UpdateExpression="SET cancelRequested = :now",
+                       ConditionExpression="jobId = :j AND attribute_not_exists(cancelRequested) AND #ttl > :now",
+                       ExpressionAttributeNames={"#ttl": "expires"},
+                       ExpressionAttributeValues={":now": {"N": str(int(time.time()))}, ":j": {"S": job_id}})
+    except db.exceptions.ConditionalCheckFailedException as exc:
+        raise Rejected("Cancellation already requested or expired. Check get_batch_status.") from exc
+    # CancelJob cannot terminate a job that started between our check and this call.
+    client("batch", submit=True).cancel_job(jobId=job_id, reason="BCAR operator cancelled queued manual draft")
+    return {"job_id": job_id, "replayed": False, "check_status": True}
+
+
+def run_draft(request_id, failed_id=None):
     # Hold the lock even after an ambiguous SubmitJob timeout. AWS Batch has no client token.
     db = client("dynamodb")
     table = os.environ["LOCK_TABLE"]
     key = {"id": {"S": "request#" + request_id}}
     prior = db.get_item(TableName=table, Key=key, ConsistentRead=True).get("Item")
     if prior:
+        if prior.get("retryOf", {}).get("S") != failed_id:
+            raise Rejected("Request ID already bound to another operation.")
         if "jobId" not in prior:
             raise Rejected("Submission pending or uncertain. Check get_batch_status.")
         return {"job_id": prior["jobId"]["S"], "replayed": True}
     now = int(time.time())
     check_window(now)
-    ensure_idle(client("batch"))
+    batch = client("batch")
+    if failed_id:
+        latest = recent(batch, "collect-draft")
+        if latest["jobId"] != failed_id or latest["status"] != "FAILED" or kind_of(latest) != "collect-draft":
+            raise Rejected("Only the latest failed draft can be retried.")
+    ensure_idle(batch)
 
     def claim(identifier, seconds):
         return {"Put": {
             "TableName": table, "Item": {**identifier, "expires": {"N": str(now + seconds)}},
-            "ConditionExpression": "attribute_not_exists(id) OR expires < :now",
+            "ConditionExpression": "attribute_not_exists(id) OR #ttl < :now",
+            "ExpressionAttributeNames": {"#ttl": "expires"},
             "ExpressionAttributeValues": {":now": {"N": str(now)}},
         }}
 
     try:
-        db.transact_write_items(TransactItems=[
-            claim(key, 86400), claim({"id": {"S": "draft-lock"}}, 900),
-        ])
+        claims = [claim(key, 86400), claim({"id": {"S": "draft-lock"}}, 900)]
+        if failed_id:
+            claims[0]["Put"]["Item"]["retryOf"] = {"S": failed_id}
+            claims.append(claim({"id": {"S": "retry#" + failed_id}}, 86400))
+        db.transact_write_items(TransactItems=claims)
     except db.exceptions.TransactionCanceledException as exc:
         raise Rejected("Duplicate submission or cooldown. Check get_batch_status.") from exc
     job = client("batch", submit=True).submit_job(
@@ -334,6 +426,16 @@ def run_draft(request_id):
 
 
 def call(name, args):
+    if name == "get_cost_summary":
+        return cost_summary()
+    if name == "get_resource_status":
+        return resource_status()
+    if name == "preview_draft":
+        return preview_draft()
+    if name == "retry_failed_draft":
+        return run_draft(args["request_id"], args["job_id"])
+    if name == "cancel_queued_draft":
+        return cancel_queued_draft(args)
     if name == "run_batch":
         return run_draft(args["request_id"])
     if name == "get_geo_status":
