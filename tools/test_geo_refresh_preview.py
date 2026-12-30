@@ -8,8 +8,10 @@ import unittest
 from botocore.exceptions import ClientError, SSLError
 from unittest.mock import patch
 
-from geo_preview_release import POINTER, PREFIX, immutable, publish
-from geo_refresh_preview import active_inventory, prepare_catalog, photo_list_hash, scan_live_inventory
+from geo_preview_release import (
+    PHOTO_EXCLUSIONS, POINTER, PREFIX, current_release, fingerprint, immutable, publish, released_json,
+)
+from geo_refresh_preview import active_inventory, main, prepare_catalog, photo_list_hash, scan_live_inventory
 
 
 def car(number, listing):
@@ -65,6 +67,7 @@ class Bucket:
     def head_object(self, Key, **_):
         if Key not in self.objects:
             raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+        return {"ContentLength": len(self.objects[Key])}
 
     def put_object(self, Key, Body, IfMatch=None, IfNoneMatch=None, **_):
         if self.reject and Key != POINTER:
@@ -77,6 +80,106 @@ class Bucket:
 
 
 class RefreshTest(unittest.TestCase):
+    def test_only_new_bodies_are_written_even_after_a_rollback_or_rename(self):
+        bucket = Bucket()
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            bucket, "put_object", wraps=bucket.put_object,
+        ) as put:
+            site = Path(directory)
+            home = site / "index.html"
+            home.write_text("first")
+            (site / "alias.html").write_text("first")
+            first = f"{PREFIX}/objects/{fingerprint(b'first', 'text/html; charset=utf-8')}"
+            self.assertTrue(publish(bucket, "private", site))
+            self.assertEqual(1, sum(call.kwargs["Key"] == first for call in put.call_args_list))
+            put.reset_mock()
+            with patch.object(bucket, "head_object", wraps=bucket.head_object) as head:
+                self.assertFalse(publish(bucket, "private", site))
+                head.assert_not_called()
+            put.assert_not_called()
+            home.write_text("second")
+            self.assertTrue(publish(bucket, "private", site))
+            self.assertEqual(3, put.call_count)  # One body, one route partition and the pointer.
+            put.reset_mock()
+            home.write_text("first")
+            self.assertTrue(publish(bucket, "private", site))
+            self.assertEqual([POINTER], [call.kwargs["Key"] for call in put.call_args_list])
+            put.reset_mock()
+            home.rename(site / "renamed.html")
+            self.assertTrue(publish(bucket, "private", site))
+            self.assertNotIn(first, [call.kwargs["Key"] for call in put.call_args_list])
+            self.assertEqual({"renamed.html", "alias.html"}, set(current_release(bucket, "private").routes))
+
+    def test_head_failure_or_size_conflict_never_causes_a_blind_write(self):
+        bucket = Bucket()
+        value = immutable(bucket, "private", b"original", "text/plain")
+        bucket.objects[f"{PREFIX}/objects/{value}"] = b"bad"
+        with patch.object(bucket, "put_object") as put:
+            with self.assertRaisesRegex(ValueError, "size differs"):
+                immutable(bucket, "private", b"original", "text/plain")
+            denied = ClientError({"Error": {"Code": "403"}}, "HeadObject")
+            with patch.object(bucket, "head_object", side_effect=denied), self.assertRaises(ClientError):
+                immutable(bucket, "private", b"new", "text/plain")
+            put.assert_not_called()
+
+    def test_condition_still_protects_against_a_concurrent_upload_after_head(self):
+        bucket = Bucket()
+        value = immutable(bucket, "private", b"data", "text/plain")
+        missing = ClientError({"Error": {"Code": "404"}}, "HeadObject")
+        with patch.object(bucket, "head_object", side_effect=missing), patch.object(
+            bucket, "put_object", wraps=bucket.put_object,
+        ) as put:
+            self.assertEqual(value, immutable(bucket, "private", b"data", "text/plain"))
+            self.assertEqual("*", put.call_args.kwargs["IfNoneMatch"])
+
+    def test_preview_review_changes_skip_render_but_filtered_photo_changes_do_not(self):
+        bucket = Bucket()
+        key = ("thebestcar:111", "test-a")
+        vehicle = car(key[1], "111")
+        photos = Photos().query({":listing": key[0]})["Items"]
+        inventory = ({key: vehicle}, {}, {key: photos}, {})
+
+        def refresh():
+            main(["--publish"], load_inventory=lambda *_: inventory)
+            return current_release(bucket, "private")
+
+        def render(command, **_):
+            site = Path(command[-1].split('"')[-2])
+            site.mkdir()
+            (site / "index.html").write_text("preview")
+
+        def block_photo(listings, *_, **__):
+            listings[0]["photos"] = []
+            return {"pending": 0}, [{"listingId": listings[0]["publicId"], "excluded": 1, "total": 1}]
+
+        with (
+            patch("geo_refresh_preview.connect_storage", return_value=(None, None, bucket, "private")),
+            patch("geo_refresh_preview.review_gallery", return_value=({"pending": 1}, [])) as review,
+            patch("geo_refresh_preview.stage_reused_reports") as stage,
+            patch("geo_refresh_preview.subprocess.run", side_effect=render) as run,
+            patch.object(bucket, "put_object", wraps=bucket.put_object) as put,
+        ):
+            first = refresh()
+            put.reset_mock()
+            self.assertEqual(first, refresh())
+            put.assert_not_called()
+            review.return_value = ({"pending": 0}, [])
+            updated = refresh()
+            self.assertEqual(3, put.call_count)
+            self.assertEqual({PHOTO_EXCLUSIONS}, {k for k in updated.routes if updated.routes[k] != first.routes[k]})
+            self.assertEqual(0, released_json(bucket, "private", updated, PHOTO_EXCLUSIONS)["pending"])
+            self.assertEqual(first.pointer["entrypoints"], updated.pointer["entrypoints"])
+            vehicle["detail"]["sourceKey"] = "carmodoo:other"
+            moved = refresh()
+            self.assertEqual({"carmodoo:other"}, set(moved.pointer["approvalReview"]))
+            self.assertEqual(updated.routes, moved.routes)
+            run.assert_called_once()
+            stage.assert_called_once()
+            review.side_effect = block_photo
+            self.assertEqual({}, refresh().pointer["approvalReview"])
+            self.assertEqual(2, run.call_count)
+            self.assertEqual(2, stage.call_count)
+
     def test_live_scan_separates_pause_from_assets_and_excludes_drafts(self):
         current = car("private", "121")
         draft = car("broken-\ufffd", "123")
@@ -127,10 +230,6 @@ class RefreshTest(unittest.TestCase):
                 super().__init__()
                 self.parts = {}
                 self.attempts = 0
-
-            def head_object(self, Key, **options):
-                super().head_object(Key, **options)
-                return {"ContentLength": len(self.objects[Key])}
 
             def create_multipart_upload(self, **_):
                 return {"UploadId": "upload"}

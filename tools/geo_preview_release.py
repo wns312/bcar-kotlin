@@ -7,6 +7,7 @@ import json
 import mimetypes
 import os
 import re
+from threading import Lock
 from time import sleep, time
 
 from botocore.exceptions import ClientError, ConnectionClosedError, EndpointConnectionError, ReadTimeoutError, SSLError
@@ -14,6 +15,7 @@ from botocore.exceptions import ClientError, ConnectionClosedError, EndpointConn
 PREFIX = "geo-preview/inventory"
 POINTER = f"{PREFIX}/current.json"
 ID_KEY = f"{PREFIX}/id-key"
+PHOTO_EXCLUSIONS = "_geo-photo-exclusions.json"
 MISSING = {"404", "NotFound", "NoSuchKey"}
 PRECONDITION_FAILED = {"412", "PreconditionFailed"}
 PART_SIZE = 8 * 1024 * 1024
@@ -121,8 +123,6 @@ def object_exists(client, bucket, key, size):
 
 
 def put_large_object(client, bucket, key, data, content_type):
-    if object_exists(client, bucket, key, len(data)):
-        return
     upload = client.create_multipart_upload(Bucket=bucket, Key=key, ContentType=content_type)["UploadId"]
     parts = []
     completed = False
@@ -150,6 +150,10 @@ def put_large_object(client, bucket, key, data, content_type):
 def immutable(client, bucket, data, content_type, *, prefix=PREFIX):
     value = fingerprint(data, content_type)
     key = f"{prefix}/objects/{value}"
+    # A conditional PUT of an existing object is billable even on HTTP 412.
+    # HEAD also finds files from older releases and partial uploads of a failed build.
+    if object_exists(client, bucket, key, len(data)):
+        return value
     if len(data) > PART_SIZE:
         put_large_object(client, bucket, key, data, content_type)
         return value
@@ -161,6 +165,22 @@ def immutable(client, bucket, data, content_type, *, prefix=PREFIX):
         if error.response["Error"]["Code"] not in PRECONDITION_FAILED:
             raise
     return value
+
+
+def update_preview_review(client, bucket, previous, approval_review, photo_exclusions):
+    """Update only review metadata when the filtered preview and report inputs are identical."""
+    pointer = dict(previous.pointer, approvalReview=approval_review)
+    data = json_bytes(photo_exclusions)
+    if previous.routes.get(PHOTO_EXCLUSIONS) != fingerprint(data, "application/json"):
+        partition = digest(PHOTO_EXCLUSIONS.encode())[:2]
+        routes = {
+            name: value for name, value in previous.routes.items()
+            if digest(name.encode())[:2] == partition
+        }
+        routes[PHOTO_EXCLUSIONS] = immutable(client, bucket, data, "application/json")
+        pointer["routes"] = dict(previous.pointer["routes"])
+        pointer["routes"][partition] = immutable(client, bucket, json_bytes(routes), "application/json")
+    return switch_release(client, bucket, PREFIX, previous, pointer, None)
 
 
 def listing_history(client, bucket, prefix, previous, buckets, pool):
@@ -202,6 +222,8 @@ def publish(
     files = sorted(path for path in site.rglob("*") if path.is_file() and path.name != "_routes.json")
 
     total = len(files) + derived_count
+    scheduled = set()
+    scheduled_lock = Lock()
 
     def store_file(name, data, content_type):
         value = fingerprint(data, content_type)
@@ -209,7 +231,14 @@ def publish(
             return value
         # Both releases serve a pinned ZIP viewer from the same immutable object store.
         shared_view = name.startswith("reports/") and name.endswith("/index.html")
-        return immutable(client, bucket, data, content_type, prefix=PREFIX if shared_view else prefix)
+        target = PREFIX if shared_view else prefix
+        # All file futures must succeed before the pointer can move. Let just
+        # one worker upload each distinct body, even for concurrent aliases.
+        with scheduled_lock:
+            if (target, value) in scheduled:
+                return value
+            scheduled.add((target, value))
+        return immutable(client, bucket, data, content_type, prefix=target)
 
     def index_file(path):
         name = path.relative_to(site).as_posix()
@@ -222,8 +251,6 @@ def publish(
         if content_type.startswith("text/") or content_type in ("application/javascript", "application/json"):
             content_type += "; charset=utf-8"
         data = path.read_bytes()
-        if len(data) > PART_SIZE:
-            print(f"Uploading large GEO {path.name} ({len(data)} bytes) in parts.", flush=True)
         return name, store_file(name, data, content_type)
 
     def store_routes(entry):
@@ -250,7 +277,7 @@ def publish(
             if done % 2000 == 0 or done == derived_count:
                 print(f"Prepared {done} listing thumbnails.", flush=True)
         if photo_exclusions is not None:
-            name = "_geo-photo-exclusions.json"
+            name = PHOTO_EXCLUSIONS
             key = store_file(name, json_bytes(photo_exclusions), "application/json")
             buckets.setdefault(digest(name.encode())[:2], {})[name] = key
         routes = dict(pool.map(store_routes, buckets.items()))

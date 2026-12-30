@@ -171,6 +171,8 @@ def handler(event, _context):
                     return
     build = builds.start_build(
         projectName=project,
+        # Timer retries may observe the same collection before CodeBuild lists its new build.
+        idempotencyToken=hashlib.sha256(f"{project}:{pending}:{attempt}".encode()).hexdigest(),
         environmentVariablesOverride=[
             {"name": "GEO_COLLECTION_WATERMARK", "value": str(pending), "type": "PLAINTEXT"},
             {"name": "GEO_COLLECTION_ATTEMPT", "value": str(attempt), "type": "PLAINTEXT"},

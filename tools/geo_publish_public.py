@@ -363,8 +363,12 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
         print("A newer approval request superseded this build.")
         return
 
+    previous = current_release(client, bucket, prefix=PREFIX)
+    # The dashboard reads progress only while this approval is still pending.
+    pending_approval = revision and revision != (previous.pointer or {}).get("approvalRevision")
+
     def progress(stage, **fields):
-        if dry_run or not revision:
+        if dry_run or not pending_approval:
             return
         try:
             client.put_object(
@@ -385,7 +389,6 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
         return retry_connection(lambda: reader(key))
 
     group_members = approved_group_members(groups, read_object)
-    previous = current_release(client, bucket, prefix=PREFIX)
 
     def check_approvals():
         _, current_groups, current, _, _ = read_approvals(client, bucket)
