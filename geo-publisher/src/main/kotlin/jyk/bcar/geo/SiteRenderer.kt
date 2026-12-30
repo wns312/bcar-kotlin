@@ -478,8 +478,9 @@ internal class SiteRenderer(
             "business" to if (publicSite) businessDetails() else "",
             "footerNotice" to when {
                 catalog.sample -> "디자인 시안 · 차량 사진과 가격은 예시입니다."
-                catalog.analyticsEnabled -> "서비스 개선을 위해 30일간 유지되는 익명 브라우저 ID와 탭별 방문 ID로 유입 경로와 매물 조회·검색·상담 등 이용 기록을 수집합니다. " +
-                    "유입 경로가 확인되지 않으면 접속 국가, 기기·브라우저·앱 종류, 등록된 주소 매개변수 이름과 자동화 징후도 수집합니다."
+                catalog.analyticsEnabled ->
+                    "서비스 개선을 위해 30일간 유지되는 익명 브라우저 ID와 탭별 방문 ID로 유입 경로와 매물 조회·검색·상담 등 이용 기록을 수집합니다. " +
+                        "유입 경로가 확인되지 않으면 접속 국가, 기기·브라우저·앱 종류, 등록된 주소 매개변수 이름과 자동화 징후도 수집합니다."
                 else -> "공개 검토본"
             },
             "contents" to contents,
