@@ -112,9 +112,18 @@ def scenario(driver, browser):
     def decide(plate,label):
         button(view(plate),label)
 
+    def check_photos(container,expected):
+        # wait_for_function uses eval inside the page, which the portal CSP forbids.
+        # Decode each expected image directly, including offscreen lazy thumbnails.
+        images = container.locator(".vehicle-photo img")
+        assert images.count() == expected, (images.count(),expected)
+        for img in images.all():
+            img.scroll_into_view_if_needed()
+            assert img.evaluate("async image => { await image.decode(); return image.naturalWidth > 0; }")
+
     def snapshot(page,name):
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-        page.wait_for_function("Array.from(document.querySelectorAll('.vehicle-photo img')).every(i=>i.complete && i.naturalWidth>0)")
+        check_photos(page.locator("#stock"),1 if name=="partner" else 2)
         if dest:=os.getenv("STOCK_SCREENSHOTS"):
             page.screenshot(path=str(Path(dest)/(name+".png")),full_page=True)
 
@@ -165,7 +174,7 @@ def scenario(driver, browser):
         detail.get_by_text("38,200 km").wait_for()
         detail.get_by_text("YI-001").wait_for()
         detail.get_by_text("제시-1001").wait_for()
-        admin.wait_for_function("document.querySelector('#vehicleDetail img')?.naturalWidth>0")
+        check_photos(detail,1)
         if dest:=os.getenv("STOCK_SCREENSHOTS"):
             admin.screenshot(path=str(Path(dest)/"detail.png"))
         for width in [320,360,430,768,1024,1440,390]:
