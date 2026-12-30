@@ -176,5 +176,18 @@ class DynamoDbCarRepositoryTest {
         assertEquals(vehicle.photoListHash(), photoRequest.getValue("photoListHash").s())
         val reportVehicle = vehicle.copy(inspectionReportUrl = detail.carCheckSrc)
         assertEquals(AssetCollectionKind.INSPECTION_REPORT.fingerprint(reportVehicle), reportRequest.getValue("reportUrlHash").s())
+
+        writes.clear()
+        val link = "https://checkpaper.jmenetworks.co.kr/Service/CheckPaper?checkNo=1234567890&print=0&iframe=1&key="
+        val linked = car.copy(detail = detail.copy(sourceKey = "carmodoo:jym", carCheckSrc = link))
+        DynamoDbCarRepository(DynamoDbProperties("cars", "references", assetReportQueueEnabled = true), client)
+            .saveCollectedDetails(listOf(linked))
+        val linkedItems = writes.single().transactItems()
+        assertEquals(2, linkedItems.size)
+        val attributes = linkedItems[0].update().expressionAttributeValues()
+        val stored = attributes.getValue(":detail").m()
+        assertEquals(link, stored.getValue("carCheckSrc").s())
+        val linkedPhoto = linkedItems[1].put().item()
+        assertEquals("asset-photo-queue:thebestcar", linkedPhoto.getValue("listingId").s())
     }
 }
