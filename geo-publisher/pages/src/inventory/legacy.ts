@@ -1,5 +1,5 @@
 import { fromPublic } from "../preview.ts";
-import { eligibleListing, installLegacySnapshot, type LegacyCar } from "./publication.ts";
+import { eligibleListing, installLegacySnapshot, type LegacyCar, type Transfer } from "./publication.ts";
 
 // Only the trusted GEO release producer supplies the correspondence between legacy
 // public IDs and plates. Neither the extension nor an admin's browser can set this map.
@@ -8,6 +8,7 @@ type LegacyRelease = {
   releaseId: string;
   expiresMs: number;
   cars: ReadonlyArray<LegacyCar>;
+  retired?: readonly Transfer[];
 };
 
 export async function liveReleaseId(bucket: R2Bucket) {
@@ -53,6 +54,7 @@ export async function syncLegacyRelease(db: D1Database, bucket: R2Bucket, input:
     expected,
     input.cars,
     input.expiresMs,
+    input.retired,
   );
 }
 

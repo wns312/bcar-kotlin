@@ -7,6 +7,8 @@ on:
       - "extensions/carmodoo/**"
       - "deploy/cloudflare/geo-consultation-sms/**"
       - "tools/*partner_legacy_inventory.py"
+      - "tools/geo_publish_public.py"
+      - "tools/geo_preview_release.py"
       - ".github/workflows/partner-inventory.yaml"
 
 permissions:
@@ -63,3 +65,4 @@ jobs:
         run: |
           npm ci
           python test/stock-browser.py
+          python test/shop-browser.py

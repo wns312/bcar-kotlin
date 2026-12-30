@@ -1,4 +1,7 @@
-import { error, isCustomerOrigin, json, listingIdPattern, readJson, receiptPattern, uuidPattern } from "./http.ts";
+import { shopsEnabled } from "./shops.ts";
+import { marketId } from "./inventory/market.ts";
+import { liveReleaseId } from "./inventory/legacy.ts";
+import { customerOrigin, error, isCustomerOrigin, json, listingIdPattern, readJson, receiptPattern, uuidPattern } from "./http.ts";
 import type { Env } from "./http.ts";
 import { consultationVisit, saveVisit } from "./visits.ts";
 import { siteAsset } from "./preview.ts";
@@ -32,22 +35,46 @@ export async function receiveConsultation(request: Request, env: Env): Promise<R
   const receipt = "BCAR-" + Array.from(random, byte => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
   const now = Date.now();
   const db = env.GEO_DB;
-  const manifest = await siteAsset(env, request.url, "/_geo-listings.json");
-  if (!manifest.ok) return error(503, "inbox_unavailable");
-  const approved: unknown = await manifest.json();
-  if (!Array.isArray(approved)) return error(503, "inbox_unavailable");
+  const shop = marketId.test(listing);
+  let release: string | undefined, version: number | undefined;
+  if (shop) {
+    if (!shopsEnabled(env) || new URL(request.url).origin!==customerOrigin) return error(404,"unknown_listing");
+    version=Number(request.headers.get("X-Shop-Version"));
+    if (!Number.isSafeInteger(version) || version<1) return error(400,"invalid_listing_version");
+    release=await liveReleaseId(env.GEO_PUBLIC_BUCKET!);
+  }
   const lookup = db.prepare("SELECT receipt, listing_id, contact, message FROM consultations WHERE idempotency_key = ?").bind(key);
   // Replays remain possible after the listing leaves the current catalog.
-  if (!approved.includes(listing)) {
-    const existing = await lookup.first<SavedRequest>();
-    return existing ? receiptResponse(existing, listing, contact, message, false) : error(400, "unknown_listing");
+  if (!shop) {
+    // A request that started on a retired broker page cannot enter the
+    // Suwon inbox after a newer transfer is installed in D1.
+    if (shopsEnabled(env)) release=await liveReleaseId(env.GEO_PUBLIC_BUCKET!);
+    const manifest = await siteAsset(env, request.url, "/_geo-listings.json");
+    if (!manifest.ok) return error(503, "inbox_unavailable");
+    const approved: unknown = await manifest.json();
+    if (!Array.isArray(approved)) return error(503, "inbox_unavailable");
+    if (!approved.includes(listing)) {
+      const existing = await lookup.first<SavedRequest>();
+      return existing ? receiptResponse(existing, listing, contact, message, false) : error(400, "unknown_listing");
+    }
   }
-  const visit = env.GEO_EVENTS_ENABLED === "true" ? consultationVisit(request) : undefined;
+  const visit = !shop && env.GEO_EVENTS_ENABLED === "true" ? consultationVisit(request) : undefined;
+  let predicate = "1";
+  let guard: (string | number)[] = [];
+  if (shop && release && version) {
+    predicate="EXISTS (SELECT 1 FROM shop_public WHERE listing_id=? AND release_id=? AND version=?)";
+    guard=[listing,release,version];
+  } else if (release) {
+    predicate="NOT EXISTS (SELECT 1 FROM shop_transfers WHERE broker_id=? AND source_release=?)";
+    guard=[listing,release];
+  }
   const results = await db.batch<SavedRequest>([
     ...(visit ? [saveVisit(db, visit, now, request)] : []),
     db.prepare(`INSERT INTO consultations (idempotency_key, receipt, listing_id, contact, message, created_at, updated_at, pending_visit, pending_step)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(idempotency_key) DO NOTHING`)
-      .bind(key, receipt, listing, contact, message, now, now, visit?.id ?? null, visit?.step ?? null),
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE ${predicate}
+      ON CONFLICT(idempotency_key) DO NOTHING`)
+      .bind(key, receipt, listing, contact, message, now, now, visit?.id ?? null, visit?.step ?? null, ...guard),
     lookup,
   ]).catch(caught => {
     if (caught instanceof Error && caught.message.includes("listing_unavailable")) return null;
@@ -56,6 +83,7 @@ export async function receiveConsultation(request: Request, env: Env): Promise<R
   if (!results) return error(409, "listing_unavailable");
   const [insert, saved] = results.slice(-2);
   const row = saved.results[0];
+  if (!row && release) return error(409,"listing_unavailable");
   if (!row) throw new Error("Consultation insert did not produce a row");
   return receiptResponse(row, listing, contact, message, Boolean(insert.meta.changes));
 }

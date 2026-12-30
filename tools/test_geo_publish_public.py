@@ -677,6 +677,23 @@ class PublicLaunchTest(unittest.TestCase):
         self.assertIn(f"photos/cards-v1/{fingerprint}.webp", release.routes)
         self.assertNotIn(f"photos/cards-v1/{'b' * 64}.webp", release.routes)
 
+        # Bootstrap private matching from the final renderer IDs only. Keep
+        # it off customer routes, even on subsequent manual publications.
+        catalog["listings"][0]["registrationNumber"] = "00가1001"
+        with patch("geo_publish_public.prepare_catalog", return_value=catalog), patch(
+            "geo_publish_public.subprocess.run", side_effect=render,
+        ):
+            with patch.dict(os.environ, GEO_SHOP_MARKET_ENABLED="true"):
+                publish_inventory(None, storage, "private")
+            active = current_release(storage, "private", prefix=PREFIX)
+            key = active.pointer["ownerInventory"]
+            body = storage.objects["geo-private/owner-market/" + key]
+            self.assertEqual(digest(body), key)
+            self.assertEqual(json.loads(body)["cars"], [{"publicId": ids[0], "carNumber": "00가1001"}])
+            self.assertNotIn(key, active.routes.values())
+            publish_inventory(None, storage, "private")
+            self.assertEqual(current_release(storage, "private", prefix=PREFIX).pointer, active.pointer)
+
     def test_public_themes_are_never_served_by_a_legacy_unpriced_car_route(self):
         storage = Bucket()
         with tempfile.TemporaryDirectory() as directory:

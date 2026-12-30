@@ -1,3 +1,4 @@
+import { shops, shopsEnabled } from "../src/shops.ts";
 import { portal } from "../src/onboarding/portal.ts";
 import { onboardingEnabled } from "../src/onboarding/shared.ts";
 import { partner } from "../src/partner.ts";
@@ -42,6 +43,7 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
     return error(404, "not_found");
   } else if (customerHost) {
     // Explicitly allow only customer routes on the host without admin Access policies.
+    if (path==="/shops" || path.startsWith("/shops/")) return shops(request,env);
     if (path.startsWith("/api/partner/")) return partner(request, env);
     if (path === "/api/consultations" || path === "/api/events") return next();
     if (!readableFiles.has(path) && !readableSections.test(path) && path !== `/${indexNowKey}.txt`) {
@@ -128,8 +130,13 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
       asset.headers.get("Content-Type")?.startsWith("text/html") && inAppSource(request.headers);
     const verifyNaver = customerHost && mode === "live" && path === "/" && request.method === "GET" &&
       asset.headers.get("Content-Type")?.startsWith("text/html");
-    if (!write && !app && !verifyNaver) return asset;
+    const menu = customerHost && shopsEnabled(env) && request.method==="GET" &&
+      asset.headers.get("Content-Type")?.startsWith("text/html") && (path==="/" || path.startsWith("/cars/"));
+    if (!write && !app && !verifyNaver && !menu) return asset;
     const rewriter = new HTMLRewriter();
+    if (menu) rewriter.on("header.site-header nav .nav-inventory", {
+      element(link) { link.after('<a href="/shops/">상사 매물</a>',{html:true}); }
+    });
     if (verifyNaver) {
       rewriter.on("head", {
         element(head) { head.prepend(naverVerification, { html: true }); },

@@ -10,5 +10,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["access-worker.ts", "push-worker.ts", "crawler-worker.ts", "functions/**/*.ts", "src/**/*.ts"]
+  "include": ["market-worker.ts", "access-worker.ts", "push-worker.ts", "crawler-worker.ts", "functions/**/*.ts", "src/**/*.ts"]
 }

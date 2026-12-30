@@ -83,3 +83,9 @@
 - [공통 스타일](../geo-publisher/src/main/resources/static/drive.css)에서 `.finder-title`, `#spec-title`, `#consult-heading`의 `::after`를 확인한다. 두 테이프 태그의 선택자는 `.catalog .inventory-count`와 `.summary .summary-label span`이다.
 - [화면 템플릿](../geo-publisher/src/main/resources/templates/)에서 제목과 버튼 문구를, [동작 코드](../geo-publisher/src/main/resources/static/app.js)에서 상담창과 상세 버튼의 노출 조건을 확인한다.
 - [일러스트 폴더](../geo-publisher/src/main/resources/static/assets/drive/)에 그림을 추가하면 [정적 파일 목록](../geo-publisher/src/main/kotlin/jyk/bcar/geo/StaticPublisher.kt)과 [페이지 생성 테스트](../geo-publisher/src/test/kotlin/jyk/bcar/geo/StaticPublisherTest.kt)에서도 누락을 확인한다.
+
+## 상사 매물 전용 메뉴
+
+- **상사 매물**은 고객이 입점 상사의 직접매도 차량을 보는 별도 메뉴다. 목록은 `/shops/`, 상세와 상담은 `/shops/{매물 ID}/`에 둔다. 기존 수원 매물 찾기와 검색 결과, 추천, 관심 매물에는 상사 차량을 섞지 않는다. 상사의 입점·재고 관리는 기존 `/partner/`에서만 제공한다.
+- 목록에는 사진, 직접매도 표시, 실제 판매 상사, 차명·등급, 가격, 연식, 주행거리, 연료를 표시한다. 구매 상담 입력 전에 수신 상사명을 보여준다. 수원 판매자 정보, 수원 판매가 조정, 매물 검수 전용 사진은 재사용하지 않는다.
+- 입점 상사의 등록만으로 고객에게 공개하지 않는다. 별도의 공개 승인 자료와 검증된 상담 연결이 필요하다. 자세한 순서는 [상사 매물 전환 절차](shop-market.md)를 따른다.
