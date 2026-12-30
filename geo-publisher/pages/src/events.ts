@@ -1,3 +1,4 @@
+import { directFields } from "./direct-visit.ts";
 import { themeSlugs } from "./themes.ts";
 import { acquisitionReport, topSources } from "./acquisition.ts";
 import { agentName, agentNames, agentReport, crawlerLog } from "./agents.ts";
@@ -72,7 +73,7 @@ export async function recordEvent(request: Request, env: Env): Promise<Response>
   const insert = db.prepare(`INSERT INTO events (source, event_id, schema_version, name, page, listing_id, received_at, visit_id, detail, step, action_count, last_photo)
     VALUES ('browser', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, event_id) DO NOTHING`)
     .bind(id, version, name, page, listingId ?? null, now, visit?.id ?? null, detail ?? null, visit?.step ?? null, actionCount ?? 1, lastPhoto ?? null);
-  if (visit) await db.batch([saveVisit(db, visit, now), insert]);
+  if (visit) await db.batch([saveVisit(db, visit, now, request), insert]);
   else await insert.run();
   return json({ accepted: true }, 202);
 }
@@ -229,7 +230,7 @@ async function activityLog(env: Env, query: URLSearchParams, bounds: number[], l
   if (!visit && cursor) bindings[1] = Math.min(bounds[1], Number(cursor.split("-")[0]) + 1);
   const { results } = await db.prepare(`SELECT e.id, ${position} AS position, e.received_at AS receivedAt, e.name, e.page, e.is_internal AS internal,
     e.listing_id AS listingId, e.detail, e.action_count AS actionCount, e.last_photo AS lastPhoto, e.visit_id AS visitId, v.channel, v.medium, v.campaign,
-    v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal,
+    v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal, ${directFields},
     v.entry_page AS entryPage, v.entry_listing AS entryListing
     FROM ${classified} e LEFT JOIN visits v ON v.id = e.visit_id
     WHERE ${conditions.join(" AND ")} ORDER BY position ${direction}, e.id ${direction} LIMIT ?`)
@@ -269,7 +270,7 @@ async function visitorGroups(db: D1Database, conditions: string[], bindings: (st
     GROUP BY a.visitorId
   )
   SELECT l.*, e.name, e.page, e.is_internal AS internal, e.listing_id AS listingId, v.channel, v.medium, v.campaign,
-    v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal, v.entry_page AS entryPage
+    v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.referrer_host AS referrerHost, v.signal, ${directFields}, v.entry_page AS entryPage
   FROM latest l JOIN ${classified} e ON l.lastId = e.id JOIN visits v ON v.id = e.visit_id
   ${cursor ? "WHERE (l.receivedAt, l.lastId) < (?, ?)" : ""}
   ORDER BY l.receivedAt DESC, l.lastId DESC LIMIT ?`)

@@ -1,4 +1,5 @@
 import { listingIdPattern, uuidPattern } from "./http.ts";
+import { directContext, validQueryKeys } from "./direct-visit.ts";
 import { appChannels } from "./in-app.ts";
 
 export const channels = [
@@ -42,13 +43,18 @@ interface Visit {
   mediumTag?: string;
   referrerHost?: string;
   signal?: string;
+  queryKeys?: string[];
+  webdriver?: true;
 }
 
 export function isVisit(value: unknown): value is Visit {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const visit = value as Visit;
   return Object.keys(visit).every(key => ["id", "visitorId", "step", "channel", "medium", "entryPage", "entryListing", "campaign",
-    "sourceTag", "mediumTag", "referrerHost", "signal"].includes(key))
+    "sourceTag", "mediumTag", "referrerHost", "signal", "queryKeys", "webdriver"].includes(key))
+    && ((visit.queryKeys === undefined && visit.webdriver === undefined) ||
+      (visit.channel === "direct" && visit.medium === "unknown" &&
+        validQueryKeys(visit.queryKeys) && (visit.webdriver === undefined || visit.webdriver === true)))
     && typeof visit.id === "string" && uuidPattern.test(visit.id)
     && (visit.visitorId === undefined || (typeof visit.visitorId === "string" && uuidPattern.test(visit.visitorId)))
     && Number.isInteger(visit.step) && visit.step >= 1 && visit.step <= 1_000_000_000
@@ -66,12 +72,17 @@ export function isVisit(value: unknown): value is Visit {
     && (visit.signal === undefined || ["utm", "ad", "referral", "direct"].includes(visit.signal));
 }
 
-export function saveVisit(db: D1Database, visit: Visit, now: number) {
+export function saveVisit(db: D1Database, visit: Visit, now: number, request: Request) {
+  const context = visit.channel === "direct" && visit.medium === "unknown"
+    ? directContext(request, visit.queryKeys, visit.webdriver) : null;
   return db.prepare(`INSERT INTO visits (id, channel, medium, campaign, entry_page, entry_listing, created_at, visitor_id,
-    source_tag, medium_tag, referrer_host, signal)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+    source_tag, medium_tag, referrer_host, signal,
+    direct_country, direct_device, direct_browser, direct_app, direct_query_keys, direct_bot_hint)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
     .bind(visit.id, visit.channel, visit.medium, visit.campaign ?? null, visit.entryPage, visit.entryListing ?? null,
-      now, visit.visitorId ?? null, visit.sourceTag ?? null, visit.mediumTag ?? null, visit.referrerHost ?? null, visit.signal ?? null);
+      now, visit.visitorId ?? null, visit.sourceTag ?? null, visit.mediumTag ?? null, visit.referrerHost ?? null, visit.signal ?? null,
+      context?.country ?? null, context?.device ?? null, context?.browser ?? null, context?.app ?? null,
+      context?.queryKeys ?? null, context?.botHint ?? null);
 }
 
 // Attribution is optional. Invalid telemetry must never prevent a valid inquiry.

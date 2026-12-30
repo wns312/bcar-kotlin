@@ -936,6 +936,7 @@ class StaticPublisherTest {
         val detail = output.resolve("cars/car42x/index.html").readText()
         assertTrue("data-inbox=\"/api/consultations\"" in detail && "name=\"contact\"" in detail)
         assertTrue("data-geo-events" in detail && output.resolve("admin/index.html").exists())
+        assertTrue("접속 국가" in detail && "매개변수 이름" in detail)
         assertEquals("[\"car42x\"]", output.resolve("_geo-listings.json").readText())
         val sample = CatalogProjector(sample = true).project(CatalogInput(live, listings))
         val home = SiteRenderer(sample, jacksonObjectMapper()).home()
