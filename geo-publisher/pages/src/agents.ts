@@ -2,8 +2,9 @@ import { themePath } from "./themes.ts";
 import type { Env } from "./http.ts";
 
 // These are self-reported product tokens, not authenticated identities.
+export const chatGptAgents: readonly string[] = ["ChatGPT-User", "ChatGPT-Agent"];
 const products = [
-  "ChatGPT-User", "ChatGPT-Agent", "GPTBot", "OAI-SearchBot", "Perplexity-User", "PerplexityBot",
+  ...chatGptAgents, "GPTBot", "OAI-SearchBot", "Perplexity-User", "PerplexityBot",
   "Claude-User", "Claude-SearchBot", "ClaudeBot", "Gemini-Deep-Research", "Gemini",
   "Google-CloudVertexBot", "GoogleOther", "Googlebot", "Bingbot", "Yeti",
   "Pickle-User", "PickleBot", "facebookexternalhit", "meta-externalagent", "Applebot", "Bytespider",
@@ -60,8 +61,14 @@ export function agentName(request: Request): string | undefined {
 }
 
 // Keep user-directed AI reads on the same path as the historical detail log.
-const directed = new Set(["ChatGPT-User", "ChatGPT-Agent", "Claude-User", "Perplexity-User",
+const directed = new Set([...chatGptAgents, "Claude-User", "Perplexity-User",
   "Pickle-User", "MistralAI-User", "DuckAssistBot", "meta-externalfetcher", "Gemini-Deep-Research"]);
+
+// These groups partition the same requests. ChatGPT reads never add to the total twice.
+export function requestCategory(agent: string) {
+  if (chatGptAgents.includes(agent)) return "chatgpt";
+  return directed.has(agent) ? "other_ai" : "automated";
+}
 
 export function crawlerLog(env: Env) {
   return env.GEO_CRAWLERS?.getByName("public-v1");

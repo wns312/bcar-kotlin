@@ -7,7 +7,7 @@
   const kst = new Intl.DateTimeFormat('ko-KR', {dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul'});
   const statuses = {new: '신규', in_progress: '상담 중', complete: '완료'};
   const events = {
-    agent_view: 'AI·봇 요청', page_view: '홈·목록 조회', listing_view: '매물 상세 조회', listing_click: '매물 선택',
+    page_view: '홈·목록 조회', listing_view: '매물 상세 조회', listing_click: '매물 선택',
     navigation: '화면 이동', filter_change: '매물 필터', filter_reset: '조건 초기화', sort_change: '정렬 변경',
     favorite_add: '관심 매물 추가', favorite_remove: '관심 매물 삭제',
     photo_change: '사진 넘기기', gallery_close: '사진 닫기', inspection_open: '기록부 열기',
@@ -110,7 +110,7 @@
     return input.reportValidity();
   }
 
-  for (const input of [$('#lookup-number'), $('#listing'), $('#log-listing')]) {
+  for (const input of [$('#lookup-number'), $('#listing'), $('#log-listing'), $('#request-listing')]) {
     input.addEventListener('input', () => input.setCustomValidity(''));
     input.form.addEventListener('reset', () => input.setCustomValidity(''));
   }
@@ -245,13 +245,15 @@
   let logRequest;
   let selectedVisit;
   let selectedVisitor;
+  let requestLog;
   const activityHead = logTable.tHead.rows[0];
   const activityLabels = Array.from(activityHead.cells, cell => cell.textContent);
   const visitorLabels = ['마지막 활동 (KST)', '방문자', '최근 유입', '방문 · 행동', '마지막 행동', '매물번호'];
   let nextLog;
+  let partialLog = false;
 
   const crawlerWarning = '자동 수집 로그를 불러오지 못해 일부 봇 기록이 빠졌습니다. 새로고침해 주세요.';
-  const chatGptRead = agent => agent === 'ChatGPT-User' || agent === 'ChatGPT-Agent';
+  const requestCategories = {chatgpt: 'ChatGPT 열람', other_ai: '기타 AI 열람', automated: '수집·미리보기 등'};
   const agentLabels = {
     'ChatGPT-User': 'ChatGPT 사용자 요청', 'ChatGPT-Agent': 'ChatGPT 에이전트',
     'OAI-SearchBot': 'OpenAI 검색 봇', GPTBot: 'OpenAI 수집 봇',
@@ -275,20 +277,8 @@
     if (tag === 'th') {
       const button = element('button', label, 'text-link');
       button.type = 'button';
-      button.setAttribute('aria-label', label + ' (' + agent + ') 행동 로그 보기');
-      button.addEventListener('click', () => {
-        logForm.reset();
-        const filter = $('#event-name');
-        const value = 'agent:' + agent;
-        if (![...filter.options].some(option => option.value === value)) {
-          filter.add(new Option(agent === 'other-bot' ? label : agent, value));
-        }
-        filter.value = value;
-        $('#log-view').value = 'log';
-        logFilters = filterQuery(logForm);
-        selectedVisitor = selectedVisit = null;
-        location.hash = '/log';
-      });
+      button.setAttribute('aria-label', label + ' (' + agent + ') 요청 기록 보기');
+      button.addEventListener('click', () => openRequestLog('agent:' + agent, label));
       cell.append(button);
     } else cell.textContent = label;
     if (agentLabels[agent]) cell.append(element('small', agent));
@@ -321,6 +311,11 @@
 
   function activityRow(item) {
     const line = document.createElement('tr');
+    if (requestLog) {
+      line.append(element('td', logTime.format(item.receivedAt)), agentCell('td', item.detail),
+        element('td', pages[item.page]), listingCell(item));
+      return line;
+    }
     const visit = element('td', '—');
     if (item.visitId) {
       const short = item.visitId.slice(0, 8);
@@ -339,12 +334,11 @@
       }
     }
     if (item.internal) visit.append(element('small', '관리자'));
-    const agent = item.name === 'agent_view';
-    const origin = agent ? agentCell('td', item.detail) : originCell(item);
-    const action = element('td', agent && chatGptRead(item.detail) ? 'ChatGPT 열람' : events[item.name] ?? item.name);
+    const origin = originCell(item);
+    const action = element('td', events[item.name] ?? item.name);
     if (item.actionCount > 1) action.append(element('small', item.actionCount + '회 연속'));
     if (item.lastPhoto) action.append(element('small', '마지막 사진 ' + item.lastPhoto + '번'));
-    if (!agent && item.detail) action.append(element('small', details[item.detail]));
+    if (item.detail) action.append(element('small', details[item.detail]));
     line.append(element('td', logTime.format(item.receivedAt)), visit, origin,
       element('td', pages[item.page]), action, listingCell(item));
     return line;
@@ -409,7 +403,8 @@
     }
     query.set('export', '1');
     const grouped = query.get('view') === 'visitors';
-    const chunks = [csvRow(grouped
+    const requests = Boolean(requestLog);
+    const chunks = [csvRow(requests ? ['수신 시각 (KST)', '요청 주체', '화면', '매물번호'] : grouped
       ? ['마지막 활동 (KST)', '방문자 ID', '최근 유입', '방문 수', '행동 수', '마지막 행동', '매물번호', ...directLabels]
       : ['수신 시각 (KST)', '방문 ID', '유입 경로', '화면', '행동', '세부 항목', '행동 수', '마지막 사진', '매물번호', '관리자', ...directLabels])];
     const progress = $('#export-feedback');
@@ -427,10 +422,11 @@
           const time = kstString(item.receivedAt).slice(0, 23).replace('T', ' ');
           const channel = channels[item.channel] ?? item.channel;
           const number = item.listingId ? labelNumber(item.listingId) : '';
+          if (requests) return csvRow([time, item.detail, pages[item.page], number]);
           const action = events[item.name] ?? item.name;
           return csvRow(grouped
             ? [time, item.visitorId, channel, item.visitCount, item.actionCount, action, number, ...directValues(item)]
-            : [time, item.visitId, item.name === 'agent_view' ? item.detail : channel, pages[item.page],
+            : [time, item.visitId, channel, pages[item.page],
               action, details[item.detail] ?? item.detail, item.actionCount, item.lastPhoto, number, item.internal ? '예' : '', ...directValues(item)]);
         });
         chunks.push(new Blob([lines.join('')]));
@@ -439,7 +435,7 @@
         if (!result.next) break;
         query.set('before', result.next);
       }
-      downloadCsv(grouped ? '방문자' : '행동로그', chunks);
+      downloadCsv(requests ? '요청기록' : grouped ? '방문자' : '행동로그', chunks);
       progress.textContent = format(count) + '행의 CSV를 생성했습니다.';
     } catch {
       if (!controller.signal.aborted) progress.textContent = '모든 기록을 불러오지 못해 CSV를 생성하지 않았습니다. 다시 시도해 주세요.';
@@ -467,6 +463,7 @@
     logRequest = controller;
     const query = periodQuery();
     query.set('view', 'log');
+    if (!requestLog) query.set('scope', 'visits');
     if (!append) {
       exporting?.abort();
       exportLog.disabled = true;
@@ -474,15 +471,24 @@
     }
     const note = $('#log-feedback');
     const body = logTable.tBodies[0];
-    const grouped = !selectedVisit && !selectedVisitor && logFilters.get('view') === 'visitors';
+    const grouped = !requestLog && !selectedVisit && !selectedVisitor && logFilters.get('view') === 'visitors';
     const scope = [periodTitle(),
       grouped ? '마지막 활동 최신순' : selectedVisit ? '행동 순서' : '수신 최신순'];
-    const labels = grouped ? visitorLabels : activityLabels;
-    labels.forEach((label, index) => { activityHead.cells[index].textContent = label; });
-    logForm.hidden = Boolean(selectedVisit || selectedVisitor);
+    const labels = requestLog ? ['수신 시각 (KST)', '요청 주체', '화면', '매물번호'] : grouped ? visitorLabels : activityLabels;
+    activityHead.replaceChildren(...labels.map(label => {
+      const heading = element('th', label);
+      heading.scope = 'col';
+      return heading;
+    }));
+    logForm.hidden = Boolean(requestLog || selectedVisit || selectedVisitor);
     logBack.hidden = !logForm.hidden;
-    logBack.textContent = selectedVisit?.fromAcquisition ? '← 유입 경로로' : selectedVisitor && selectedVisit ? '← 방문자 기록으로' : '← 목록으로';
-    if (selectedVisitor) {
+    logBack.textContent = selectedVisit?.fromAcquisition ? '← 방문 경로로' : selectedVisitor && selectedVisit ? '← 방문자 기록으로' : '← 목록으로';
+    if (requestLog) {
+      query.set('name', requestLog.name);
+      if (requestLog.listing) query.set('listing', requestLog.listing);
+      scope.push(requestLog.label);
+      logBack.textContent = '← AI·봇 요청으로';
+    } else if (selectedVisitor) {
       query.set('visitor', selectedVisitor.visitorId);
       scope.push('방문자 ' + selectedVisitor.visitorId.slice(0, 8));
     }
@@ -492,40 +498,36 @@
         [pages[selectedVisit.entryPage], labelNumber(selectedVisit.entryListing)].filter(Boolean).join(' '));
     } else if (selectedVisitor) {
       scope.push('방문 ID를 선택하면 해당 방문의 행동을 순서대로 볼 수 있습니다.');
-    } else {
+    } else if (!requestLog) {
       for (const [key, value] of logFilters) query.set(key, value);
       if (query.has('listing')) scope.push('매물 ' + labelNumber(query.get('listing')));
-      if (logFilters.get('name') === 'chatgpt_view') {
-        scope.push('사용자 요청으로 추정되는 ChatGPT 열람입니다. 검색·수집 봇과 답변 링크를 누른 방문은 제외합니다.');
-      } else if (logFilters.get('name')?.startsWith('agent:')) {
-        scope.push('자동 요청은 페이지별로 기록하며 방문 ID를 부여하지 않습니다.');
-      } else {
-        scope.push(grouped
-          ? '같은 브라우저의 30일간 활동을 익명 ID로 묶습니다. ID가 없는 방문은 따로 표시합니다.'
-          : '방문 ID를 선택하면 해당 기간의 방문 전체 행동을 볼 수 있습니다.');
-      }
+      scope.push(grouped
+        ? '같은 브라우저의 30일간 활동을 익명 ID로 묶습니다. ID가 없는 방문은 따로 표시합니다.'
+        : '방문과 상담 행동만 표시합니다. 방문 ID를 누르면 해당 방문의 전체 행동을 볼 수 있습니다.');
     }
-    if ($('#include-internal').checked) query.set('includeInternal', '1');
+    if (!requestLog && $('#include-internal').checked) query.set('includeInternal', '1');
     $('#log-scope').textContent = scope.join(' · ');
     if (append) query.set('before', nextLog);
     else {
+      partialLog = false;
       exportQuery = new URLSearchParams(query);
       body.replaceChildren();
       logTable.hidden = true;
     }
     logMore.textContent = selectedVisit ? '다음 행동 더 보기' : '이전 기록 더 보기';
     logMore.hidden = true;
-    note.textContent = '행동 로그를 불러오고 있습니다.';
+    note.textContent = requestLog ? '요청 기록을 불러오고 있습니다.' : '행동 로그를 불러오고 있습니다.';
     try {
       const result = await fetchLog(query, controller.signal);
       if (controller.signal.aborted) return;
       body.append(...(grouped ? result.visitors.map(visitorRow) : result.events.map(activityRow)));
       labelCells(logTable);
       logTable.hidden = !body.children.length;
-      exportLog.disabled = logTable.hidden || result.crawlerUnavailable;
+      partialLog ||= Boolean(result.crawlerUnavailable);
+      exportLog.disabled = logTable.hidden || partialLog;
       nextLog = result.next;
       logMore.hidden = !nextLog;
-      note.textContent = result.crawlerUnavailable ? crawlerWarning : logTable.hidden ? '조건에 맞는 행동 기록이 없습니다.' : '';
+      note.textContent = partialLog ? crawlerWarning : logTable.hidden ? '조건에 맞는 기록이 없습니다.' : '';
     } catch (code) {
       if (controller.signal.aborted) return;
       note.textContent = feedback(code);
@@ -533,7 +535,7 @@
     }
   }
 
-  for (const [selector, labels] of [['#channel', channels], ['#event-name', {chatgpt_view: 'ChatGPT 열람', ...events}]]) {
+  for (const [selector, labels] of [['#channel', channels], ['#event-name', events]]) {
     const options = Object.entries(labels);
     if (selector === '#channel') options.sort((a, b) => a[1].localeCompare(b[1], 'ko'));
     for (const [value, label] of options) $(selector).add(new Option(value === 'chatgpt' ? 'ChatGPT 링크·앱' : label, value));
@@ -542,23 +544,20 @@
     selectedVisitor = selectedVisit = null;
     loadLog();
   });
-  const agentFilter = () => ['chatgpt_view', 'agent_view'].includes($('#event-name').value) ||
-    $('#event-name').value.startsWith('agent:');
-  $('#log-view').addEventListener('change', () => {
-    if ($('#log-view').value === 'visitors' && agentFilter()) $('#event-name').value = '';
-    logForm.requestSubmit();
-  });
+  $('#log-view').addEventListener('change', () => logForm.requestSubmit());
   logForm.addEventListener('submit', event => {
     event.preventDefault();
     if (!validNumber($('#log-listing'))) return;
-    if (agentFilter()) {
-      $('#log-view').value = 'log';
-      $('#channel').value = '';
-    }
     logFilters = filterQuery(logForm);
     loadLog();
   });
   logBack.addEventListener('click', () => {
+    if (requestLog) {
+      closeRequestLog();
+      $('#traffic-mode [data-mode="agents"]').focus();
+      loadTraffic();
+      return;
+    }
     if (selectedVisit?.fromAcquisition) {
       selectedVisit = null;
       location.hash = '/acquisition';
@@ -720,6 +719,7 @@
   let sourcePage = 0;
   let drill;
   let trafficRequest;
+  let trafficMode = 'visits';
 
   function conversion(row) {
     return row.visits ? (row.converted / row.visits * 100).toLocaleString('ko-KR', {maximumFractionDigits: 2}) + '%' : '—';
@@ -727,6 +727,7 @@
 
   const appVisit = row => row.kind === 'app' || row.medium === 'app';
   function sourceName(row) {
+    if (row.channel === 'chatgpt' && !row.medium && !row.kind) return 'ChatGPT';
     if (appVisit(row)) return (row.channel === 'chatgpt' ? 'ChatGPT' : channels[row.channel]) + ' 앱';
     const key = row.sourceKey ?? row.sourceTag ?? (row.signal === 'referral' ? row.referrerHost : null);
     return !key || key === row.channel ? channels[row.channel] ?? '정보 없음' : key;
@@ -750,11 +751,12 @@
 
   function addPathRow(item) {
     const row = document.createElement('tr');
-    const title = sourceName(item);
+    const rawSource = {...item, sourceKey: undefined};
+    const title = sourceName(rawSource);
     const origin = element('th', title);
     const evidence = appVisit(item) ? '앱 식별 정보' : signals[item.signal] ?? (item.channel === 'direct' ? signals.direct : '기존 분류');
     const kind = kinds[item.kind] ?? media[item.medium];
-    origin.append(element('small', [providerLabel(item), evidence, kind !== title && kind].filter(Boolean).join(' · ')));
+    origin.append(element('small', [providerLabel(rawSource), evidence, kind !== title && kind].filter(Boolean).join(' · ')));
     if (item.referrerHost && item.referrerHost !== title) origin.append(element('small', item.referrerHost));
     appendDirectContext(origin, item);
     const medium = element('td', item.mediumTag ?? media[item.medium]);
@@ -793,10 +795,6 @@
       entry: pages[item.entryPage], campaign: item.campaign ?? '캠페인 없음'};
     const label = labels[group];
     const origin = element('th', label);
-    if (group === 'source') {
-      const detail = [providerLabel(item), kinds[item.kind]].filter(value => value && value !== label).join(' · ');
-      if (detail) origin.append(element('small', detail));
-    }
     row.append(origin);
     for (const field of ['visitors', 'visits', 'views', 'opens', 'receipts']) row.append(element('td', format(item[field])));
     row.append(element('td', conversion(item)));
@@ -805,7 +803,7 @@
     show.type = 'button';
     show.setAttribute('aria-label', label + ' 방문 경로 보기');
     show.addEventListener('click', () => {
-      const filters = {source: {source: item.sourceKey, channel: item.channel, kind: item.kind},
+      const filters = {source: {source: item.sourceKey, channel: item.channel},
         type: {kind: item.kind}, entry: {entry: item.entryPage}, campaign: {campaign: item.campaign ?? '-'}};
       drill = {label, group, page: sourcePage, filters: filters[group]};
       group = 'paths';
@@ -819,30 +817,95 @@
     sourceTable.tBodies[0].append(row);
   }
 
-  function renderAgents(agents) {
+  // Reuse the paginated log and CSV reader without adding a second bot entry
+  // to the visit log. The two sets of filters stay independent.
+  function openRequestLog(name, label) {
+    requestLog = {name, label};
+    selectedVisitor = selectedVisit = null;
+    $('#agent-summary').hidden = true;
+    $('#request-history').hidden = false;
+    $('#request-history').append($('#log-surface'));
+    logTable.setAttribute('aria-label', label + ' 요청 기록');
+    logTable.removeAttribute('aria-labelledby');
+    $('#request-filter').hidden = false;
+    $('#request-filter').reset();
+    loadLog();
+    logBack.focus();
+  }
+
+  function closeRequestLog() {
+    if (!requestLog) return;
+    logRequest?.abort();
+    exporting?.abort();
+    requestLog = null;
+    $('#panel-log').append($('#log-surface'));
+    logTable.removeAttribute('aria-label');
+    logTable.setAttribute('aria-labelledby', 'tab-log');
+    $('#request-filter').hidden = $('#request-history').hidden = true;
+    $('#agent-summary').hidden = false;
+  }
+
+  $('#request-filter').addEventListener('submit', event => {
+    event.preventDefault();
+    if (!requestLog || !validNumber($('#request-listing'))) return;
+    requestLog.listing = filterQuery(event.currentTarget).get('listing');
+    loadLog();
+  });
+  $('#all-requests').addEventListener('click', () => openRequestLog('agent_view', '전체 요청'));
+  $('#chatgpt-requests').addEventListener('click', () => openRequestLog('chatgpt_view', 'ChatGPT 열람'));
+
+  function renderAgents({agents, crawlerUnavailable}) {
     const table = $('#agents');
     table.tBodies[0].replaceChildren();
     for (const item of agents) {
       const line = document.createElement('tr');
-      line.append(agentCell('th', item.agent));
+      line.append(agentCell('th', item.agent), element('td', requestCategories[item.category]));
       for (const value of [item.count - item.listings, item.listings, item.count]) line.append(element('td', format(value)));
       table.tBodies[0].append(line);
     }
     labelCells(table);
     table.hidden = !agents.length;
-    $('#agents-empty').hidden = !table.hidden;
-    const reads = agents.filter(row => chatGptRead(row.agent)).reduce((sum, row) => sum + row.count, 0);
-    const total = agents.reduce((sum, row) => sum + row.count, 0);
-    $('#agent-count').textContent = (reads ? 'ChatGPT 열람 ' + format(reads) + '건 / ' : '') + format(total) + '건';
+    const counts = {chatgpt: 0, other_ai: 0, automated: 0};
+    for (const row of agents) counts[row.category] += row.count;
+    const total = counts.chatgpt + counts.other_ai + counts.automated;
+    const metrics = [total, counts.chatgpt, counts.other_ai, counts.automated];
+    $('#agent-metrics').querySelectorAll('strong').forEach((node, i) => {
+      node.textContent = crawlerUnavailable ? '—' : format(metrics[i]);
+    });
+    $('#agent-feedback').textContent = crawlerUnavailable ? crawlerWarning : total ? '' : '이 기간에 식별된 자동 요청이 없습니다.';
+    $('.request-links').hidden = !total;
+    $('#chatgpt-requests').hidden = !counts.chatgpt;
+    exportAgents.hidden = crawlerUnavailable || !total;
+    exportAgents.onclick = () => downloadCsv('자동요청', [
+      csvRow(['요청 주체', '분류', '홈·목록', '매물 상세', '전체 요청']),
+      ...agents.map(row => csvRow([row.agent, requestCategories[row.category], row.count - row.listings, row.listings, row.count])),
+    ]);
   }
 
   async function loadTraffic() {
     trafficRequest?.abort();
+    if (requestLog) return loadLog();
     const controller = new AbortController();
     trafficRequest = controller;
+    exportAgents.hidden = true;
+    if (trafficMode === 'agents') {
+      const query = periodQuery();
+      query.set('view', 'agents');
+      $('#agents').hidden = $('.request-links').hidden = true;
+      $('#agent-metrics').querySelectorAll('strong').forEach(node => { node.textContent = '—'; });
+      const note = $('#agent-feedback');
+      note.textContent = '요청 기록을 불러오고 있습니다.';
+      try {
+        const result = await api('events?' + query, {signal: controller.signal});
+        if (!controller.signal.aborted) renderAgents(result);
+      } catch (code) {
+        if (!controller.signal.aborted) note.textContent = feedback(code);
+      }
+      return;
+    }
     const query = filterQuery(sourceForm);
     for (const [key, value] of periodQuery()) query.set(key, value);
-    exportAgents.hidden = true;
+    query.set('scope', 'visits');
     query.set('view', 'acquisition');
     query.set('group', group);
     query.set('page', sourcePage);
@@ -854,12 +917,24 @@
     sourceBack.textContent = drill ? '← ' + drill.label + ' · ' + dimensions[drill.group] + ' 목록으로' : '';
     sourceTable.hidden = sourcePager.hidden = true;
     $('#source-help').textContent = '';
+    $('#source-chart').hidden = true;
+    $('#suspect-count').textContent = '';
+    $('#missing-clues').hidden = true;
     const metrics = $('#source-metrics').querySelectorAll('strong');
     metrics.forEach(node => { node.textContent = '—'; });
     try {
       const result = await api('events?' + query, {signal: controller.signal});
       if (controller.signal.aborted) return;
       const {totals, rows} = result;
+      $('#source-chart').hidden = false;
+      renderSources(result.topSources, totals.visits);
+      if (totals.visitsWithClues) {
+        $('#suspect-count').textContent = '접속 단서 ' + format(totals.visitsWithClues) + '회 중 봇 의심 ' + format(totals.suspectedVisits) + '회';
+      }
+      if (totals.missingClues) {
+        $('#missing-clues').textContent = '직접·미확인 중 ' + format(totals.missingClues) + '회는 접속 단서가 없어 봇 여부를 알 수 없습니다.';
+        $('#missing-clues').hidden = false;
+      }
       const values = [format(totals.visitors), format(totals.visits), format(totals.aiVisits), conversion(totals)];
       metrics.forEach((node, i) => { node.textContent = values[i]; });
       const paths = group === 'paths';
@@ -879,20 +954,23 @@
       $('#source-help').textContent = paths
         ? '최근 활동순으로 첫 화면부터 최대 6개 화면을 표시합니다. 행동 보기에서 방문별 상세 기록을 확인할 수 있습니다.'
         : '경로 보기를 누르면 방문별 첫 화면과 이후 이동 순서를 확인할 수 있습니다.';
-      if (result.crawlerUnavailable) note.textContent = crawlerWarning;
-      renderAgents(result.agents);
-      exportAgents.hidden = result.crawlerUnavailable || !result.agents.length;
-      exportAgents.onclick = () => downloadCsv('자동요청', [
-        csvRow(['요청 주체', '홈·목록', '매물 상세', '전체 요청']),
-        ...result.agents.map(row => csvRow([row.agent, row.count - row.listings, row.listings, row.count])),
-      ]);
-      $('.agent-report').hidden = false;
     } catch (code) {
-      if (controller.signal.aborted) return;
-      note.textContent = feedback(code);
-      $('.agent-report').hidden = true;
+      if (!controller.signal.aborted) note.textContent = feedback(code);
     }
   }
+
+  $('#traffic-mode').addEventListener('click', event => {
+    const mode = event.target.dataset.mode;
+    if (!mode || mode === trafficMode) return;
+    closeRequestLog();
+    trafficMode = mode;
+    for (const button of event.currentTarget.children) {
+      const selected = button.dataset.mode === mode;
+      button.setAttribute('aria-pressed', String(selected));
+      document.getElementById(button.getAttribute('aria-controls')).hidden = !selected;
+    }
+    loadTraffic();
+  });
 
   function changeGroup(next) {
     group = next;
@@ -908,6 +986,7 @@
   sourceForm.addEventListener('reset', event => {
     event.preventDefault();
     $('#source-kind').value = $('#source-entry').value = '';
+    sourceForm.elements.suspected.checked = false;
     changeGroup('source');
   });
   sourceBack.addEventListener('click', () => {
@@ -931,6 +1010,7 @@
     reportRequest = controller;
     const note = $('#report-feedback');
     const query = periodQuery();
+    query.set('scope', 'visits');
     if (listingFilter) query.set('listing', listingFilter);
     reportUpdated = 0;
     note.textContent = '방문 데이터를 불러오고 있습니다.';
@@ -944,12 +1024,10 @@
       $('#totals').querySelectorAll('strong').forEach((value, i) => { value.textContent = format(metrics[i]); });
       renderActions(totals);
       renderDiscovery(result.discovery ?? []);
-      renderSources(result.topSources ?? result.acquisition, result.status.visits);
       renderListings(result.listings);
       $('#listing-caption').textContent = listingFilter ? '선택한 매물의 건수' : '활동 건수 상위 25개 매물 · 상세 조회순';
       const last = result.status.lastReceivedAt;
       note.textContent = last ? '마지막 수집 ' + kst.format(last) + ' (KST)' : '선택한 기간에 수집된 이벤트가 없습니다.';
-      if (result.crawlerUnavailable) note.textContent += " " + crawlerWarning;
       reportUpdated = Date.now();
     } catch (code) {
       if (controller.signal.aborted) return;
@@ -1655,7 +1733,10 @@
     $('#report-feedback').hidden = next !== 'reports';
     $('#page-title').textContent = selected.textContent;
     document.title = selected.textContent + ' | 차키캐치 관리자 대시보드';
-    if (previous === 'acquisition') trafficRequest?.abort();
+    if (previous === 'acquisition') {
+      trafficRequest?.abort();
+      closeRequestLog();
+    }
     if (previous === 'log' && selectedVisit?.fromAcquisition) selectedVisit = null;
     if (previous === 'approval') approvals.pause();
     if (previous) selected.focus({preventScroll: true});
@@ -1684,7 +1765,7 @@
     return new URLSearchParams(applied ?? { days: preset });
   }
   function periodTitle() {
-    return applied ? applied.from + ' ~ ' + applied.to : preset === '1' ? '오늘' : '최근 ' + preset + '일';
+    return applied ? applied.from + ' ~ ' + applied.to : '최근 ' + preset + '일';
   }
   function showRange() {
     range.hidden = $('#period-field').hidden || period.value !== 'custom';

@@ -532,7 +532,30 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex: none; accen
 #source-filters label { display: flex; align-items: center; gap: 10px; }
 #source-filters select { min-width: 148px; }
 #source-filters .text-link { margin-left: auto; }
-#source-metrics { margin-bottom: 20px; }
+#panel-reports .charts { grid-template-columns: minmax(0,1fr); }
+#panel-reports #actions { min-height: 110px; }
+@media(min-width:801px) {
+  #panel-reports #actions { grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 8%; }
+}
+#traffic-mode { display: flex; border-bottom: var(--border); margin-bottom: 22px; gap: 24px; }
+#traffic-mode button { background: none; border: 0; border-radius: 0; padding: 0 3px 12px; color: var(--muted); font-size: 16px; }
+#traffic-mode button[aria-pressed="true"] { box-shadow: inset 0 -3px var(--action); color: var(--action); }
+#traffic-mode button:enabled:hover { color: var(--action); background: none; }
+#source-filters .suspect-filter { align-items: center; flex-direction: row; gap: 7px; cursor: pointer; }
+.suspect-filter input { accent-color: var(--action); margin: 0; width: 16px; height: 16px; }
+#source-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+#traffic-overview .section-heading { flex-wrap: wrap; }
+#suspect-count { margin-top: 0; }
+#missing-clues { margin-top: 16px; word-break: keep-all; }
+#agent-metrics { margin-bottom: 20px; }
+#agent-metrics strong { overflow-wrap: anywhere; }
+#agent-summary .section-heading { flex-wrap: wrap; }
+#agent-summary .hint { margin-top: 14px; word-break: keep-all; }
+#request-history .internal-toggle { display: none; }
+#request-filter, .request-links { display: flex; flex-wrap: wrap; gap: 10px 20px; margin-top: 16px; }
+#request-listing { max-width: 200px; width: 100px; flex: 1; }
+#agents .text-link { text-align: left; overflow-wrap: anywhere; }
+#agents tbody td:last-child { font-weight: 700; }
 #source-view {
   display: flex;
   gap: 4px;
@@ -569,14 +592,8 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex: none; accen
 #acquisition.paths .listing-link { font-weight: 600; gap: 2px; }
 #acquisition.paths td:nth-child(3), #acquisition td:last-child { white-space: nowrap; }
 .traffic-guide { border-top: var(--border); margin-top: 18px; padding-top: 15px; }
-.traffic-guide summary, .agent-report summary { font-weight: 650; cursor: pointer; }
-.traffic-guide summary { font-size: 13px; }
+.traffic-guide summary { font-size: 13px; font-weight: 650; cursor: pointer; }
 .traffic-guide p { color: var(--muted); font-size: 13px; margin-top: 10px; }
-.agent-report { padding-block: 18px; }
-.agent-report summary { font-size: 16px; }
-.agent-report summary span { padding-left: 5px; font-size: 13px; color: var(--muted); }
-.agent-report summary strong { float: right; font-size: 15px; }
-.agent-report .hint { margin-top: 14px; }
 @media(max-width:1000px) {
   #acquisition :is(th,td) { padding-inline: 8px; }
   #acquisition { font-size: 13px; }
@@ -596,8 +613,9 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex: none; accen
   #source-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
   #source-filters label { flex-direction: column; align-items: start; gap: 4px; font-size: 13px; }
   #source-filters select { width: 100%; min-width: 0; }
-  #source-filters .text-link { grid-column: 1 / -1; padding-block: 0; }
-  #source-metrics { margin-bottom: 14px; }
+  #source-filters .text-link { padding-block: 6px; }
+  #agent-metrics { margin-bottom: 14px; }
+  #traffic-mode { gap: 18px; margin-bottom: 16px; }
   #source-view { gap: 1px; }
   #source-view button { font-size: 12px; padding-inline: 2px; }
   #source-view button:last-child { flex: 1.4; }
