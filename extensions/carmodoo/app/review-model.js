@@ -27,12 +27,17 @@ export function proposal(row, membershipId) {
   };
 }
 
-export function commit(proposal, plan) {
+export function commit(proposal, plan, vehicle) {
   if (!["register", "price", "renew"].includes(plan.action) || !plan.bindingId ||
       !Number.isSafeInteger(plan.version) || (plan.action === "register" ?
         plan.listingId !== null || plan.version !== 0 :
         !plan.listingId || plan.version < 1 || !Number.isSafeInteger(plan.previousPrice) ||
         (plan.action === "renew") !== (plan.previousPrice === proposal.priceManwon))) return null;
-  return Object.freeze({ ...proposal, action: plan.action, bindingId: plan.bindingId,
+  const registration = {};
+  if (plan.action==="register" && vehicle?.modelName) {
+    const {modelName,modelYear,mileageKm,fuel} = vehicle;
+    registration.vehicle = Object.freeze({modelName,modelYear,mileageKm,fuel});
+  }
+  return Object.freeze({ ...proposal, ...registration, action: plan.action, bindingId: plan.bindingId,
     listingId: plan.listingId, version: plan.version, requestId: crypto.randomUUID() });
 }

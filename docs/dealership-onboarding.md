@@ -18,14 +18,16 @@ ICUB-12의 권한 분리와 ICUB-14 비공개 파일럿에 사용할 개발 버�
 - 기존 D1은 0012 적용 여부를 먼저 확인한 뒤 `0013_staff_reporting.sql`, `0014_dealership_onboarding.sql`을 순서대로 적용한다. 새 D1은 0001부터 적용한다. 0013은 수원 담당자 통계용 뷰를 만든다. 직원 앱도 이 뷰를 사용하므로 Pages보다 먼저 적용한다. 기존 데이터를 채워 넣거나 `dealership_settings.require_mapping`을 변경하지 않는다.
 - 같은 Cloudflare Access 팀에 별도 애플리케이션을 만든다. `chakeycatch.com/partner/*`와 `chakeycatch.com/api/partner/*` 두 경로를 **하나의 전용 audience**로 보호한다. 기존 고객 홈페이지와 상담 접수 경로는 보호 범위에서 제외한다. 비공개 파일럿은 승인된 테스트 이메일만 OTP로 인증하도록 제한한다. 딜러 초대 자체는 Access 정책을 수정하지 않는다.
 - 기존 관리자 앱의 경로에 `admin.chakeycatch.com/admin/dealerships/*`와 `admin.chakeycatch.com/api/admin/dealerships`가 포함되는지 확인한다. 상사 전용 `ACCESS_PARTNER_AUD`는 `ACCESS_AUD` 및 `ACCESS_ADMIN_AUD`와 다르게 지정한다. 서명, 팀 발급자, 용도, 만료, 발급 시각, 이메일과 고유 주체를 확인한다. 발급 시각 기준 15분 이내에 민감한 변경을 처리하고 로컬 세션은 최대 12시간 유지한다. 실제 OTP 재확인은 Access 세션 정책에 달려 있으므로 테스트 계정으로 재인증 동작을 확인한다.
-- `geo-publisher/pages`에서 아래 명령으로 정적 파일 세 개의 릴리스 식별자를 계산한다. 같은 파일을 기존 비공개 R2 버킷의 `geo-public/onboarding/<식별자>/` 바로 아래에 각각 원래 파일명으로 올린다. `GEO_ONBOARDING_RELEASE`에 식별자를 넣는다. 기존 고객 공개본이나 기존 `GEO_ADMIN_RELEASE`를 덮어쓰지 않는다.
+- `geo-publisher/pages`에서 아래 명령으로 정적 파일 네 개의 릴리스 식별자를 계산한다. 같은 파일을 기존 비공개 R2 버킷의 `geo-public/onboarding/<식별자>/` 바로 아래에 각각 원래 파일명으로 올린다. `GEO_ONBOARDING_RELEASE`에 식별자를 넣는다. 기존 고객 공개본이나 기존 `GEO_ADMIN_RELEASE`를 덮어쓰지 않는다.
 
 ```sh
-sha256sum onboarding/index.html onboarding/portal.css onboarding/portal.js | sha256sum
+sha256sum onboarding/index.html onboarding/portal.css onboarding/portal.js onboarding/stock.js | sha256sum
 ```
 
 - Pages에서 기존 live 모드와 `GEO_PLATFORM_RBAC=true`를 유지한다. 위 설정이 완료된 별도 환경에서 `GEO_ONBOARDING_ENABLED=true`, `GEO_PARTNER_ENABLED=true`로 검증한다. 재고 등록 유효기간과 광고 연동은 독립적인 정책이다. 롤백 시 두 플래그를 모두 끄고 기존 수원 상담함과 직원 메뉴를 다시 점검한다. 기존 D1과 재고 및 감사 이력은 보존한다.
 - 기존 직원의 메뉴를 고정된 경로 목록으로 제한한다. 개인 상담함과 상태 변경은 기존 상담만 처리한다. 직원 통계·활동 로그·유입 분석에서는 상사 매물 이벤트와 상사 매물에서 시작한 방문을 제외한다. 기존 공개 크롤러 보고서의 집계 수치는 사이트 전체 기준이다. 크롤러 상세 이력은 수원 형식의 매물과 매물 ID 없는 건만 표시한다.
+
+상사 재고 관리와 운영자 매물 검수는 [재고 관리 절차](partner-inventory.md)를 따른다. 새 화면을 올리기 전에 D1의 `0015_stock_review.sql`과 정적 파일 네 개를 읽을 수 있는 Pages 코드를 준비한다.
 
 ## 파일럿 전에 정할 사항
 
@@ -40,6 +42,7 @@ sha256sum onboarding/index.html onboarding/portal.css onboarding/portal.js | sha
 ```sh
 npm run check
 node --check onboarding/portal.js
+node --check onboarding/stock.js
 WRANGLER_SEND_METRICS=false node --test --test-concurrency=1 test/*.test.ts ../../deploy/cloudflare/geo-consultation-sms/worker.test.mjs
 ```
 

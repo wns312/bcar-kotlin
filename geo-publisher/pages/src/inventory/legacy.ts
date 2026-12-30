@@ -10,7 +10,7 @@ type LegacyRelease = {
   cars: ReadonlyArray<{ publicId: string; carNumber: string }>;
 };
 
-async function liveReleaseId(bucket: R2Bucket) {
+export async function liveReleaseId(bucket: R2Bucket) {
   const pointer = await bucket.get("geo-public/inventory/current.json");
   if (!pointer) throw new Error("legacy_unavailable");
   const bytes = await pointer.arrayBuffer();

@@ -1,4 +1,5 @@
 import { error, json, readJson, RequestError } from "../http.ts";
+import { vehicleBodyLimit } from "./vehicle.ts";
 import { directStock, inventoryCommand } from "./commands.ts";
 
 type Stock = {
@@ -18,12 +19,14 @@ export async function carmodoo(request: Request, db: D1Database, digest: string,
   if (!scope) return error(403, "membership_required");
   if (request.method === "GET") return json({ ...scope, linked: !!scope.linked, configured });
   if (request.method !== "POST") return error(405, "method_not_allowed");
-  const input = await readJson(request, 4096);
+  const input = await readJson(request, vehicleBodyLimit);
   if (input.membershipId !== scope.membershipId) return error(403, "membership_changed");
   if (!configured) return error(503, "inventory_validity_unset");
   const preview = input.action === "preview";
   const fields = ["membershipId", "action", "ownerAgencyKey", "plate", "presentation", "externalId",
     "priceManwon", "trade", "confirmed"];
+  const hasVehicle = input.action==="register" && Object.hasOwn(input,"vehicle");
+  if (hasVehicle) fields.push("vehicle");
   if (!preview) fields.push("requestId", "bindingId", "listingId", "version");
   if (fields.length !== Object.keys(input).length || !fields.every(k => Object.hasOwn(input, k))) {
     return error(400, "invalid_inventory_command");
@@ -67,6 +70,7 @@ export async function carmodoo(request: Request, db: D1Database, digest: string,
   if (action === "register" && listingId === null && version === 0) {
     return json(await inventoryCommand(db, session, {
       action, requestId, ...stock, confirmed: true, bindingId: binding.id, regionCode: binding.regionCode,
+      ...(hasVehicle ? {vehicle:input.vehicle} : {}),
       assignedId: scope.role === "dealer" ? scope.membershipId : null,
     }, validity));
   }

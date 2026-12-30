@@ -46,3 +46,13 @@ test("only selected fields leave the extension and a preview never implies a wri
     assert.equal(commit(draft,{ ...preview,action:action==="price"?"renew":"price" }),null);
   }
 });
+
+test("only registration sends displayed specifications, never a source URL or photo", () => {
+  const vehicle = {modelName:"현대 아반떼",modelYear:2022,mileageKm:0,fuel:"가솔린"};
+  for (const row of examples.slice(0,3)) {
+    const draft = proposal({...row,vehicle},"member");
+    assert.equal(draft.vehicle,undefined);
+    const body = commit(draft,simulate(draft),{...vehicle,photo:"private",url:"private"});
+    assert.deepEqual(body.vehicle,body.action==="register" ? vehicle : undefined);
+  }
+});

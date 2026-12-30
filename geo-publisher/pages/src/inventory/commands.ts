@@ -1,5 +1,6 @@
 import { RequestError, uuidPattern } from "../http.ts";
 
+import { saveVehicle, vehicleProfile } from "./vehicle.ts";
 import type { AccessIdentity } from "../platform-admins.ts";
 
 export type Session =
@@ -65,6 +66,7 @@ function parseCommand(input: Fields, validityMs: number) {
         "trade",
         "priceManwon",
         "confirmed",
+        ...(Object.hasOwn(input,"vehicle") ? ["vehicle"] : []),
       );
       const { trade, priceManwon, ...identity } = directStock(input);
       return {
@@ -116,7 +118,7 @@ function parseCommand(input: Fields, validityMs: number) {
 }
 
 // The caller supplies an authenticated session reference, never an actor or dealership from the body.
-function actor(session: Session) {
+export function actor(session: Session) {
   if (session.kind === "partner") {
     return {
       sql: "SELECT membership_id AS id,dealership_id FROM active_partner_sessions WHERE digest=?",
@@ -141,13 +143,15 @@ async function fingerprint(command: ReturnType<typeof parseCommand>) {
   return Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-export async function inventoryCommand(db: D1Database, session: Session, input: Fields, validityMs: number) {
+export async function inventoryCommand(db: D1Database, session: Session, input: Fields, validityMs: number, releaseId?: string) {
   const cmd = parseCommand(input, validityMs);
   if ((session.kind === "reviewer") !== ["approve", "block", "unblock"].includes(cmd.action)) {
     throw new RequestError(403, "inventory_denied");
   }
   const id = cmd.id ?? "p" + crypto.randomUUID().replaceAll("-", "").slice(0, 21);
   const who = actor(session);
+  const vehicle = cmd.id===null && Object.hasOwn(input,"vehicle") ? await vehicleProfile(input.vehicle) : null;
+  if (vehicle) Object.assign(cmd.data,{vehicleHash:vehicle.hash});
   const hash = await fingerprint(cmd);
   const tenant =
     session.kind === "partner" ? "a.dealership_id" : "(SELECT dealership_id FROM inventory_stock WHERE listing_id=?)";
@@ -161,12 +165,16 @@ export async function inventoryCommand(db: D1Database, session: Session, input: 
         AND s.stock_state NOT IN ('sold','returned','withdrawn'))`,
     args: [cmd.data.bindingId, cmd.data.externalId],
   } : { sql: "1", args: [] };
+  // HTTP reviewers must have read the same live R2 generation as the D1
+  // snapshot checked by the approval trigger, including under concurrent refresh.
+  const release = cmd.action === "approve" && releaseId !== undefined;
   // D1 batch is transactional. Resolve live authority inside the INSERT, including on retries.
   const write = db
     .prepare(
       `INSERT INTO inventory_events(actor_kind,actor_id,dealership_id,request_id,
       fingerprint,listing_id,action,expected_version,data)
     SELECT ?,a.id,${tenant},?,?,?,?,?,? FROM (${who.sql}) a WHERE ${guard.sql}
+      ${release ? "AND EXISTS (SELECT 1 FROM inventory_legacy_head WHERE release_id=?)" : ""}
     ON CONFLICT(actor_kind,actor_id,request_id) DO NOTHING`,
     )
     .bind(
@@ -180,6 +188,7 @@ export async function inventoryCommand(db: D1Database, session: Session, input: 
       JSON.stringify(cmd.data),
       ...who.args,
       ...guard.args,
+      ...(release ? [releaseId] : []),
     );
   const read = db
     .prepare(
@@ -191,14 +200,15 @@ export async function inventoryCommand(db: D1Database, session: Session, input: 
     )
     .bind(...who.args, session.kind, cmd.requestId, hash);
   const [insert, result] = await db
-    .batch<{ listingId: string; eventId: number; version: number; state: string }>([write, read])
+    .batch<{ listingId: string; eventId: number; version: number; state: string }>([write, read, ...(vehicle ? [saveVehicle(db,vehicle,id)] : [])])
     .catch(inventoryFailure);
   const row = result.results[0];
+  if (!row && release) throw new RequestError(409, "inventory_conflict");
   if (!row) throw new RequestError(403, "inventory_denied");
   return { ...row, replayed: !insert.meta.changes };
 }
 
-function inventoryFailure(err: unknown): never {
+export function inventoryFailure(err: unknown): never {
   const text = String(err);
   if (
     /constraint|invalid_binding|closed_presentation|stock_unavailable|membership_required|access_denied|invalid_assignee|invalid_approval|publication_blocked|duplicate_request|cannot_release_hold/i.test(
@@ -293,19 +303,58 @@ export async function inventoryHistory(db: D1Database, session: Session, listing
   key(listingId, listingPattern);
   if (before) key(before, /^[1-9][0-9]{0,15}$/);
   const cursor = before ? positive(Number(before)) : Number.MAX_SAFE_INTEGER;
-  const result = await db
-    .prepare(
-      `SELECT e.seq AS eventId, e.action, e.recorded_ms AS recordedMs,
-      CASE WHEN e.action IN ('register','price') THEN e.data->>'priceManwon' END AS priceManwon
-    FROM (${who.sql}) a JOIN inventory_events e ON e.listing_id=? AND e.seq<?
-    WHERE a.dealership_id IS NULL OR (a.dealership_id=e.dealership_id AND EXISTS (
-      SELECT 1 FROM listing_access x WHERE x.membership_id=a.id AND x.listing_id=e.listing_id))
-    ORDER BY e.seq DESC LIMIT 51`,
-    )
+  const result = await db.prepare(`WITH timeline AS (
+    SELECT row_number() OVER (ORDER BY e.anchor,e.step) AS position,
+      CASE WHEN e.step=0 THEN e.anchor ELSE -e.step END AS eventId, e.action,
+      e.recorded_ms AS recordedMs, e.price_manwon AS priceManwon, e.reason
+    FROM (${who.sql}) a JOIN inventory_activity e ON e.listing_id=?
+    WHERE a.dealership_id IS NULL OR EXISTS (SELECT 1 FROM listing_access x
+      WHERE x.membership_id=a.id AND x.dealership_id=a.dealership_id AND x.listing_id=e.listing_id)
+    ) SELECT * FROM timeline WHERE position<? ORDER BY position DESC LIMIT 51`)
     .bind(...who.args, listingId, cursor)
-    .all<{ eventId: number }>()
+    .all<{ position: number }>()
     .catch(inventoryFailure);
   if (!result.results.length && !before) throw new RequestError(404, "inventory_not_found");
   const rows = result.results.slice(0, 50);
-  return { rows, next: result.results.length > rows.length ? rows.at(-1)?.eventId : undefined };
+  return { rows, next: result.results.length > rows.length ? rows.at(-1)?.position : undefined };
+}
+
+// Only a manager can reassign a live vehicle. Rejection is a review hold,
+// with a fixed partner-visible reason and a separate reviewer-only release.
+export async function decideStock(db: D1Database, session: Session, input: Fields) {
+  const action = key(input.action, /^(assign|reject|pause|vehicle)$/);
+  const assign = action === "assign";
+  if ((action === "reject") !== (session.kind === "reviewer")) throw new RequestError(403, "inventory_denied");
+  const extra = action==="vehicle" ? ["vehicle"] : assign ? ["assignedId"] : action === "reject" ? ["reason"] : [];
+  shape(input, "action", "listingId", "version", "requestId", ...extra);
+  const id = key(input.listingId, listingPattern);
+  const version = positive(input.version);
+  const requestId = key(input.requestId, uuidPattern);
+  const assigned = !assign || input.assignedId === null ? null : key(input.assignedId);
+  const reason = action !== "reject" ? null : key(input.reason, /^(ownership|rights|identity|duplicate|price)$/);
+  const who = actor(session);
+  const vehicle = action==="vehicle" ? await vehicleProfile(input.vehicle) : null;
+  const params = [session.kind,requestId,action,version,assigned,reason,vehicle?.hash ?? null];
+  const insert = db.prepare(`INSERT INTO inventory_decisions
+      (listing_id,prior_event,actor_id,actor_kind,request_id,action,expected_version,assigned_id,reason,vehicle_hash)
+    SELECT l.listing_id,(SELECT max(seq) FROM inventory_events WHERE listing_id=l.listing_id),a.id,?,?,?,?,?,?,?
+    FROM (${who.sql}) a JOIN partner_listings l ON l.listing_id=?
+    WHERE a.dealership_id IS NULL OR EXISTS (SELECT 1 FROM listing_access x WHERE x.listing_id=l.listing_id
+      AND x.membership_id=a.id AND x.dealership_id=a.dealership_id ${assign ? "AND x.can_manage" : ""})
+    ON CONFLICT(actor_kind,actor_id,request_id) DO NOTHING`).bind(...params,...who.args,id);
+  const read = db.prepare(`SELECT l.listing_id AS listingId,l.version,s.stock_state AS state
+    FROM (${who.sql}) a JOIN inventory_decisions d ON d.actor_id=a.id
+    JOIN partner_listings l ON l.listing_id=d.listing_id JOIN inventory_stock s ON s.listing_id=l.listing_id
+    WHERE d.actor_kind=? AND d.request_id=? AND d.action=? AND d.expected_version=?
+      AND d.assigned_id IS ? AND d.reason IS ? AND d.vehicle_hash IS ? AND d.listing_id=?
+      AND (a.dealership_id IS NULL OR EXISTS (SELECT 1 FROM listing_access x WHERE x.listing_id=l.listing_id
+        AND x.membership_id=a.id AND x.dealership_id=a.dealership_id ${assign ? "AND x.can_manage" : ""}))`)
+    .bind(...who.args,...params,id);
+  const statements = [insert,read];
+  if (vehicle && session.kind==="partner") {
+    statements.push(saveVehicle(db,vehicle,id,{digest:session.digest,requestId,version}));
+  }
+  const [write, result] = await db.batch<{ listingId:string; version:number; state:string }>(statements).catch(inventoryFailure);
+  if (!result.results.length) throw new RequestError(403, "inventory_denied");
+  return { ...result.results[0], replayed: !write.meta.changes };
 }

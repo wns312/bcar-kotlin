@@ -42,11 +42,13 @@ export async function partner(request: Request, env: Env) {
     if (request.method === "POST" && request.headers.get("X-Chakey-Request") !== "partner") {
       return error(403, "invalid_origin");
     }
+    const expected = request.headers.get("X-Chakey-Membership");
+    if (expected !== null && expected !== membershipId) return error(403, "membership_changed");
     if (extension) {
       if (!onboard) return error(404, "not_found");
       return carmodoo(request, db, key, Number(env.GEO_INVENTORY_VALIDITY_MS));
     }
-    return handleInventory(request, db, { kind: "partner", digest: key }, Number(env.GEO_INVENTORY_VALIDITY_MS));
+    return handleInventory(request, db, { kind: "partner", digest: key }, Number(env.GEO_INVENTORY_VALIDITY_MS), env.GEO_PUBLIC_BUCKET);
   }
 
   // Join the active session again in each query so a concurrent revocation takes effect.

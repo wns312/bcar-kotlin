@@ -13,13 +13,13 @@ API = SITE + "/api/partner/inventory/carmodoo"
 SOURCE = "https://carmodoo.co.kr/"
 LIST = """<meta charset="UTF-8">
 <table><tr><th>차량번호</th><th>매물번호</th><th>제시번호</th><th>보유상사코드</th>
-<th>가격(만원)</th><th>상사명</th><th>매매구분</th><th>판매상태</th><th>비고</th></tr>
-<tr><td>00 가 1234</td><td>car-1</td><td>제시-1</td><td>A</td><td>1,250</td><td>예시</td><td>직접매도</td><td>판매중</td><td>PRIVATE</td></tr>
-<tr><td>00가1235</td><td>car-2</td><td>제시-2</td><td>A</td><td>2,100</td><td>예시</td><td>직접매도</td><td>판매중</td><td></td></tr>
-<tr><td>00가1236</td><td>car-3</td><td>제시-3</td><td>A</td><td>900</td><td>예시</td><td>매매알선</td><td>판매중</td><td></td></tr>
-<tr><td>00가1237</td><td>car-4</td><td>제시-4</td><td>A</td><td>900</td><td>예시</td><td>직접매도</td><td>예약</td><td></td></tr>
-<tr><td>00가1238</td><td>car-5</td><td>제시-5</td><td>B</td><td>900</td><td>타사</td><td>직접매도</td><td>판매중</td><td></td></tr>
-<tr hidden><td>00가1239</td><td>car-6</td><td>제시-6</td><td>A</td><td>900</td><td>예시</td><td>직접매도</td><td>판매중</td><td></td></tr>
+<th>가격(만원)</th><th>상사명</th><th>매매구분</th><th>판매상태</th><th>비고</th><th>차명</th><th>연식</th><th>주행거리</th><th>연료</th></tr>
+<tr><td>00 가 1234</td><td>car-1</td><td>제시-1</td><td>A</td><td>1,250</td><td>예시</td><td>직접매도</td><td>판매중</td><td>PRIVATE</td><td>현대 아반떼 1.6</td><td>2022년식</td><td>38,200 km</td><td>가솔린</td></tr>
+<tr><td>00가1235</td><td>car-2</td><td>제시-2</td><td>A</td><td>2,100</td><td>예시</td><td>직접매도</td><td>판매중</td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>00가1236</td><td>car-3</td><td>제시-3</td><td>A</td><td>900</td><td>예시</td><td>매매알선</td><td>판매중</td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>00가1237</td><td>car-4</td><td>제시-4</td><td>A</td><td>900</td><td>예시</td><td>직접매도</td><td>예약</td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><td>00가1238</td><td>car-5</td><td>제시-5</td><td>B</td><td>900</td><td>타사</td><td>직접매도</td><td>판매중</td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr hidden><td>00가1239</td><td>car-6</td><td>제시-6</td><td>A</td><td>900</td><td>예시</td><td>직접매도</td><td>판매중</td><td></td><td></td><td></td><td></td><td></td></tr>
 </table>"""
 DETAIL = """<meta charset="UTF-8"><table>
 <tr><th>차량번호</th><td>00나2000</td><th>보유상사코드</th><td>A</td></tr>
@@ -134,6 +134,7 @@ def run(app, profile):
         assert len(calls) == 1 and calls[0][0] is None
         page.locator("#next").click()
         page.get_by_text("변경할 재고").wait_for()
+        assert "현대 아반떼 1.6" in page.locator("#rows").inner_text()
         assert len(calls) == 2
         body, origin, header = calls[1]
         assert origin == SITE and header == "partner"
@@ -147,6 +148,7 @@ def run(app, profile):
         page.locator("#next").click()
         page.get_by_text("이미 접수됨").wait_for()
         assert len(calls) == 4 and calls[2] == calls[3] and calls[2][0]["action"] == "register"
+        assert calls[2][0]["vehicle"] == dict(modelName="현대 아반떼 1.6",modelYear=2022,mileageKm=38200,fuel="가솔린")
         assert not unmatched and not errors, (unmatched, errors)
         ctx.close()
         print("PASS Chromium MV3: isolated capture, local demo, portal origin, selected payload, explicit retry")

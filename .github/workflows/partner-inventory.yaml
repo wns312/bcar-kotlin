@@ -33,6 +33,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: node --check onboarding/portal.js
+      - run: node --check onboarding/stock.js
       - run: node --test --test-concurrency=1 test/*.test.ts ../../deploy/cloudflare/geo-consultation-sms/worker.test.mjs
 
   extension:
@@ -55,3 +56,10 @@ jobs:
       - run: python -m pip install playwright==1.57.0
       - run: python -m playwright install --with-deps --no-shell chromium
       - run: python test/browser.py
+      - name: Verify partner and reviewer screens against isolated Pages and D1
+        working-directory: geo-publisher/pages
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          npm ci
+          python test/stock-browser.py

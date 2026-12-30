@@ -16,6 +16,18 @@
     application_conflict: "이미 접수된 등록 정보나 기존 소속이 있는지 확인해 주세요.",
     invalid_delegation: "이미 위임했거나 소속이 변경됐습니다. 새로고침해 주세요.",
     membership_required: "활성 소속을 확인할 수 없습니다. 승인 상태를 확인해 주세요.",
+    inventory_conflict: "재고가 바뀌었거나 등록 정보가 중복됩니다. 새로고침 후 매물과 증빙을 다시 확인해 주세요.",
+    invalid_vehicle: "차명과 연식, 주행거리, 연료를 확인해 주세요. 연락처나 차대번호는 입력할 수 없습니다.",
+    conflicting_photo: "사진 교체와 삭제 중 하나만 선택해 주세요.",
+    invalid_review_photo: "사진을 처리할 수 없습니다. 12MB 이하의 JPG, PNG, WebP 사진을 선택해 주세요.",
+    inventory_not_found: "매물 또는 담당 권한이 변경됐습니다. 목록을 새로고침해 주세요.",
+    invalid_inventory_command: "매물번호, 가격과 증빙 번호의 형식을 확인해 주세요.",
+    inventory_snapshot_required: "최신 수원 재고를 확인할 수 없어 공개 승인을 보류했습니다.",
+    inventory_denied: "지금은 이 재고를 처리할 권한이 없습니다. 소속과 담당자를 다시 확인해 주세요.",
+    inventory_validity_unset: "재고 유효기간을 설정한 후 등록하거나 갱신할 수 있습니다.",
+    unverified_agency: "운영자가 연결한 카모두 보유 상사 코드를 확인해 주세요.",
+    membership_changed: "다른 탭에서 로그인한 상사가 바뀌었습니다. 입점과 소속에서 다시 확인해 주세요.",
+    already_registered: "기존 매물입니다. 재고 목록에서 갱신하거나 가격을 변경해 주세요.",
     owner_required: "상사 대표만 처리할 수 있습니다.",
   };
   const node = (tag, text, cls) => {
@@ -62,10 +74,11 @@
       controls.forEach(b => b.disabled = false);
     }
   }
-  async function request(path, body, method = body ? "POST" : "GET") {
+  async function request(path, body, method = body ? "POST" : "GET", membership = null) {
     const response = await fetch(path, {
       method, cache: "no-store", credentials: "same-origin", redirect: "manual",
-      headers: { "Content-Type": "application/json", "X-Chakey-Request": "partner" },
+      headers: { "Content-Type": "application/json", "X-Chakey-Request": "partner",
+        ...(membership ? {"X-Chakey-Membership":membership} : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
     const data = await response.json().catch(() => null);
@@ -81,18 +94,25 @@
     el("problem").textContent = "";
     el("submit").textContent = title;
     el("fields").replaceChildren();
-    for (const [key, title] of fields) {
+    for (const [key, title, options = {}] of fields) {
       const label = node("label", title);
-      const input = node("input");
+      const input = node(options.choices ? "select" : "input");
+      if (options.choices) {
+        for (const [value,text] of options.choices) input.add(new Option(text,value));
+      }
       input.name = key;
-      input.required = true;
+      input.required = options.required !== false;
       input.autocomplete = "off";
-      input.maxLength = key === "reason" ? 200 : key === "applicant" ? 40 : 96;
+      if (!options.choices) input.maxLength = key === "reason" ? 200 : key === "applicant" ? 40 : 96;
       if (key.endsWith("Ref")) {
         input.pattern = "[A-Za-z0-9][A-Za-z0-9_.:\\-]*";
         input.placeholder = "증빙 보관 번호";
       }
-      label.append(input);
+      if (options.attrs) Object.assign(input, options.attrs);
+      if (input.type === "checkbox") {
+        label.className = "check";
+        label.prepend(input);
+      } else label.append(input);
       el("fields").append(label);
     }
     confirmTask = perform;
@@ -222,6 +242,8 @@
     return item;
   }
   async function loadPartner() {
+    stockSession = null;
+    el("sections").hidden = true;
     el("team").hidden = true;
     el("members").replaceChildren();
     el("applications").replaceChildren();
@@ -232,6 +254,8 @@
       throw err;
     });
     const current = data.applications.find(row => row.id === session?.membershipId);
+    el("sections").hidden = !desk || !current;
+    if (current) stockSession = { ...session, shopName: current.shopName };
     el("applications").append(...data.applications.map(row => myCard(row,session)));
     if (!data.applications.length) el("applications").append(node("p","등록된 소속이나 초대가 없습니다.","empty"));
     if (current?.role === "owner") {
@@ -241,10 +265,33 @@
       el("team").hidden = false;
     }
   }
-  const reload = () => admin ? loadQueue() : loadPartner();
+  let stockSession = null;
+  // An incomplete asset release must not take down existing onboarding.
+  const desk = window.createStockDesk?.({ admin, el, node, action, date, run, confirmAction,
+    send: (path,body) => request(path,body,undefined,stockSession?.membershipId),
+    session: () => stockSession });
+  const reload = () => desk && !el("stock").hidden ? desk.load() : admin ? loadQueue() : loadPartner();
+  function section(inventory) {
+    if (!desk || (inventory && !admin && !stockSession)) return;
+    el("stock").hidden = !inventory;
+    el(admin ? "admin" : "partner").hidden = inventory;
+    el("directoryTab").setAttribute("aria-pressed",String(!inventory));
+    el("stockTab").setAttribute("aria-pressed",String(inventory));
+    el("title").textContent = inventory ? (admin ? "매물 검수" : "재고 관리") : admin ? "상사 관리" : "입점과 소속 관리";
+    el("intro").textContent = inventory ? (admin ? "자사 보유와 광고 권한을 대조한 뒤 승인하세요. 승인은 소비자 광고 게시와 별개입니다."
+      : stockSession.shopName + " · " + (stockSession.role === "owner" ? "대표" : stockSession.canManage ? "상사관리자" : "담당 딜러"))
+      : admin ? "상사 입점과 딜러 소속을 심사하고 승인 이력을 확인합니다." : "";
+    desk.reset();
+    return reload();
+  }
+  el("stockTab").onclick = () => run(() => section(true));
+  el("directoryTab").onclick = () => run(() => section(false));
   el("reload").onclick = () => run(reload);
   if (admin) {
     el("admin").hidden = el("back").hidden = false;
+    el("sections").hidden = !desk;
+    el("directoryTab").textContent = "입점 심사";
+    el("stockTab").textContent = "매물 검수";
     el("back").href = "/admin/";
     el("role").textContent = "운영자";
     el("intro").textContent = "상사 입점과 딜러 소속을 심사하고 승인 이력을 확인합니다.";

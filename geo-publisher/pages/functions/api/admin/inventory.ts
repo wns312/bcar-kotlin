@@ -12,5 +12,5 @@ export const onRequest: PagesFunction<Env, string, PlatformActor> = ({ request, 
   if (!data.platformId || !data.identity) return error(403, "admin_required");
   return handleInventory(request, env.GEO_DB, {
     kind: "reviewer", platformId: data.platformId, identity: data.identity,
-  }, Number(env.GEO_INVENTORY_VALIDITY_MS));
+  }, Number(env.GEO_INVENTORY_VALIDITY_MS), env.GEO_PUBLIC_BUCKET);
 };

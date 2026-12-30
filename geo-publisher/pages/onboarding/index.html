@@ -9,6 +9,7 @@
   <link rel="icon" href="/assets/chakey-symbol.svg">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="./portal.css">
+  <script src="./stock.js" defer></script>
   <script src="./portal.js" defer></script>
 </head>
 <body>
@@ -24,8 +25,13 @@
     <button id="reload" class="quiet">새로고침</button>
   </div>
   <p id="intro"></p>
+  <nav id="sections" aria-label="상사 업무" hidden>
+    <button type="button" id="directoryTab" aria-pressed="true">입점과 소속</button>
+    <button type="button" id="stockTab" aria-pressed="false">재고 관리</button>
+  </nav>
   <div id="notice" role="status" aria-live="polite" hidden></div>
   <noscript>이 화면을 사용하려면 자바스크립트를 켜 주세요.</noscript>
+  <section id="stock" class="stack" aria-label="재고 관리" hidden></section>
   <section id="admin" hidden>
     <nav id="states" aria-label="상사와 딜러 심사 상태"></nav>
     <div id="queue" class="stack"></div>
@@ -70,6 +76,7 @@
     </div>
   </div>
 </main>
+<dialog id="vehicleDetail" aria-labelledby="vehicleTitle"></dialog>
 <dialog id="confirm" aria-labelledby="confirmTitle">
   <form id="decision" method="post">
     <h2 id="confirmTitle"></h2>
