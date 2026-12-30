@@ -18,7 +18,7 @@ suspend fun <T> retryOnFailure(
         try {
             return block()
         } catch (e: WebClientException) {
-            logger.warn("fetch failed (attempt ${attempt + 1}/$maxAttempts), pausing $pause: ${e.message}")
+            logger.warn("fetch failed (attempt ${attempt + 1}/$maxAttempts), pausing $pause exception=${e::class.simpleName}")
             delay(pause)
         }
     }

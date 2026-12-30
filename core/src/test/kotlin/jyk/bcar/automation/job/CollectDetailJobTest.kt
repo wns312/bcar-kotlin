@@ -1,11 +1,15 @@
 package jyk.bcar.automation.job
 
+import jyk.bcar.automation.job.decider.DefaultJobChainDecider
+import jyk.bcar.automation.job.result.DetailOutcome
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.UploadStatus
 import jyk.bcar.policy.DetailCollectionPolicy
 import jyk.bcar.port.DetailCarSource
+import jyk.bcar.port.DetailFailureOrigin
 import jyk.bcar.port.DetailFallbackPaused
+import jyk.bcar.port.DetailHttpFailure
 import jyk.bcar.port.DetailSourceUnavailable
 import jyk.bcar.port.TakeoverListing
 import kotlinx.coroutines.CancellationException
@@ -82,6 +86,8 @@ class CollectDetailJobTest {
 
         assertEquals(listOf("good"), cars.saved.map { it.carNumber })
         assertEquals(listOf("old"), cars.refreshed.map { it.first.carNumber })
+        assertEquals(DetailOutcome.DEFERRED, result.outcome)
+        assertTrue(result.message.orEmpty().contains("refreshDeferred=1 refreshBlocked=false"))
         assertEquals(1, result.remaining)
         assertTrue(result.chainEnded)
         assertEquals(1, control.completed)
@@ -134,6 +140,79 @@ class CollectDetailJobTest {
         assertTrue(result.chainEnded)
         assertEquals(3, result.chainsDone)
         assertEquals(1, control.completed)
+    }
+
+    @Test
+    fun pauseEndsOnlyTheAssignedChainAndPreservesPartialWrites() = runTest {
+        for (origin in DetailFailureOrigin.entries) {
+            for (status in listOf(403, 429)) {
+                val cars = RecordingCars(listOf(draftCar("good"), draftCar("blocked"), draftCar("later")))
+                val control = RecordingControl(doneCount = 7)
+                val source = DetailCarSource {
+                    if (it.carNumber != "good") throw DetailHttpFailure("carmodoo:pocari", status, origin, false, Exception())
+                    carDetail()
+                }
+                val result = CollectDetailJob(cars, control, DetailCollectionOptions(7, 2), DetailCollectionPolicy(), source).execute()
+                assertEquals(listOf("good"), cars.saved.map { it.carNumber })
+                assertEquals(2, result.remaining)
+                assertEquals(DetailOutcome.PAUSED, result.outcome)
+                assertTrue(result.chainEnded && result.success)
+                assertEquals(1, control.completed)
+                assertEquals("assign-cars", DefaultJobChainDecider(7).decide(result).single().jobName)
+            }
+        }
+    }
+
+    @Test
+    fun alreadyPausedFirstListingSkipsRefreshAndNextHopButTransientFailureRetries() = runTest {
+        for (status in listOf(429, 503)) {
+            val cars = RecordingCars(listOf(draftCar("blocked"), draftCar("old").copy(detail = carDetail())))
+            val control = RecordingControl()
+            var attempts = 0
+            val origin = if (status == 429) DetailFailureOrigin.GATE else DetailFailureOrigin.HTTP
+            val source = DetailCarSource {
+                attempts++
+                throw DetailHttpFailure("carmodoo:pocari", status, origin, false, Exception())
+            }
+            val options = DetailCollectionOptions(7, 2, disclosureLimit = 2)
+            val result = CollectDetailJob(cars, control, options, DetailCollectionPolicy(), source).execute()
+            assertEquals(1, attempts)
+            assertEquals(1, result.remaining)
+            assertTrue(cars.writes.isEmpty())
+            val next = DefaultJobChainDecider(7).decide(result)
+            if (status == 429) {
+                assertTrue(next.isEmpty())
+                assertEquals(1, control.completed)
+                assertEquals(DetailOutcome.PAUSED, result.outcome)
+            } else {
+                assertEquals("1", next.single().parameters["hop"])
+                assertEquals(0, control.completed)
+                assertEquals(DetailOutcome.UNAVAILABLE, result.outcome)
+            }
+        }
+    }
+
+    @Test
+    fun refreshPauseIsVisibleEvenWithAllNewListingsDeferredOrRefreshOnly() = runTest {
+        for (only in listOf(false, true)) {
+            val cars = RecordingCars(listOf(draftCar("new"), draftCar("old").copy(detail = carDetail())))
+            val control = RecordingControl()
+            val source = DetailCarSource {
+                if (it.detail == null) throw DetailFallbackPaused(403, DetailSourceUnavailable("paused", Exception()))
+                throw DetailHttpFailure("carmodoo:pocari", 429, DetailFailureOrigin.HTTP, true, Exception())
+            }
+            val options = DetailCollectionOptions(7, 2, disclosureLimit = 150, disclosuresOnly = only)
+            val result = CollectDetailJob(cars, control, options, DetailCollectionPolicy(), source).execute()
+            val summary = result.message.orEmpty()
+            assertTrue(summary.contains("blocked=true"))
+            assertTrue(summary.contains("refreshAttempted=1 refreshDeferred=0 refreshBlocked=true"))
+            assertTrue(summary.contains("refreshed=0"))
+            if (!only) assertTrue(summary.contains("deferred=1 outcome=PAUSED newBlocked=false"))
+            assertEquals(DetailOutcome.PAUSED, result.outcome)
+            assertTrue(DefaultJobChainDecider(7).decide(result).isEmpty())
+            assertEquals(if (only) 0 else 1, control.completed)
+            assertTrue(cars.writes.isEmpty() && cars.refreshed.isEmpty())
+        }
     }
 
     @Test
