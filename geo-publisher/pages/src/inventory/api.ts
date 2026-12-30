@@ -1,7 +1,7 @@
 import { error, json, readJson, RequestError, serve } from "../http.ts";
 import { inventoryDesk, inventoryPhoto, releasePointer } from "./desk.ts";
 import { vehicleBodyLimit } from "./vehicle.ts";
-import { decideStock, inventoryCommand, inventoryHistory, listInventory, manageBinding } from "./commands.ts";
+import { decideStock, inventoryCommand, inventoryHistory, listInventory, manageBinding, reviewOwner } from "./commands.ts";
 import type { Session } from "./commands.ts";
 
 // Only the trusted admin/partner middleware supplies the principal and expiry policy.
@@ -31,6 +31,10 @@ export function handleInventory(request: Request, db: D1Database, session: Sessi
     }
     if (body.action === "bind" || body.action === "revoke") return json(await manageBinding(db, session, body));
     if (body.action === "vehicle" || body.action === "assign" || body.action === "reject" || body.action === "pause") return json(await decideStock(db, session, body));
+    if (body.action === "reviewOwner") {
+      if (session.kind !== "reviewer") return error(403, "inventory_denied");
+      return json(await reviewOwner(db, session, body, await releasePointer(bucket)));
+    }
     if (body.action === "approve" && session.kind === "reviewer") {
       const pointer = await releasePointer(bucket);
       if (!pointer) return error(409, "inventory_snapshot_required");

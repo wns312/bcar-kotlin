@@ -1,12 +1,30 @@
 import { plateKey } from "./commands.ts";
 
+export type LegacyCar = {
+  publicId: string;
+  carNumber: string;
+  broker?: { owner: string; presentation: string };
+};
+
+function legacyRow(row: string | LegacyCar) {
+  const plate = plateKey(typeof row === "string" ? row : row.carNumber);
+  if (typeof row === "string" || row.broker === undefined) return [plate];
+  const { owner, presentation } = row.broker;
+  if (typeof row.publicId !== "string" || !/^v[a-f0-9]{21}$/.test(row.publicId) ||
+      typeof owner !== "string" || !owner.trim() || owner.length > 100 ||
+      typeof presentation !== "string" || !/^(?=.*[0-9])[가-힣A-Za-z0-9-]{1,48}$/u.test(presentation)) {
+    throw new Error("invalid_broker");
+  }
+  return [plate, row.publicId, owner.normalize("NFC").trim(), presentation];
+}
+
 // Trusted release producer only. Supply the count from the completed GEO manifest, not from the input slice.
 export async function installLegacySnapshot(
   db: D1Database,
   generation: number,
   releaseId: string,
   expected: number,
-  plates: string[],
+  plates: ReadonlyArray<string | LegacyCar>,
   expiresMs: number,
 ) {
   if (
@@ -20,9 +38,9 @@ export async function installLegacySnapshot(
   ) {
     throw new Error("incomplete_release");
   }
-  const unique = new Set(plates.map(plateKey));
+  const keys = plates.map(legacyRow);
+  const unique = new Set(keys.map(row => row[0]));
   if (unique.size !== expected) throw new Error("duplicate_plate");
-  const keys = [...unique];
   // One D1 transaction including all chunks. A stale generation leaves the old head in
   // place, so the final singleton INSERT fails, rolling the entire attempt back.
   const statements = [
@@ -33,8 +51,8 @@ export async function installLegacySnapshot(
     statements.push(
       db
         .prepare(
-          `INSERT INTO inventory_legacy_plates(release_id,plate_key)
-      SELECT ?, value FROM json_each(?)`,
+          `INSERT INTO inventory_legacy_plates(release_id,plate_key,broker_id,broker_owner,broker_presentation)
+      SELECT ?, value->>0, value->>1, value->>2, value->>3 FROM json_each(?)`,
         )
         .bind(releaseId, JSON.stringify(keys.slice(i, i + 500))),
     );

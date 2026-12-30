@@ -208,6 +208,38 @@ export async function inventoryCommand(db: D1Database, session: Session, input: 
   return { ...row, replayed: !insert.meta.changes };
 }
 
+// A reviewer can attest ownership of a single version. This never approves the
+// partner listing for public traffic or touches the current Suwon listing.
+export async function reviewOwner(db: D1Database, session: Session, input: Fields, releaseId: string | null) {
+  if (session.kind !== "reviewer") throw new RequestError(403, "inventory_denied");
+  const { brokerId, sourceRelease, ...approval } = input;
+  if (approval.action !== "reviewOwner") reject();
+  const cmd = parseCommand({ ...approval, action: "approve" }, 0);
+  if (cmd.action !== "approve") return reject();
+  const { vehicleKey, ownerId, ownershipRef, rightsRef } = cmd.data;
+  const broker = key(brokerId, /^v[a-f0-9]{21}$/);
+  if (!releaseId || sourceRelease !== releaseId) throw new RequestError(409, "inventory_snapshot_required");
+  const who = actor(session);
+  const match = [cmd.id, cmd.version, releaseId, broker, ownerId];
+  const proof = [cmd.requestId, vehicleKey, ownershipRef, rightsRef];
+  const write = db.prepare(`INSERT INTO inventory_owner_reviews
+      (listing_id,version,release_id,broker_id,reviewer_id,request_id,vehicle_key,ownership_ref,rights_ref)
+    SELECT c.listing_id,c.version,c.release_id,c.broker_id,a.id,?,?,?,?
+    FROM (${who.sql}) a JOIN inventory_owner_candidates c
+    WHERE c.listing_id=? AND c.version=? AND c.release_id=? AND c.broker_id=? AND c.dealership_id=?
+    ON CONFLICT(reviewer_id,request_id) DO NOTHING`)
+    .bind(...proof, ...who.args, ...match);
+  const read = db.prepare(`SELECT v.listing_id AS listingId,v.version
+    FROM (${who.sql}) a JOIN inventory_owner_reviews r ON r.reviewer_id=a.id
+    JOIN inventory_owner_verified v USING(listing_id,version,release_id,broker_id)
+    WHERE v.listing_id=? AND v.version=? AND v.release_id=? AND v.broker_id=? AND v.dealership_id=?
+      AND r.request_id=? AND r.vehicle_key=? AND r.ownership_ref=? AND r.rights_ref=?`)
+    .bind(...who.args, ...match, ...proof);
+  const [insert, result] = await db.batch<{ listingId: string; version: number }>([write, read]).catch(inventoryFailure);
+  if (!result.results.length) throw new RequestError(409, "inventory_conflict");
+  return { ...result.results[0], replayed: !insert.meta.changes };
+}
+
 export function inventoryFailure(err: unknown): never {
   const text = String(err);
   if (
