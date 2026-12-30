@@ -25,6 +25,7 @@ from geo_disclosures import report_disclosures, vehicle_options
 from geo_photo_review import review_gallery
 from geo_preview_release import (
     MISSING, PREFIX, current_release, digest, fingerprint, id_key, json_bytes, publish, released_json, retry_connection,
+    update_preview_review,
 )
 from botocore.exceptions import ClientError
 
@@ -449,12 +450,12 @@ def prepare_release_inventory(inventory, read_object, assets, salt, previous, ca
     return catalog, len(cache), cache, reused_paths
 
 
-def release_input(catalog, cache, photo_exclusions):
+def release_input(catalog, cache, render_options=None):
     root = Path(__file__).resolve().parent.parent
     renderer_files = sorted(path for path in (root / "geo-publisher/src/main").rglob("*") if path.is_file())
     source_version = [digest(path.read_bytes()) for path in renderer_files]
     published_input = {key: value for key, value in catalog.items() if key != "reusedInspectionViews"}
-    return {"sha256": digest(json_bytes([source_version, published_input, cache, photo_exclusions]))}
+    return {"sha256": digest(json_bytes([source_version, published_input, cache, render_options]))}
 
 
 def main(argv=None, *, load_inventory=scan_live_inventory):
@@ -512,12 +513,18 @@ def main(argv=None, *, load_inventory=scan_live_inventory):
             return
         if options.publish:
             photo_exclusions = {"listings": exclusions, "pending": stats["pending"]}
-            rendered_input = release_input(catalog, cache, photo_exclusions)
             previous_review = (previous.pointer or {}).get("approvalReview")
             approval_review = prepare_candidates(s3, bucket, catalog["listings"], previous_review or {})
             print(f"Public approval review has {sum(group['count'] for group in approval_review.values())} candidates.", flush=True)
-            if approval_review == previous_review and rendered_input == released_json(s3, bucket, previous, RELEASE_INPUT):
-                print(f"Private GEO is current at {len(catalog['listings'])} listings and {reports} ZIP views.", flush=True)
+            # Gallery filtering has already removed blocked photos. Counts and
+            # approval group membership affect the review UI, not the rendered site.
+            for listing in catalog["listings"]:
+                listing.pop("approvalSource", None)
+            rendered_input = release_input(catalog, cache)
+            if rendered_input == released_json(s3, bucket, previous, RELEASE_INPUT):
+                changed = update_preview_review(s3, bucket, previous, approval_review, photo_exclusions)
+                status = "review metadata updated" if changed else "is current"
+                print(f"Private GEO {status} at {len(catalog['listings'])} listings and {reports} ZIP views.", flush=True)
                 return
             stage_reused_reports(catalog, previous, object_reader(s3, bucket), assets)
         source = base / "catalog.json"

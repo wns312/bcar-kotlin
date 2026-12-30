@@ -37,6 +37,32 @@ class ApprovalTriggerTest(unittest.TestCase):
             ]},
         }]}
 
+    def test_duplicate_timer_delivery_reuses_the_collection_token_until_new_work_or_retry(self):
+        dynamo = Mock()
+        env = {"REFERENCE_TABLE": "references", "BUILD_PROJECT": "collection"}
+
+        def tick(watermark):
+            dynamo.get_item.return_value = {"Item": {"collectionWatermark": {"N": str(watermark)}}}
+            trigger.handler({"source": "aws.events"}, None)
+            return self.builds.start_build.call_args.kwargs["idempotencyToken"]
+
+        with patch.dict(os.environ, **env), patch.object(trigger, "dynamo", dynamo), patch.object(
+            trigger, "builds", self.builds,
+        ):
+            first = tick(100)
+            self.assertEqual(first, tick(100))
+            self.assertNotEqual(first, tick(101))
+            self.previous_build("unused", True, 1)
+            last = self.builds.batch_get_builds.return_value["builds"][0]
+            last["environment"]["environmentVariables"] = [{"name": "GEO_COLLECTION_WATERMARK", "value": "100"}]
+            last.update(buildStatus="FAILED", endTime=Mock())
+            last["endTime"].timestamp.return_value = 0
+            self.assertNotEqual(first, tick(100))
+            last["buildStatus"] = "SUCCEEDED"
+            self.builds.start_build.reset_mock()
+            trigger.handler({"source": "aws.events"}, None)
+            self.builds.start_build.assert_not_called()
+
     def test_serializes_edits_and_stops_when_the_latest_release_is_live(self):
         self.previous_build("older", False, 1)
         self.check_queue()

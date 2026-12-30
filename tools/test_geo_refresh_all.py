@@ -29,14 +29,18 @@ class RefreshAllTest(unittest.TestCase):
             patch.object(geo_publish_public, "connect_storage", return_value=storage),
             patch.object(geo_refresh_preview, "connect_storage", return_value=storage),
             patch.object(geo_publish_public, "notify_changes"),
-            patch("subprocess.run", side_effect=render),
+            patch("subprocess.run", side_effect=render) as render_site,
+            patch.object(bucket, "put_object", wraps=bucket.put_object) as put,
         ):
             geo_refresh_all.main()
             scan.assert_called_once_with("bcar-prod-cars", "bcar-prod-asset-references", "ap-northeast-2")
             self.assertIn(POINTER, bucket.objects)
             self.assertIn(f"{geo_publish_public.PREFIX}/current.json", bucket.objects)
+            put.reset_mock()
             geo_refresh_all.main()
             self.assertEqual(2, scan.call_count)
+            self.assertEqual(2, render_site.call_count)
+            put.assert_not_called()
 
     def test_public_failure_still_attempts_preview_and_fails_the_build(self):
         with patch.object(geo_publish_public, "main", side_effect=RuntimeError("public error")), \
