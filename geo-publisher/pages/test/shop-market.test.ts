@@ -3,19 +3,43 @@ import assert from "node:assert/strict";
 import { marketFixture } from "./market-fixture.ts";
 import { syncShopRelease } from "../src/inventory/market.ts";
 
+const inquiry=(listingId,version=1,key=crypto.randomUUID())=>({method:"POST",
+  headers:{"Content-Type":"application/json",Origin:"https://chakeycatch.com","Idempotency-Key":key,"X-Shop-Version":String(version)},
+  body:JSON.stringify({listingId,contact:"visitor@example.test",message:"구매 가능한가요?"})});
+
+async function hidden(customer) {
+  const home=await customer("/");
+  assert.equal(home.status,200);
+  assert.doesNotMatch(await home.text(),/href="\/shops\//);
+  for (const url of ["/shops","/shops/"]) assert.equal((await customer(url)).status,404);
+}
+
+test("private launch keeps Suwon live and closes shop pages and leads even with two approved owners",async t=>{
+  const {customer,clients,db,publish,ids,rows}=await marketFixture(t,false);
+  await hidden(customer);
+  assert.deepEqual(await publish(rows,false),ids);
+  assert.equal(await db.prepare("SELECT count(*) n FROM shop_transfers").first("n"),0);
+  assert.equal((await customer("/api/consultations",inquiry(ids[0]))).status,201);
+  for(const c of clients) {
+    assert.equal((await customer(c.path)).status,404);
+    assert.equal((await customer(c.path+"photo.webp")).status,404);
+    assert.equal((await customer("/api/consultations",inquiry(c.row.listingId,c.version))).status,404);
+  }
+  assert.equal(await db.prepare("SELECT count(*) n FROM legacy_consultations").first("n"),1);
+});
+
 test("two shops: replace only broker ads, deliver actual HTTP consultations, never resurrect sold stock", async t=>{
   const {db,bucket,customer,clients,close,leads,ids,rows,publish}=await marketFixture(t);
   const [a,b]=clients;
-  assert.match(await (await customer("/")).text(),/href="\/shops\/">상사 매물/);
-  assert.equal((await customer("/shops/?after=invalid")).status,400);
+  await hidden(customer);
   const list=async()=> (await customer("/shops/")).text();
-  const send=(listingId,version=1,key=crypto.randomUUID())=>customer("/api/consultations",{method:"POST",
-    headers:{"Content-Type":"application/json",Origin:"https://chakeycatch.com","Idempotency-Key":key,"X-Shop-Version":String(version)},
-    body:JSON.stringify({listingId,contact:"visitor@example.test",message:"구매 가능한가요?"})});
+  const send=(...args)=>customer("/api/consultations",inquiry(...args));
   assert.equal((await send(ids[0])).status,201);
   assert.equal((await customer(a.path)).status,404);
   assert.equal((await send(a.row.listingId,a.version)).status,409);
   assert.deepEqual(await publish(),[ids[2]]);
+  assert.match(await (await customer("/")).text(),/href="\/shops\/">상사 매물/);
+  assert.equal((await customer("/shops/?after=invalid")).status,400);
   const html=await list();
   for(const c of clients) {
     assert.ok(html.includes(c.path));
@@ -44,8 +68,8 @@ test("two shops: replace only broker ads, deliver actual HTTP consultations, nev
   assert.deepEqual(await publish(collected),[ids[2]]);
   assert.ok(!(await list()).includes(a.path));
   await close(b);
-  assert.deepEqual(await publish(),[ids[2]]);
-  assert.match(await list(),/현재 판매 중인 상사 매물이 없습니다/);
+  assert.deepEqual(await publish(rows,false),[ids[2]]);
+  await hidden(customer);
   assert.equal((await send(b.row.listingId,b.version)).status,409);
   assert.deepEqual(await leads("bob"),[b.row.listingId]);
   assert.equal(await db.prepare("SELECT count(*) n FROM legacy_consultations").first("n"),2);

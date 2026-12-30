@@ -1,4 +1,4 @@
-import { shops, shopsEnabled } from "../src/shops.ts";
+import { shops, showShopMenu } from "../src/shops.ts";
 import { portal } from "../src/onboarding/portal.ts";
 import { onboardingEnabled } from "../src/onboarding/shared.ts";
 import { partner } from "../src/partner.ts";
@@ -130,8 +130,9 @@ async function serveProduction(request: Request, env: Env, next: () => Promise<R
       asset.headers.get("Content-Type")?.startsWith("text/html") && inAppSource(request.headers);
     const verifyNaver = customerHost && mode === "live" && path === "/" && request.method === "GET" &&
       asset.headers.get("Content-Type")?.startsWith("text/html");
-    const menu = customerHost && shopsEnabled(env) && request.method==="GET" &&
-      asset.headers.get("Content-Type")?.startsWith("text/html") && (path==="/" || path.startsWith("/cars/"));
+    const menu = customerHost && request.method==="GET" &&
+      asset.headers.get("Content-Type")?.startsWith("text/html") && (path==="/" || path.startsWith("/cars/")) &&
+      await showShopMenu(env);
     if (!write && !app && !verifyNaver && !menu) return asset;
     const rewriter = new HTMLRewriter();
     if (menu) rewriter.on("header.site-header nav .nav-inventory", {

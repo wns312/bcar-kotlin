@@ -3,9 +3,13 @@ import { prepareShopTransfers, syncShopRelease, stageShopCard, type ApprovedCard
 // Private scheduled worker only. Bind to the same R2 and D1 as Pages.
 // No external endpoint or per-dealership login.
 export default {
-  async scheduled(_event:ScheduledController, env:{GEO_DB:D1Database;GEO_PUBLIC_BUCKET:R2Bucket;GEO_SHOP_MARKET_ENABLED?:string}) {
-    if (env.GEO_SHOP_MARKET_ENABLED!=="true") return;
+  async scheduled(_event:ScheduledController, env:{
+    GEO_DB:D1Database; GEO_PUBLIC_BUCKET:R2Bucket;
+    GEO_SHOP_SYNC_ENABLED?:string; GEO_SHOP_MARKET_ENABLED?:string;
+  }) {
+    if (env.GEO_SHOP_SYNC_ENABLED!=="true") return;
     const release=await syncShopRelease(env.GEO_DB,env.GEO_PUBLIC_BUCKET);
+    if (env.GEO_SHOP_MARKET_ENABLED!=="true") return;
     // Only the trusted publisher has write access to this private prefix.
     const input=await env.GEO_PUBLIC_BUCKET.get("geo-private/owner-market/approved/"+release);
     let rejected=0;

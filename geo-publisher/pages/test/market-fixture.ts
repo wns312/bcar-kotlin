@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { prepareShopTransfers, stageShopCard, syncShopRelease } from "../src/inventory/market.ts";
+import { prepareShopTransfers, stageShopCard } from "../src/inventory/market.ts";
 
 const hash = data => createHash("sha256").update(data).digest("hex");
 const prefix = "geo-private/owner-market/", pointer="geo-public/inventory/current.json";
@@ -14,7 +14,8 @@ import json,sys,time
 from partner_legacy_inventory import OwnerRelease, _encode
 data = json.load(sys.stdin)
 objects = data['objects']
-plan = OwnerRelease(data['previous'],lambda k: objects.get(k,'').encode() or None,int(time.time()*1000))
+plan = OwnerRelease(data['previous'],lambda k: objects.get(k,'').encode() or None,
+                    int(time.time()*1000),allow_transfers=data['allowTransfers'])
 catalog = {'listings':data['cars'],'reusedInspectionViews':[]}
 plan.filter(catalog)
 ids = [row['publicId'] for row in catalog['listings']]
@@ -23,8 +24,8 @@ plan.validate(int(time.time()*1000))
 plan.attach(current,ids,catalog,lambda k,v:objects.update({k:v.decode()}))
 print(json.dumps([ids,objects,_encode(current).decode()]))
 `;
-export async function marketFixture(t) {
-  const fixture=await shopsFixture(t,true);
+export async function marketFixture(t,pagesOpen=true) {
+  const fixture=await shopsFixture(t,pagesOpen);
   const {app,db,bucket:r2,call,ok,shopA,shopB,submit,dealer}=fixture;
   const bucket={async get(key:string) {
     const obj=await r2.get(key);
@@ -40,7 +41,8 @@ export async function marketFixture(t) {
     seller:name?{trade:"매매알선",ownerDealer:name}:{trade:"직접매도"},
   }));
   let previous={},release="",generation=0;
-  async function publish(cars=rows) {
+  const syncEnv={GEO_DB:db,GEO_PUBLIC_BUCKET:bucket,GEO_SHOP_SYNC_ENABLED:"true"};
+  async function publish(cars=rows,allowTransfers=true) {
     const objects={};
     for (const key of [previous.ownerInventory,"requests/"+release]) {
       if (!key) continue;
@@ -52,13 +54,15 @@ export async function marketFixture(t) {
     await r2.put(publicFiles+entries["index.html"],'<html><head></head><header class="site-header"><nav><a class="nav-inventory" href="/cars/">매물 찾기</a></nav></header></html>',
       {httpMetadata:{contentType:"text/html"}});
     const [ids,files,current]=JSON.parse(execFileSync("python3",["-c",py],{
-      input:JSON.stringify({cars,previous,objects,entries}),env:{...process.env,PYTHONPATH:"../../tools"},encoding:"utf8"}));
+      input:JSON.stringify({cars,previous,objects,entries,allowTransfers}),env:{...process.env,PYTHONPATH:"../../tools"},encoding:"utf8"}));
     previous=JSON.parse(current);
     await r2.put(prefix+previous.ownerInventory,files[prefix+previous.ownerInventory]);
     await r2.put(publicFiles+manifest,JSON.stringify(ids));
     await r2.put(pointer,current);
-    release=await syncShopRelease(db,bucket);
+    await worker.scheduled({},syncEnv);
+    release=await db.prepare("SELECT release_id FROM inventory_legacy_head").first("release_id");
     assert.equal(release,hash(current));
+    assert.equal(await r2.get(prefix+"requests/"+release),null);
     return ids;
   }
   const ids=await publish();
@@ -90,7 +94,12 @@ export async function marketFixture(t) {
     clients.push({actor,card,row,path:"/shops/"+row.listingId+"/",version:row.version+1});
   }
   await r2.put(prefix+"approved/"+release,JSON.stringify(clients.map(c=>c.card)));
-  const run=()=>worker.scheduled({},{GEO_DB:db,GEO_PUBLIC_BUCKET:bucket,GEO_SHOP_MARKET_ENABLED:"true"});
+  // Approved inputs alone must not stage ads or request a broker withdrawal.
+  await r2.delete(prefix+"requests/"+release);
+  await worker.scheduled({},syncEnv);
+  assert.equal(await r2.get(prefix+"requests/"+release),null);
+  assert.equal(await db.prepare("SELECT count(*) n FROM shop_cards").first("n"),0);
+  const run=()=>worker.scheduled({},{...syncEnv,GEO_SHOP_MARKET_ENABLED:"true"});
   await run();
   await run(); // retries must be safe
   assert.equal(await prepareShopTransfers(db,bucket),2);

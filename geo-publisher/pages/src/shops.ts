@@ -8,6 +8,20 @@ export function shopsEnabled(env:Env) {
     && !!env.GEO_DB && !!env.GEO_PUBLIC_BUCKET;
 }
 
+// An approved owner alone is insufficient. Use the same current, eligible
+// inventory as the list. A failed check must not take down the Suwon site.
+export async function showShopMenu(env:Env):Promise<boolean> {
+  if (!shopsEnabled(env)) return false;
+  try {
+    const release=await liveReleaseId(env.GEO_PUBLIC_BUCKET!);
+    return !!await env.GEO_DB!.prepare("SELECT 1 FROM shop_public WHERE release_id=? LIMIT 1")
+      .bind(release).first();
+  } catch {
+    console.error("GEO shop menu check failed");
+    return false;
+  }
+}
+
 type Row = {
   listing_id:string; shop_name:string; model_name:string; model_year:number; mileage_km:number;
   price_manwon:number; fuel:string; photo_hash:string; disclosure:string; version:number;
@@ -72,7 +86,8 @@ export async function shops(request:Request, env:Env) {
   if (!shopsEnabled(env)) return error(404,"not_found");
   if (request.method!=="GET" && request.method!=="HEAD") return error(405,"method_not_allowed");
   const url=new URL(request.url), head=request.method==="HEAD";
-  if (url.pathname==="/shops") return Response.redirect(url.origin+"/shops/",308);
+  if (url.pathname==="/shops") return await showShopMenu(env)
+    ? Response.redirect(url.origin+"/shops/",308) : error(404,"not_found");
   const match=/^\/shops\/(?:(p[0-9a-f]{21})\/(photo\.webp)?)?$/.exec(url.pathname);
   if (!match) return error(404,"not_found");
   const [,id,photo]=match;
@@ -83,7 +98,7 @@ export async function shops(request:Request, env:Env) {
   const {results}=await db.prepare(`SELECT listing_id,shop_name,model_name,model_year,mileage_km,price_manwon,
     fuel,photo_hash,disclosure,version FROM shop_public WHERE release_id=? AND listing_id${id?"=":">"}?
     ORDER BY listing_id LIMIT 25`).bind(release,id||after).all<Row>();
-  if (id && !results.length) return error(404,"listing_unavailable");
+  if (!results.length) return error(404,id?"listing_unavailable":"not_found");
   const headers={"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"};
   if (photo) {
     const file=await shopImage(bucket,results[0].photo_hash);
@@ -92,8 +107,7 @@ export async function shops(request:Request, env:Env) {
   const nonce=crypto.randomUUID();
   const body=id?vehicle(results[0]):`<h1>상사 매물 <img src="/assets/drive/find-mini.svg" alt=""></h1>
     <p>입점 상사가 직접 보유하고 판매하는 차량입니다.</p>
-    <div class="grid">${results.slice(0,24).map(r=>`<article><a href="/shops/${r.listing_id}/">${summary(r)}</a></article>`).join("")||
-      "<p>현재 판매 중인 상사 매물이 없습니다.</p>"}</div>
+    <div class="grid">${results.slice(0,24).map(r=>`<article><a href="/shops/${r.listing_id}/">${summary(r)}</a></article>`).join("")}</div>
     ${results.length>24?`<a class="next" href="?after=${results[23].listing_id}">다음 매물 보기 →</a>`:""}`;
   return new Response(head?null:`<!doctype html><html lang="ko"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">

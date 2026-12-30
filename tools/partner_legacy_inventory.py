@@ -79,7 +79,7 @@ def _digest(data):
 class OwnerRelease:
     """Filter before rendering. Pin the private ledger to the same atomic R2 pointer as the site."""
 
-    def __init__(self, previous, read, now_ms):
+    def __init__(self, previous, read, now_ms, *, allow_transfers=False):
         self.parent = _digest(_encode(previous))
         self.retired = []
         self.requested = {}
@@ -97,6 +97,10 @@ class OwnerRelease:
         prior = json.loads(payload)
         self.generation = prior["generation"] + 1
         self.retired = prior["retired"].copy()
+        # A private comparison or a paused launch must preserve completed
+        # transfers without consuming even a valid, previously queued request.
+        if not allow_transfers:
+            return
         self.request_key = MARKET_PREFIX + "requests/" + self.parent
         self.request_bytes = read(self.request_key)
         if self.request_bytes is None:

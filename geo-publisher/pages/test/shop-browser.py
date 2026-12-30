@@ -72,7 +72,7 @@ def run(browser, driver):
     for i,path in enumerate(paths):
         assert call(sold=i)
         assert page.goto(origin+path).status==404
-        page.goto(origin+"/shops/")
+        assert page.goto(origin+"/shops/").status==(200 if i==0 else 404)
         assert page.locator("article").count()==1-i
     assert not errors,errors
     print("PASS desktop and mobile shop pages, two customer forms, assigned dealer, two closed listings")

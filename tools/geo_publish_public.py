@@ -399,8 +399,10 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
     # Once enabled, retain the ledger on every subsequent publication, even
     # when a manual run omits the opt-in flag.
     market = None
-    if os.environ.get("GEO_SHOP_MARKET_ENABLED") == "true" or "ownerInventory" in (previous.pointer or {}):
-        market = OwnerRelease(previous.pointer or {}, private_read, int(time.time()*1000))
+    sync = os.environ.get("GEO_SHOP_SYNC_ENABLED") == "true"
+    if sync or "ownerInventory" in (previous.pointer or {}):
+        market = OwnerRelease(previous.pointer or {}, private_read, int(time.time()*1000),
+                              allow_transfers=sync and os.environ.get("GEO_SHOP_MARKET_ENABLED") == "true")
 
     def check_approvals():
         if market:

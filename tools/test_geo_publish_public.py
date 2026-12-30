@@ -683,7 +683,7 @@ class PublicLaunchTest(unittest.TestCase):
         with patch("geo_publish_public.prepare_catalog", return_value=catalog), patch(
             "geo_publish_public.subprocess.run", side_effect=render,
         ):
-            with patch.dict(os.environ, GEO_SHOP_MARKET_ENABLED="true"):
+            with patch.dict(os.environ, GEO_SHOP_SYNC_ENABLED="true", GEO_SHOP_MARKET_ENABLED="false"):
                 publish_inventory(None, storage, "private")
             active = current_release(storage, "private", prefix=PREFIX)
             key = active.pointer["ownerInventory"]

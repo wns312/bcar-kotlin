@@ -33,7 +33,7 @@ export async function portalFixture(t,market=false) {
       ACCESS_AUD: "legacy", ACCESS_PARTNER_AUD: "shops", GEO_PUBLIC_ORIGIN: "https://bcarmotors.com",
       GEO_PUBLIC_LIVE: "true", GEO_CHAKEY_MODE: "live", GEO_PARTNER_ENABLED: "true", GEO_PLATFORM_RBAC: "true",
       GEO_ONBOARDING_ENABLED: "true", GEO_ONBOARDING_RELEASE: release, GEO_INVENTORY_ENABLED: "true",
-      ...(market ? {GEO_SHOP_MARKET_ENABLED:"true",GEO_INBOX_ENABLED:"true"} : {}),
+      GEO_INBOX_ENABLED:"true", ...(market ? {GEO_SHOP_MARKET_ENABLED:"true"} : {}),
       GEO_INVENTORY_VALIDITY_MS: "3600000" },
     outboundService: request => {
       assert.equal(request.url, issuer + "/cdn-cgi/access/certs");
