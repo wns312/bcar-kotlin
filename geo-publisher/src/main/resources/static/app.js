@@ -134,6 +134,28 @@
     }
   }
 
+  // Match direct-visit.ts. Neither arbitrary keys nor values leave the browser.
+  const directKeys = new Set([
+    'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'utm_id',
+    'gclid', 'gbraid', 'wbraid', 'dclid', 'fbclid', 'msclkid', 'ttclid', 'twclid', 'li_fat_id', 'sccid', 'yclid',
+    'n_media', 'n_ad', 'n_query', 'n_keyword', 'n_rank', 'n_campaign', 'n_ad_group', 'n_keyword_id', 'n_campaign_type',
+    'ref', 'referrer', 'source', 'from', 'share', 'si', 'igsh', 'igshid', 'srsltid', 'campaign', 'src',
+    ...listFilters, 'other',
+  ]);
+  function directEntry() {
+    const keys = new Set();
+    let other = false;
+    for (const raw of params().keys()) {
+      const key = raw.toLowerCase();
+      if (!directKeys.has(key) || key === 'other') other = true;
+      else keys.add(key);
+    }
+    const queryKeys = [...keys].sort();
+    if (other || queryKeys.length > 12) queryKeys.splice(11, Infinity, 'other');
+    return {channel: 'direct', medium: 'unknown', signal: 'direct', queryKeys,
+      webdriver: globalThis.navigator?.webdriver === true || undefined};
+  }
+
   function attribution() {
     const query = params();
     const source = query.get('utm_source')?.toLowerCase();
@@ -189,9 +211,14 @@
           (visit.referrerHost !== undefined && !validHost(visit.referrerHost)) ||
           (visit.signal !== undefined && !['utm', 'ad', 'referral', 'direct'].includes(visit.signal)) ||
           (visit.campaign !== undefined && !validCampaign(visit.campaign))) return;
-      const {id, visitorId, step, entryPage, entryListing, channel, medium, campaign, sourceTag, mediumTag, referrerHost, signal} = visit;
+      const {id, visitorId, step, entryPage, entryListing, channel, medium, campaign, sourceTag, mediumTag,
+        referrerHost, signal, queryKeys, webdriver} = visit;
+      if ((queryKeys !== undefined || webdriver !== undefined) &&
+          (channel !== 'direct' || medium !== 'unknown' || !Array.isArray(queryKeys) || queryKeys.length > 12 ||
+           new Set(queryKeys).size !== queryKeys.length || !queryKeys.every(key => directKeys.has(key)) ||
+           (webdriver !== undefined && webdriver !== true))) return;
       if (visitorId !== undefined && (typeof visitorId !== 'string' || !uuid.test(visitorId))) return;
-      return {last, visit: {id, visitorId, step, entryPage, entryListing, channel, medium, campaign, sourceTag, mediumTag, referrerHost, signal}};
+      return {last, visit: {id, visitorId, step, entryPage, entryListing, channel, medium, campaign, sourceTag, mediumTag, referrerHost, signal, queryKeys, webdriver}};
     } catch { /* Use the page's in-memory visit when tab storage is unavailable. */ }
   }
 
@@ -222,11 +249,11 @@
         now - activeVisit.last >= 30 * 60 * 1000 || newNavigation) {
       // The app is a fallback on visit creation, never a reason to restart a visit.
       const app = document.body.dataset.geoApp;
-      const fallback = app && providers.some(([key]) => key === app)
-        ? {channel: app, medium: 'app'} : {channel: 'direct', medium: 'unknown', signal: 'direct'};
+      const origin = entry || (app && providers.some(([key]) => key === app)
+        ? {channel: app, medium: 'app'} : directEntry());
       activeVisit = {visit: {
         id: crypto.randomUUID(), visitorId, step: 0, entryPage: page(), entryListing: currentListing,
-        ...(entry || fallback)
+        ...origin
       }};
     }
     activeVisit.last = now;

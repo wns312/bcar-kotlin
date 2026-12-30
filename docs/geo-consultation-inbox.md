@@ -25,6 +25,9 @@
 - 출처는 유효한 `utm_source`, 광고 클릭 식별자 유무, 외부 리퍼러 도메인 순으로 결정한다. `utm_medium`으로 검색·소셜·광고·이메일·QR 등을 구분한다. 예를 들어 `/?utm_source=naver&utm_medium=cpc&utm_campaign=bcar-spring`은 네이버 클릭 광고, `/?utm_source=partner&utm_medium=referral&utm_campaign=bcar-spring`은 제휴 링크로 집계된다. 매물 주소 끝에 슬래시를 붙이는 리디렉션에서도 링크 태그와 검색 조건을 유지한다.
 - 네이버 검색·블로그·카페·지도·플레이스, 카카오톡, 당근, 중고차 사이트, 커뮤니티와 AI 서비스를 도메인으로 구별한다. TikTok·X·LinkedIn 등의 광고 클릭 ID는 유무만 확인한다. `fbclid`만 있으면 Meta 소셜로 표시한다. 이 값만으로는 유료 광고 여부나 Facebook과 Instagram을 구별할 수 없다.
 - **앱 내 열람**은 링크 태그와 외부 도메인 등이 없을 때 요청 헤더에서 확인한 앱 이름이다. [등록된 앱 목록](../geo-publisher/pages/src/in-app.ts)과 대조해 서비스 코드만 전달한다. 앱이 링크를 열었다는 단서로 검색이나 광고 성과를 추정하지 않는다. 같은 앱에서 내부 페이지를 옮길 때는 첫 유입을 유지한다. 단서가 전혀 없는 경우는 직접·미확인으로 둔다. 출처가 사라지는 공유 링크에는 UTM 태그를 붙인다.
+- **직접·미확인** 방문만 첫 요청이 저장될 때 접속 국가, 기기 종류, 브라우저 제품군, 앱·웹뷰 단서, 첫 주소 매개변수 이름과 봇 의심 근거를 함께 기록한다. **유입 경로 → 직접·미확인 → 방문 경로** 또는 **행동 로그 → 유입처 → 직접·미확인**에서 확인한다. 방문자별 화면과 CSV는 해당 기간·필터에 맞는 최근 방문의 단서를 표시한다. 기존 방문에는 소급해 채우지 않는다.
+- 국가는 Cloudflare의 접속 국가 코드이며 실제 거주지를 뜻하지 않는다. 제품군과 앱 단서는 요청 헤더에서 분류한다. 원본 User-Agent, IP, 임의 패키지명, 매개변수 값은 이 단서에 저장하지 않는다. 첫 주소의 키는 등록된 이름만 소문자로 중복 없이 최대 12개까지 기록하고, 미등록·초과분은 ‘기타’ 하나로 묶는다. ‘없음’은 키가 없는 경우이며 이전 버전 등에서 수집하지 못하면 공란이다. 허용 목록은 [브라우저](../geo-publisher/src/main/resources/static/app.js)와 [서버](../geo-publisher/pages/src/direct-visit.ts) 양쪽에서 검증한다.
+- 봇 의심 근거는 제공되는 경우 Cloudflare 인증 봇 또는 점수 1~29, WebDriver, Headless Chrome, 구형 Edge와 최신 Chrome 버전의 모순 중 한 가지를 표시한다. 접속 국가나 한 페이지 조회만으로 판단하지 않는다. 의심 표시가 있어도 기존 방문·전환 집계에 포함하며, 별도 자동 요청으로 이미 식별한 트래픽은 기존 처리 방식을 유지한다.
 - 출처와 매체 태그는 영문으로 시작하는 1~32자의 영문·숫자·하이픈·밑줄 코드로 받는다. 외부 사이트와 도메인형 출처 태그는 최대 96자의 호스트명만 남긴다. 5자리 이상 연속 숫자, IP 주소, 로그인 리퍼러와 원본 URL은 제외한다.
 - 캠페인은 `bcar-` 다음에 영문자로 시작하는 1~24자의 영문·숫자·하이픈·밑줄 코드만 소문자로 저장하며 숫자 5자리 이상이 연속되면 제외한다. 개인별 식별자나 자유 입력값을 태그에 넣지 않는다.
 
@@ -101,7 +104,8 @@ npx wrangler pages dev /tmp/bcar-pages --ip 127.0.0.1 --port 8788 \
 
 ## 운영 연결
 
-1. 기존 D1은 백업 후 실제 스키마와 적용 이력을 대조해 `0011_platform_admins.sql`까지 누락된 마이그레이션만 순서대로 적용한다. [기존 운영 DB의 복구 기록](chakeycatch-membership/README.md)을 확인한다. 신규 D1에는 `0001_inbox.sql`부터 순서대로 적용한다. 이벤트 원장 복사와 상담 트리거 교체가 포함되므로 적용 완료 후 Functions를 배포한다.
+1. 기존 D1은 백업 후 실제 스키마와 적용 이력을 대조해 `0016_direct_visits.sql`까지 누락된 마이그레이션만 순서대로 적용한다. [기존 운영 DB의 복구 기록](chakeycatch-membership/README.md)을 확인한다. 신규 D1에는 `0001_inbox.sql`부터 순서대로 적용한다. 이벤트 원장 복사와 상담 트리거 교체가 포함되므로 적용 완료 후 Functions를 배포한다.
+   - [0016](../geo-publisher/pages/migrations/0016_direct_visits.sql)는 `visits`에 NULL 허용 열 6개를 추가한다. Functions 배포 전에 `PRAGMA table_info(visits)`로 `direct_` 열을 확인한다. Functions 배포 후 고객·관리자 정적 파일을 함께 갱신한다. 롤백은 정적 파일과 Functions를 이전 버전으로 복원하고 열은 유지한다.
 2. 운영 Pages Functions는 모든 경로에서 실행하도록 배포한다. `GEO_EVENTS_ENABLED=true`로 수집을 켜고 **Refresh BCAR Motors inventory**를 실행해 HTML과 JS를 다시 발행한다. 운영용 생성기는 수동·정기 발행 모두 `site.analyticsEnabled=true`를 적용한다. 외부 공개 여부는 `GEO_PUBLIC_LIVE`와 Cloudflare Access에서 별도로 제어한다.
 3. 운영 전 아래 개인정보 안내·동의 및 요청 제한 설정을 점검한다. 유입 태그가 있는 테스트 링크로 들어가 방문 상세에서 첫 화면과 상담 접수 연결, 비관리자 차단 여부를 확인한다.
 

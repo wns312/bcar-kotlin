@@ -1,3 +1,4 @@
+import { directFields } from "./direct-visit.ts";
 import { agentReport } from "./agents.ts";
 import type { Env } from "./http.ts";
 import { error, json } from "./http.ts";
@@ -69,7 +70,7 @@ export async function acquisitionReport(env: Env, query: URLSearchParams, since:
   ), attributed AS (
     SELECT v.id AS visitId, COALESCE(v.visitor_id, v.id) AS visitor, v.created_at AS startedAt,
       v.entry_page AS entryPage, v.entry_listing AS entryListing, v.channel, v.medium, v.campaign,
-      v.referrer_host AS referrerHost, v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.signal,
+      v.referrer_host AS referrerHost, v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.signal, ${directFields},
       ${source} AS sourceKey, ${kind} AS kind, s.lastAt, s.views, s.opens, s.receipts
     FROM sessions s JOIN visits v ON v.id = s.visit_id
   ), selected AS (SELECT * FROM attributed WHERE ${where.join(" AND ")})`;
@@ -77,7 +78,8 @@ export async function acquisitionReport(env: Env, query: URLSearchParams, since:
   const fields = groups[group as keyof typeof groups];
   const rows = group === "paths"
     ? `SELECT visitId, startedAt, entryPage, entryListing, channel, medium, campaign, referrerHost, sourceTag,
-        mediumTag, signal, sourceKey, kind, views, receipts FROM selected ORDER BY lastAt DESC, visitId`
+        mediumTag, signal, sourceKey, kind, views, receipts,
+        directCountry, directDevice, directBrowser, directApp, directQueryKeys, directBotHint FROM selected ORDER BY lastAt DESC, visitId`
     : `SELECT ${fields}, ${measures} FROM selected GROUP BY ${fields} ORDER BY visits DESC, ${fields}`;
   const [totals, result] = await db.batch<Record<string, unknown>>([
     db.prepare(`${base} SELECT ${measures}, MAX(lastAt) AS lastReceivedAt FROM selected`).bind(...params),

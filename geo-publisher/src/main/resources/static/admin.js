@@ -350,6 +350,30 @@
     return line;
   }
 
+  const directLabels = ['접속 국가', '기기', '브라우저', '앱 단서', '첫 주소 매개변수 이름', '봇 의심 근거'];
+  const devices = {mobile: '모바일', tablet: '태블릿', desktop: 'PC', unknown: '기기 미확인'};
+  const botHints = {verified: 'Cloudflare 인증 봇', score: 'Cloudflare 자동화 점수',
+    webdriver: 'WebDriver', headless: 'Headless Chrome', ua_conflict: '브라우저 버전 불일치'};
+  const countries = Intl.DisplayNames && new Intl.DisplayNames('ko', {type: 'region'});
+  function directValues(item) {
+    if (item.channel !== 'direct' || !item.directDevice) return directLabels.map(() => '');
+    const keys = item.directQueryKeys;
+    return [
+      item.directCountry ? countries?.of(item.directCountry) ?? item.directCountry : '국가 미확인',
+      devices[item.directDevice], item.directBrowser === 'unknown' ? '브라우저 미확인' : item.directBrowser,
+      item.directApp === 'webview' ? '앱 내 웹뷰' : channels[item.directApp] ?? '',
+      keys == null ? '' : keys.split(',').map(key => key === 'other' ? '기타' : key).join(', ') || '없음',
+      botHints[item.directBotHint] ?? '',
+    ];
+  }
+  function appendDirectContext(cell, item) {
+    if (item.channel !== 'direct' || !item.directDevice) return;
+    const [country, device, browser, app, keys, bot] = directValues(item);
+    cell.append(element('small', [country, device, browser, app].filter(Boolean).join(' · ')));
+    if (keys) cell.append(element('small', '주소 매개변수 ' + keys));
+    if (bot) cell.append(element('small', '봇 의심 · ' + bot));
+  }
+
   const exportLog = $('#export-log');
   const exportAgents = $('#export-agents');
   let exportQuery;
@@ -386,8 +410,8 @@
     query.set('export', '1');
     const grouped = query.get('view') === 'visitors';
     const chunks = [csvRow(grouped
-      ? ['마지막 활동 (KST)', '방문자 ID', '최근 유입', '방문 수', '행동 수', '마지막 행동', '매물번호']
-      : ['수신 시각 (KST)', '방문 ID', '유입 경로', '화면', '행동', '세부 항목', '행동 수', '마지막 사진', '매물번호', '관리자'])];
+      ? ['마지막 활동 (KST)', '방문자 ID', '최근 유입', '방문 수', '행동 수', '마지막 행동', '매물번호', ...directLabels]
+      : ['수신 시각 (KST)', '방문 ID', '유입 경로', '화면', '행동', '세부 항목', '행동 수', '마지막 사진', '매물번호', '관리자', ...directLabels])];
     const progress = $('#export-feedback');
     let count = 0;
     exporting = controller;
@@ -405,9 +429,9 @@
           const number = item.listingId ? labelNumber(item.listingId) : '';
           const action = events[item.name] ?? item.name;
           return csvRow(grouped
-            ? [time, item.visitorId, channel, item.visitCount, item.actionCount, action, number]
+            ? [time, item.visitorId, channel, item.visitCount, item.actionCount, action, number, ...directValues(item)]
             : [time, item.visitId, item.name === 'agent_view' ? item.detail : channel, pages[item.page],
-              action, details[item.detail] ?? item.detail, item.actionCount, item.lastPhoto, number, item.internal ? '예' : '']);
+              action, details[item.detail] ?? item.detail, item.actionCount, item.lastPhoto, number, item.internal ? '예' : '', ...directValues(item)]);
         });
         chunks.push(new Blob([lines.join('')]));
         count += rows.length;
@@ -716,10 +740,11 @@
   function originCell(row) {
     const title = sourceName(row);
     const cell = element('td', title, 'origin');
-    const extra = [providerLabel(row), row.mediumTag ?? media[row.medium], row.campaign];
+    const extra = [providerLabel(row), row.mediumTag ?? (row.channel === 'direct' ? '' : media[row.medium]), row.campaign];
     if (row.referrerHost && row.referrerHost !== title) extra.push(row.referrerHost);
     if (row.entryPage) extra.push('첫 화면 ' + pages[row.entryPage]);
     cell.append(element('small', extra.filter(Boolean).join(' · ')));
+    appendDirectContext(cell, row);
     return cell;
   }
 
@@ -731,6 +756,7 @@
     const kind = kinds[item.kind] ?? media[item.medium];
     origin.append(element('small', [providerLabel(item), evidence, kind !== title && kind].filter(Boolean).join(' · ')));
     if (item.referrerHost && item.referrerHost !== title) origin.append(element('small', item.referrerHost));
+    appendDirectContext(origin, item);
     const medium = element('td', item.mediumTag ?? media[item.medium]);
     medium.append(element('small', item.campaign ?? '캠페인 없음'));
     const path = element('td', '', 'journey');

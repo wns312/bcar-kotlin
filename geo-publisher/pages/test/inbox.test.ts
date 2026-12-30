@@ -1809,3 +1809,41 @@ test("enabling partners preserves staff tools without exposing dealer receipts, 
   const all = await app.dispatchFetch(admin + "/api/admin/events?view=log", { headers: owner });
   assert.ok((await all.text()).includes("dealer1"));
 });
+
+test("direct clues are immutable, visible in visit reports and do not exclude suspected bots", async t => {
+  const app = productionRuntime();
+  t.after(() => app.dispose());
+  const db = (await app.getBindings<{ GEO_DB: D1Database }>()).GEO_DB;
+  await migrate(db);
+  const first = { id: crypto.randomUUID(), visitorId: crypto.randomUUID(), step: 1, channel: "direct", medium: "unknown",
+    entryPage: "home", signal: "direct", queryKeys: ["ref", "other"], webdriver: true };
+  const send = (visit, ua = "Mozilla/5.0 (Windows NT 10.0) Chrome/151.0") =>
+    app.dispatchFetch(host + "/api/events", {
+      method: "POST", headers: { Origin: host, "Content-Type": "application/json", "User-Agent": ua },
+      body: JSON.stringify({ id: crypto.randomUUID(), version: 2, page: "home", name: "page_view", visit }),
+      cf: { country: "KR" },
+    });
+  assert.equal((await send({ ...first, queryKeys: ["email=private"] })).status, 400);
+  assert.equal((await send(first, "Mozilla/5.0 (iPhone) CriOS/130.1 Mobile Safari/604.1 KAKAOTALK/26.1")).status, 202);
+  assert.equal((await send({ ...first, step: 2, queryKeys: [], webdriver: undefined })).status, 202);
+  const known = { id: crypto.randomUUID(), step: 1, entryPage: "home", channel: "google", medium: "search" };
+  assert.equal((await send(known)).status, 202);
+  const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const read = async (query: string) => {
+    const response = await app.dispatchFetch(host + "/api/admin/events?" + query, { headers });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const paths = await read("view=acquisition&group=paths&kind=direct");
+  assert.equal(paths.totals.visits, 1);
+  assert.equal(paths.totals.views, 2);
+  const visitors = await read("view=visitors&channel=direct&export=1");
+  const logs = await read("view=log&visit=" + first.id);
+  assert.equal(logs.events.length, 2);
+  for (const row of [paths.rows[0], visitors.visitors[0], ...logs.events]) {
+    assert.deepEqual([row.directCountry, row.directDevice, row.directBrowser, row.directApp,
+      row.directQueryKeys, row.directBotHint], ["KR", "mobile", "Chrome", "kakaotalk", "ref,other", "webdriver"]);
+  }
+  const attributed = await db.prepare("SELECT * FROM visits WHERE id=?").bind(known.id).first();
+  assert.ok(Object.entries(attributed).filter(([key]) => key.startsWith("direct_")).every(([,value]) => value === null));
+});

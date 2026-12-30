@@ -44,7 +44,7 @@ export async function receiveConsultation(request: Request, env: Env): Promise<R
   }
   const visit = env.GEO_EVENTS_ENABLED === "true" ? consultationVisit(request) : undefined;
   const results = await db.batch<SavedRequest>([
-    ...(visit ? [saveVisit(db, visit, now)] : []),
+    ...(visit ? [saveVisit(db, visit, now, request)] : []),
     db.prepare(`INSERT INTO consultations (idempotency_key, receipt, listing_id, contact, message, created_at, updated_at, pending_visit, pending_step)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(idempotency_key) DO NOTHING`)
       .bind(key, receipt, listing, contact, message, now, now, visit?.id ?? null, visit?.step ?? null),
