@@ -7,6 +7,7 @@ import java.nio.file.Path
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -82,6 +83,20 @@ class PriceReviewTest {
         val even = (1..6).map { base.copy(id = "even00$it", registrationNumber = "00가000$it", priceManwon = if (it < 4) 900 else 1100) }
         assertEquals(even, screenPublicPrices(even + base))
         assertEquals(7, screenPublicPrices(even + base.copy(priceManwon = 500)).size)
+    }
+
+    @Test
+    fun `cached details still go through price screening and require verified reports`(@TempDir root: Path) {
+        val safe = example.copy(publicId = "case101", priceManwon = 1700, sellingPriceManwon = 1740, registrationNumber = "00가0001")
+        val catalog = CatalogProjector().project(CatalogInput(site, listOf(example, safe)))
+        val publisher = StaticPublisher(jacksonObjectMapper(), publicR2 = true) { error("Unexpected report read") }
+        val output = root.resolve("incremental")
+        val cached = setOf("case100", "case101")
+        assertFailsWith<IllegalArgumentException> { publisher.write(catalog, output, emptySet(), cached) }
+        assertEquals(1, publisher.write(catalog, output, cached, cached))
+        assertEquals("""["case101"]""", output.resolve("_geo-listings.json").readText())
+        assertFalse(output.resolve("cars/case101/index.html").exists())
+        assertFalse("case100" in output.resolve("sitemap.xml").readText())
     }
 
     @Test

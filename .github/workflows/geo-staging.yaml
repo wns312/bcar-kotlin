@@ -1,0 +1,43 @@
+name: GEO staging
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [stg]
+  pull_request:
+    branches: [stg]
+    paths:
+      - 'tools/geo_*.py'
+      - 'tools/test_geo_*.py'
+      - 'geo-publisher/src/**'
+      - '.github/workflows/geo-staging.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: geo-staging-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Compare incremental and full releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install boto3==1.44.18 Pillow==13.0.0
+      - run: python -m unittest discover -s tools -p 'test_geo*.py'
+      - run: ./gradlew --no-daemon :geo-publisher:check :geo-publisher:installDist
+      - name: Compare public and private releases using synthetic listings and in-memory storage
+        run: python tools/geo_staging.py -v

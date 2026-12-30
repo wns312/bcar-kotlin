@@ -14,6 +14,7 @@ import time
 from botocore.exceptions import BotoCoreError, ClientError
 
 from geo_attach_inspection_archives import connect_storage, object_reader
+from geo_detail_cache import prepare_details
 from geo_disclosures import checked_liens, own_dealer_match, vehicle_options
 from geo_indexnow import CUSTOMER_ORIGIN, notify_changes
 from geo_thumbnails import CARD_DIR, approved_covers, card_routes, prepare_home
@@ -435,6 +436,10 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
             print(f"ChaKey Catch release is current at {count} approved listings.")
             return
         progress("rendering", count=len(catalog["listings"]))
+        # Dry runs always validate a complete, freshly rendered inventory.
+        if not dry_run:
+            details = prepare_details(client, bucket, catalog, previous, preview, prefix=PREFIX)
+            catalog = dict(catalog, reusedDetails=sorted(details.hits))
         stage_reused_reports(catalog, preview, reader, assets)
         source = root / "catalog.json"
         source.write_bytes(json_bytes(catalog))
@@ -451,7 +456,8 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
         if viewers != expected_viewers:
             raise ValueError("Every public listing must have exactly one verified ZIP viewer")
         reports = len(viewers)
-        verify_inspection_history(catalog["listings"], published, output)
+        # A hit pins the exact previously checked HTML and all its verification inputs.
+        verify_inspection_history(catalog["listings"], published.difference(catalog.get("reusedDetails", ())), output)
         print("GEO home inventory:", direct_sale_counts(inventory[0], catalog, published), flush=True)
         if dry_run:
             check_approvals()
@@ -459,6 +465,7 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
             before = (previous.pointer or {}).get("listingCount", 0)
             print(f"Dry run: {before} current, {listing_count} eligible, {reports} ZIP viewers. No changes published.")
             return listing_count
+        restored, detail_index = details.finish(client, bucket, output, published)
         covers = approved_covers(catalog["listings"], published)
         hot_paths = prepare_home(output, covers, read_object, client, bucket)
         progress("publishing", count=listing_count)
@@ -472,6 +479,7 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
             thumbnails = card_routes(client, bucket, PREFIX, previous, covers, read_object, pool)
             publish(
                 client, bucket, output, prefix=PREFIX, previous=previous,
+                reused_paths=restored, detail_index=detail_index,
                 photo_routes=photo_routes, report_routes=report_routes, before_switch=check_approvals,
                 derived_routes=thumbnails, derived_count=len(covers), hot_paths=hot_paths,
                 approval_revision=revision, listing_count=listing_count,

@@ -24,7 +24,13 @@ internal class StaticPublisher(
     private val publicR2: Boolean = false,
     private val openAsset: (String) -> InputStream,
 ) {
-    fun write(input: PublicCatalog, output: Path, reusedInspectionViews: Set<String> = emptySet()): Int {
+    fun write(
+        input: PublicCatalog,
+        output: Path,
+        reusedInspectionViews: Set<String> = emptySet(),
+        reusedDetails: Set<String> = emptySet(),
+    ): Int {
+        require(reusedInspectionViews.containsAll(reusedDetails)) { "A reused detail requires a pinned report" }
         if (reusedInspectionViews.isNotEmpty()) {
             val zipViews = input.listings
                 .filter { it.inspectionArchive?.snapshot != null }
@@ -60,7 +66,13 @@ internal class StaticPublisher(
 
             // Detail pages only depend on their own listing. Write each body immediately, without
             // retaining every report in memory while determining the final public inventory.
-            val details = SiteRenderer(input, json, hideUnavailableReports = privateR2 || publicR2, publicSite = publicR2)
+            val details = SiteRenderer(
+                input,
+                json,
+                hideUnavailableReports = privateR2 || publicR2,
+                publicSite = publicR2,
+                r2Details = privateR2 || publicR2,
+            )
 
             fun writeDisclosure(html: String): String {
                 // Match geo_preview_release.fingerprint so staff can retrieve the exact
@@ -73,6 +85,8 @@ internal class StaticPublisher(
             }
 
             fun writeListing(entry: PublicListing): Boolean {
+                // In public mode this is reached only after all eligibility and price checks.
+                if (entry.id in reusedDetails) return true
                 val body = renderReport(entry)
                 if (publicR2 && body == null) return false
                 val listing = if (body == null) entry.copy(inspectionArchive = null) else entry
