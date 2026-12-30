@@ -68,9 +68,17 @@ class JobConfiguration {
             val only = args.boolOption("disclosures-only", default = false)
             val shards = args.intOption("shards") ?: 1
             val gated = !properties.detailSourceGateTable.isNullOrBlank() && CarmodooDetailCarSource.supportsGatedRefresh(shards)
+            val chained = args.boolOption("next", default = true)
+            val overrideLimit = args.intOption("new-limit")
+            val newLimit = overrideLimit ?: properties.detailNewLimit
+            require(overrideLimit == null || (!only && !chained && overrideLimit in 1..(properties.detailNewLimit ?: 500))) {
+                "A manual new limit requires --next=false and must be within the configured limit."
+            }
+            require(newLimit == null || newLimit > 0)
+            require(shards != 2 || properties.detailShards != 2 || gated) { "Shared inventory requires a source gate" }
             val limit = args.intOption("disclosure-limit") ?: if (gated) 150 else 0
             require(limit in 0..500 && (limit == 0 || gated)) { "Use gated detail shards and a disclosure limit of 0..500" }
-            require(!only || (limit > 0 && !args.boolOption("next", default = true))) {
+            require(!only || (limit > 0 && !chained)) {
                 "A disclosures-only run requires --next=false and a positive disclosure limit."
             }
             DetailCollectionOptions(
@@ -80,6 +88,8 @@ class JobConfiguration {
                 idle = args.intOption("idle") ?: 0,
                 disclosureLimit = limit,
                 disclosuresOnly = only,
+                newLimit = newLimit,
+                chained = chained,
             )
         } else {
             DetailCollectionOptions()

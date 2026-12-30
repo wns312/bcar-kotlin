@@ -23,6 +23,41 @@ import kotlin.test.assertFailsWith
 
 class CollectDetailJobTest {
     @Test
+    fun newLimitCountsDeferredAttemptsAndDoesNotResubmitTheRestOfTheShard() = runTest {
+        val cars = RecordingCars((1..9).map { draftCar(it.toString()) })
+        val control = RecordingControl(doneCount = 2)
+        val seen = mutableSetOf<String>()
+        val source = DetailCarSource {
+            assertTrue(seen.add(it.carNumber))
+            if (seen.size == 1) throw DetailFallbackPaused(403, DetailSourceUnavailable("paused", Exception()))
+            carDetail()
+        }
+        val options = DetailCollectionOptions(shards = 2, shard = 1, newLimit = 3)
+        val result = CollectDetailJob(cars, control, options, DetailCollectionPolicy(), source).execute()
+        assertEquals(3, seen.size)
+        assertEquals(2, cars.saved.size)
+        assertEquals(7, result.remaining)
+        assertTrue(result.message.orEmpty().contains("deferred=1 "))
+        assertTrue(result.message.orEmpty().contains("postponed=6"))
+        assertEquals(DetailOutcome.DEFERRED, result.outcome)
+        assertEquals(1, control.completed)
+        assertEquals("assign-cars", DefaultJobChainDecider(2).decide(result).single().jobName)
+    }
+
+    @Test
+    fun standaloneSampleSavesOnlyItsLimitAndDoesNotChangeTheScheduledBarrier() = runTest {
+        val cars = RecordingCars((1..5).map { draftCar(it.toString()) })
+        val control = RecordingControl()
+        val options = DetailCollectionOptions(shards = 2, newLimit = 1, chained = false)
+        val result = CollectDetailJob(cars, control, options, DetailCollectionPolicy(), DetailCarSource { carDetail() }).execute()
+        assertEquals(1, cars.saved.size)
+        assertEquals(4, result.remaining)
+        assertEquals(0, control.completed)
+        assertTrue(result.chainEnded)
+        assertTrue(DefaultJobChainDecider(2).decide(result).isEmpty())
+    }
+
+    @Test
     fun attributesOnlyMatchingListingsOnCollectionAndRefreshWithoutRewritingTheMirror() = runTest {
         val stock = draftCar("12가3456").copy(agency = "더베스트 자동차", detailPageNum = "12345678")
         val mirror = carDetail().copy(

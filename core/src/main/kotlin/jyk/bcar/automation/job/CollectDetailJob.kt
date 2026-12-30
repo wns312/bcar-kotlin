@@ -66,12 +66,15 @@ class CollectDetailJob(
             )
         }
         val cars = active.filter { it.detail == null }
+        // Rotate the bounded sample so a prefix of permanently deferred listings cannot pin a shard.
+        val limit = options.newLimit ?: Int.MAX_VALUE
+        val batch = if (cars.size > limit) cars.shuffled().take(limit) else cars
         var done = 0
         var deferred = 0
         var failure: DetailSourceUnavailable? = null
 
         // 차단 시 마지막 청크를 통째로 잃지 않도록 작게 저장
-        for (chunk in cars.chunked(5)) {
+        for (chunk in batch.chunked(5)) {
             val updates = mutableListOf<Car>()
             for (car in chunk) {
                 val parsed = try {
@@ -103,13 +106,18 @@ class CollectDetailJob(
 
         logDiagnostics("NEW")
         val refresh = if (failure == null && options.disclosureLimit > 0) refreshDisclosures(active) else Refresh()
-        val outcome = outcome(failure ?: refresh.failure, deferred + refresh.deferred)
+        val postponed = cars.size - batch.size
+        val outcome = outcome(failure ?: refresh.failure, deferred + refresh.deferred + postponed)
         val blocked = failure != null || refresh.failure != null
         val remaining = cars.size - done
         val idleHops = if (done == 0) idle + 1 else 0
         // Deferred listings stay active and are reconsidered on the next scheduled run, not another immediate hop.
-        val chainEnded = outcome == DetailOutcome.PAUSED || remaining == deferred || hop >= policy.maxHops || idleHops >= policy.maxIdleHops
-        val chainsDone = if (chainEnded) pipelineControl.markDetailChainDone() else 0
+        val chainEnded = !options.chained ||
+            outcome == DetailOutcome.PAUSED ||
+            remaining == deferred + postponed ||
+            hop >= policy.maxHops ||
+            idleHops >= policy.maxIdleHops
+        val chainsDone = if (chainEnded && options.chained) pipelineControl.markDetailChainDone() else 0
         CollectDetailResult(
             shard = shard,
             shards = shards,
@@ -121,7 +129,7 @@ class CollectDetailJob(
             outcome = outcome,
             message = "shard=$shard/$shards hop=$hop done=$done remaining=$remaining blocked=$blocked refreshed=${refresh.updated} " +
                 "idleHops=$idleHops chainEnded=$chainEnded chainsDone=$chainsDone/$shards deferred=$deferred " +
-                "outcome=$outcome newBlocked=${failure != null} ${refresh.summary()}",
+                "outcome=$outcome newBlocked=${failure != null} ${refresh.summary()} postponed=$postponed",
         )
     }
 

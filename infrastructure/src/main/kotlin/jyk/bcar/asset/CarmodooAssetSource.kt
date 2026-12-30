@@ -148,7 +148,7 @@ class CarmodooAssetSource internal constructor(
             return diagnostics.miss(DetailMiss.UNSUPPORTED_CHARSET)
         }
         val page = Jsoup.parse(html, response.uri.toString())
-        val detail = page.selectFirst("#detail_box") ?: return diagnostics?.miss(DetailMiss.MISSING_DETAIL_BOX)
+        val detail = page.selectFirst("#detail_box") ?: return diagnostics?.miss(missingDetailReason(html))
         val summary = detail.selectFirst(".carContTop") ?: return diagnostics?.miss(DetailMiss.MISSING_SUMMARY)
         if (sold.containsMatchIn(summary.text())) return diagnostics?.miss(DetailMiss.SOLD)
         val carNumber = summary
@@ -197,6 +197,20 @@ class CarmodooAssetSource internal constructor(
         const val DETAIL = "/car/carView.html"
         val json = ObjectMapper()
         val publicFragment = Regex("""var p_url\s*=\s*"([^"]+)"\s*;\s*var p_data\s*=\s*"([^"]+)"""")
+        private val unicodeEscape = Regex("""\\u([0-9a-fA-F]{4})""")
+
+        // This public page is a 200 with a script alert, not a transport error or a sold vehicle.
+        fun missingDetailReason(html: String): DetailMiss {
+            if (html.length <= 4096 && "history.back(" in html) {
+                val notice = unicodeEscape.replace(html) { match ->
+                    val code = match.groupValues[1].toInt(16)
+                    code.toChar().toString()
+                }
+                if ("잘못된 경로로 접근하였습니다" in notice) return DetailMiss.INVALID_PATH_NOTICE
+            }
+            return DetailMiss.MISSING_DETAIL_BOX
+        }
+
         val sold = Regex("판매\\s*(?:완료|종료)|거래\\s*완료")
         val plate = Regex("(?:[가-힣]{2})?[0-9]{2,3}[가-힣][0-9]{4}")
         val checkNumber = Regex("checkNum=.+")

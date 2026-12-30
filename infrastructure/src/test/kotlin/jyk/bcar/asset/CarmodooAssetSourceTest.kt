@@ -85,6 +85,15 @@ class CarmodooAssetSourceTest {
     }
 
     @Test
+    fun sharedInventoryUsesOneGatedShardPerVerifiedSite() {
+        assertEquals(listOf("no1-kcar", "jym"), (0..1).map { CarmodooDetailCarSource.siteForShard(it, 2)?.slug })
+        assertTrue(CarmodooDetailCarSource.supportsGatedRefresh(2))
+        assertTrue(CarmodooDetailCarSource.supportsGatedRefresh(7))
+        assertFalse(CarmodooDetailCarSource.supportsGatedRefresh(1))
+        assertNull(CarmodooDetailCarSource.siteForShard(2, 2))
+    }
+
+    @Test
     fun eachOfTheSevenShardsHasItsOwnSource() {
         assertEquals(
             listOf("no1-kcar", "jym", "pocari", "insaeng", "gojunyong", "eutteum", "hangisa"),
@@ -203,6 +212,8 @@ class CarmodooAssetSourceTest {
         miss(path = "/car/carView.html?m_no=44")
         miss(contentType = "text/html; charset=secret")
         repeat(2) { miss("<html>secret</html>") }
+        val alert = "잘못된 경로로 접근하였습니다.".map { "\\u%04x".format(it.code) }.joinToString("")
+        miss("""<meta charset="UTF-8"><script>alert("$alert");history.back();</script>""")
         miss(html.replace("carContTop", "changed"))
         miss(html.replace("대형", "판매 완료"))
         miss(html.replace("차량번호", "changed"))
@@ -214,7 +225,7 @@ class CarmodooAssetSourceTest {
         miss(html.replace("image.carmodoo.com", "photo.carmodoo.com"))
         miss(html.replace("<img name=", "<iframe src='https://other.invalid/secret'></iframe><img name="))
         val summary = stats.drain()
-        assertTrue(summary.contains("source=carmodoo:pocari attempts=18 found=0 misses=18"), summary)
+        assertTrue(summary.contains("source=carmodoo:pocari attempts=19 found=0 misses=19"), summary)
         for (reason in DetailMiss.entries - DetailMiss.INVALID_DOCUMENT) {
             val n = if (reason == DetailMiss.MISSING_DETAIL_BOX) 2 else 1
             assertTrue(summary.contains("$reason=$n"), summary)

@@ -68,10 +68,19 @@ class CarmodooDetailCarSource internal constructor(
             CarmodooAssetSite.HANGISA,
         )
 
-        fun supportsGatedRefresh(shards: Int): Boolean = shards == sites.size
+        // The five dealer-specific sites can serve their own links while rejecting the
+        // inventory's m_no with an HTTP 200 notice. Keep the legacy width for in-flight jobs.
+        private val sharedInventory = listOf(CarmodooAssetSite.NO1_KCAR, CarmodooAssetSite.JYM)
 
-        internal fun siteForShard(shard: Int, shards: Int): CarmodooAssetSite? =
-            sites.getOrNull(shard).takeIf { shards == sites.size }
+        private fun sources(shards: Int) = when (shards) {
+            sharedInventory.size -> sharedInventory
+            sites.size -> sites
+            else -> emptyList()
+        }
+
+        fun supportsGatedRefresh(shards: Int): Boolean = sources(shards).isNotEmpty()
+
+        internal fun siteForShard(shard: Int, shards: Int): CarmodooAssetSite? = sources(shards).getOrNull(shard)
 
         fun forShard(shard: Int, shards: Int, gateTable: String?, primary: HttpDetailCarSource): DetailCarSource {
             val site = siteForShard(shard, shards) ?: return primary

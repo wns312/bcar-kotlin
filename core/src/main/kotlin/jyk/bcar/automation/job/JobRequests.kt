@@ -7,6 +7,8 @@ data class DetailCollectionOptions(
     val idle: Int = 0,
     val disclosureLimit: Int = 0,
     val disclosuresOnly: Boolean = false,
+    val newLimit: Int? = null,
+    val chained: Boolean = true,
 )
 
 data class SyncUploadOptions(

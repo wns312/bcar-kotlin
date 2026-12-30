@@ -30,11 +30,13 @@ class JobConfigurationTest {
         val environment = StandardEnvironment()
         val yaml = YamlPropertySourceLoader().load("production", ClassPathResource("application-prod.yaml"))
         yaml.forEach { environment.propertySources.addFirst(it) }
-        val jobs = Binder
+        val properties = Binder
             .get(environment)
             .bind("batch", BatchProperties::class.java)
             .get()
-            .jobs
+        assertEquals(2, properties.detailShards)
+        assertEquals(200, properties.detailNewLimit)
+        val jobs = properties.jobs
         assertEquals(4096, jobs.getValue("assign-cars").memoryMb)
         assertEquals(null, jobs.getValue("collect-detail").memoryMb)
         assertEquals(null, jobs.getValue("sync-upload").memoryMb)
@@ -127,6 +129,22 @@ class JobConfigurationTest {
         assertEquals(2, result.idleHops)
         assertTrue(result.chainEnded)
         assertEquals(1, completions)
+    }
+
+    @Test
+    fun rejectUnboundedOrChainedManualSamplesAndMissingProductionGate() {
+        fun configure(gate: String?, vararg args: String) = configuration.collectDetailJob(
+            mock(CarRepository::class.java),
+            mock(PipelineControlRepository::class.java),
+            DefaultApplicationArguments("--job=collect-detail", "--shards=2", *args),
+            BatchProperties(detailShards = 2, detailNewLimit = 200, detailSourceGateTable = gate),
+            mock(HttpDetailCarSource::class.java),
+        )
+        assertFailsWith<IllegalArgumentException> { configure(null) }
+        assertFailsWith<IllegalArgumentException> { configure("table", "--new-limit=1") }
+        assertFailsWith<IllegalArgumentException> { configure("table", "--next=false", "--new-limit=201") }
+        assertFailsWith<IllegalArgumentException> { configure("table", "--next=false", "--new-limit=0") }
+        assertFailsWith<IllegalArgumentException> { configure("table", "--next=false", "--new-limit=1", "--disclosures-only=true") }
     }
 
     @Test

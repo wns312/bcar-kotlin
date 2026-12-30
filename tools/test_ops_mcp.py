@@ -305,10 +305,10 @@ class OperationTests(unittest.TestCase):
             self.assertEqual(operations.health.detail_signals(message), dict(
                 source="carmodoo", reason=reason, retry_after_present=False, blocked_phase="refresh"))
         summary = ("Job 'collect-detail' completed: shard=2/7 hop=0 done=0 remaining=10 blocked=true refreshed=0 "
-                   "deferred=10 outcome=PAUSED newBlocked=false refreshAttempted=3 refreshDeferred=2 refreshBlocked=true")
+                   "deferred=10 postponed=0 outcome=PAUSED newBlocked=false refreshAttempted=3 refreshDeferred=2 refreshBlocked=true")
         self.assertEqual(operations.health.detail_signals(summary), dict(
             shard=2, shards=7, hop=0, done=0, remaining=10, blocked=True, refreshed=0, deferred=10,
-            outcome="paused", newBlocked=False, refreshAttempted=3, refreshDeferred=2, refreshBlocked=True))
+            outcome="paused", postponed=0, newBlocked=False, refreshAttempted=3, refreshDeferred=2, refreshBlocked=True))
         self.assertEqual(operations.health.detail_signals(
             "thebestcar fallback paused origin=GATE status=403 retryAfterPresent=false"), {"fallback_reason": "gate_403"})
 

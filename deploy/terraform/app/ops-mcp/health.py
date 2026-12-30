@@ -65,7 +65,7 @@ def detail_signals(message):
         outcome = re.search(r"\boutcome=(COMPLETE|DEFERRED|PAUSED|UNAVAILABLE|STOPPED)\b", message)
         if outcome:
             result["outcome"] = outcome[1].lower()
-        for key, value in re.findall(r"\b(deferred|refreshAttempted|refreshDeferred)=(\d{1,7})\b", message):
+        for key, value in re.findall(r"\b(deferred|postponed|refreshAttempted|refreshDeferred)=(\d{1,7})\b", message):
             result[key] = int(value)
         for key, value in re.findall(r"\b(newBlocked|refreshBlocked)=(true|false)\b", message):
             result[key] = value == "true"
