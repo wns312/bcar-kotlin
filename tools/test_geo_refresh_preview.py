@@ -147,6 +147,7 @@ class RefreshTest(unittest.TestCase):
             site = Path(command[-1].split('"')[-2])
             site.mkdir()
             (site / "index.html").write_text("preview")
+            (site / "_geo-listings.json").write_text("[]")
 
         def block_photo(listings, *_, **__):
             listings[0]["photos"] = []

@@ -21,6 +21,7 @@ from geo_attach_inspection_archives import (
     REPORT, SNAPSHOT, archive_files, attach_archives, connect_storage, connect_tables, object_reader, read_verified,
 )
 from geo_approval_candidates import listing_source, prepare_candidates
+from geo_detail_cache import prepare_details
 from geo_disclosures import report_disclosures, vehicle_options
 from geo_photo_review import review_gallery
 from geo_preview_release import (
@@ -393,8 +394,9 @@ def stage_reused_reports(catalog, preview, read_object, assets):
             raise ValueError("Inspection preview integrity check failed")
         (assets / f"preview-{public_id}.html").write_bytes(body)
 
+    reused = set(catalog.get("reusedDetails", ()))
     with ThreadPoolExecutor(max_workers=24) as pool:
-        list(pool.map(stage, catalog["reusedInspectionViews"]))
+        list(pool.map(stage, (pid for pid in catalog["reusedInspectionViews"] if pid not in reused)))
 
 
 def prepare_release_inventory(inventory, read_object, assets, salt, previous, cached):
@@ -526,6 +528,8 @@ def main(argv=None, *, load_inventory=scan_live_inventory):
                 status = "review metadata updated" if changed else "is current"
                 print(f"Private GEO {status} at {len(catalog['listings'])} listings and {reports} ZIP views.", flush=True)
                 return
+            details = prepare_details(s3, bucket, catalog, previous, previous)
+            catalog["reusedDetails"] = sorted(details.hits)
             stage_reused_reports(catalog, previous, object_reader(s3, bucket), assets)
         source = base / "catalog.json"
         source.write_text(json.dumps(catalog, ensure_ascii=False))
@@ -533,10 +537,13 @@ def main(argv=None, *, load_inventory=scan_live_inventory):
         arguments = f'--private-r2 "{source}" "{assets}" "{output}"'
         subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
         if options.publish:
+            published = set(json.loads((output / "_geo-listings.json").read_bytes()))
+            restored, detail_index = details.finish(s3, bucket, output, published)
             (output / REPORT_CACHE).write_bytes(json_bytes(cache))
             (output / RELEASE_INPUT).write_bytes(json_bytes(rendered_input))
             publish(
-                s3, bucket, output, previous=previous, reused_paths=reused_paths,
+                s3, bucket, output, previous=previous, reused_paths=restored.union(reused_paths),
+                detail_index=detail_index,
                 photo_exclusions=photo_exclusions, approval_review=approval_review,
             )
         print(f"Prepared {len(catalog['listings'])} active listings with archived photos and {reports} inspection reports.")

@@ -16,6 +16,7 @@ internal class SiteRenderer(
     private val json: ObjectMapper,
     private val hideUnavailableReports: Boolean = false,
     private val publicSite: Boolean = false,
+    private val r2Details: Boolean = false,
 ) {
     private val checkedTime = DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm").withZone(ZoneId.of("Asia/Seoul"))
     private val templateNames = listOf(
@@ -415,14 +416,14 @@ internal class SiteRenderer(
         "page",
         base,
         mapOf(
-            "assetVersion" to assetVersion,
+            "assetQuery" to assetQuery(detail),
             "robots" to if (publicSite) "index,follow" else "noindex,nofollow",
             "stylesheet" to if (path.isEmpty() && publicSite) {
                 // Home can paint from its first response without blocking on a second authenticated request.
                 "<style>$siteStyles</style>"
             } else {
                 buildString {
-                    append("""<link rel="stylesheet" href="${base}styles.css?v=$assetVersion">""")
+                    append("""<link rel="stylesheet" href="${base}styles.css${assetQuery(detail)}">""")
                     if (path == "cars/") {
                         append("""<link rel="stylesheet" href="${base}assets/saved.css?v=$assetVersion">""")
                         append("""<script src="${base}assets/saved.js?v=$assetVersion" defer></script>""")
@@ -486,6 +487,10 @@ internal class SiteRenderer(
             "contents" to contents,
         ),
     )
+
+    // Without ?v the Pages handler returns private, no-store and resolves the
+    // current release. Shared asset edits therefore leave R2 detail HTML stable.
+    private fun assetQuery(detail: PublicListing?): String = if (r2Details && detail != null) "" else "?v=$assetVersion"
 
     private fun cards(listings: List<PublicListing>, base: String, home: Boolean = false): String =
         listings

@@ -49,6 +49,6 @@ fun main(args: Array<String>) {
             require(Files.isRegularFile(asset, LinkOption.NOFOLLOW_LINKS)) { "Missing approved asset: $file" }
             Files.newInputStream(asset, LinkOption.NOFOLLOW_LINKS)
         }
-    }.write(catalog, output, input.reusedInspectionViews)
+    }.write(catalog, output, input.reusedInspectionViews, input.reusedDetails)
     println("Generated $count listing pages in ${output.toAbsolutePath().normalize()}")
 }

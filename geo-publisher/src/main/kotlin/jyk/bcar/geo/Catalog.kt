@@ -9,6 +9,7 @@ internal data class CatalogInput(
     val listings: List<ListingInput>,
     val reusedInspectionViews: Set<String> = emptySet(),
     val listingNumbers: Map<String, String> = emptyMap(),
+    val reusedDetails: Set<String> = emptySet(),
 )
 
 internal data class SiteInput(

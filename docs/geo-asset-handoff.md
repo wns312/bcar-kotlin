@@ -275,6 +275,14 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 - 검토본은 사진 필터링과 승인 후보 계산을 먼저 끝낸다. 화면 입력과 기록부가 그대로면 페이지를 다시 생성하지 않는다. 사진 검사 대기 수나 제외 통계만 바뀌면 해당 JSON과 경로표 한 구간만 갱신하고 새 검토본을 가리키도록 전환한다. 승인 후보만 바뀐 경우에도 새 후보 목록을 반영한다. 사진이 실제로 제외되거나 매물이 내려가면 변경된 목록으로 다시 생성한다.
 - 수집 완료 시각과 재시도 번호가 같은 정기 실행은 동일한 CodeBuild 요청 키를 사용한다. 발행 스크립트는 다음 빌드부터 main의 코드를 사용한다. 요청 키 변경은 Terraform으로 `aws_lambda_function.geo_trigger[0]`에 적용한다.
 
+### GEO 화면 코드의 검증과 운영 반영
+
+- 화면과 발행기 변경은 `stg`에서 모은다. 개발 브랜치의 병합 대상은 `stg`다. `stg`에 코드를 올리면 `GEO staging`이 가상 매물과 메모리 저장소로 운영본과 검토본을 각각 생성한다. 운영 R2, 승인 목록, 검색엔진 알림을 사용하지 않는다. 검토본 발행 워크플로는 실제 운영 자료를 사용하므로 스테이징 테스트와 구분한다.
+- 운영 반영 요청을 받으면 최신 `main` 변경을 `stg`에 반영하고 차이를 검토한다. 해당 커밋의 `GEO staging`과 개발 빌드가 통과한 후 `stg`에서 `main`으로 수동 병합한다. 이후 `stg`는 유지한다. 주기적 자동 병합은 하지 않는다. CodeBuild는 계속 `main`을 사용하므로 다음 정기 발행에서 코드 변경을 한꺼번에 반영한다. 차량 수집, 가격 조정, 매물 승인과 철회는 코드 반영 시점까지 기다리지 않는다.
+- 로컬 검증 시 Python 3.12와 Java 21에서 `python -m pip install boto3==1.44.18 Pillow==13.0.0`, `python -m unittest discover -s tools -p 'test_geo*.py'`, `./gradlew :geo-publisher:check :geo-publisher:installDist`, `python tools/geo_staging.py -v` 순으로 실행한다.
+- 운영본과 검토본은 각각 `current.json`의 `detailIndex`로 이전 상세 페이지를 찾는다. 매물과 사이트 정보, 매물번호, 기록부, 생성 코드와 템플릿이 일치하는 경우에만 기존 상세와 연결된 고지 문서를 재사용한다. 새 공개 심사를 통과한 매물에 한해 경로를 유지한다. 이 색인은 서비스 경로표에 노출하지 않는다. 이전 버전처럼 색인이 없으면 첫 발행에서 새로 만든다.
+- R2 상세 페이지는 `styles.css`와 `app.js`를 버전 매개변수 없이 요청한다. Pages가 현재 릴리스의 파일을 `private, no-store`로 응답하므로 이 두 파일이 바뀌어도 상세 HTML은 변하지 않는다. 홈과 목록에서는 기존 버전별 캐시를 유지한다. 공통 HTML 구조나 고지 문구가 바뀌면 전체 상세를 다시 생성할 수 있다.
+
 ### 차키캐치 도메인 전환
 
 고객 화면은 `chakeycatch.com`, [관리자 로그인](https://admin.chakeycatch.com/)은 `admin.chakeycatch.com`에서 제공한다. 기존 도메인은 이전 링크와 열려 있는 세션에 계속 필요하다. Pages 프로젝트 `bcarmotors`의 `GEO_PUBLIC_ORIGIN=https://bcarmotors.com`과 기존 Access 정책을 유지한다. 전환 전에는 `GEO_CHAKEY_MODE`를 설정하지 않는다.
