@@ -21,6 +21,19 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(result["releaseId"], hashlib.sha256(POINTER).hexdigest())
         self.assertNotIn("private", str(result))
 
+    def test_only_final_broker_disclosure_can_supply_replacement_evidence(self):
+        seller = {"trade": "매매알선", "ownerDealer": " 용인 한길자동차 ", "phone": "hidden"}
+        row = dict(ROW, seller=seller, presentationNumber="제시-1001", tradeType="매매알선")
+        self.assertEqual(snapshot([FIRST], [row])["cars"], [
+            {"publicId": FIRST, "carNumber": "00가0001",
+             "broker": {"owner": "용인 한길자동차", "presentation": "제시-1001"}}])
+        for missing in ({"seller": dict(seller, trade="직접매도")}, {"seller": {}},
+                        {"seller": dict(seller, ownerDealer="")}, {"presentationNumber": None},
+                        {"presentationNumber": "미확인"}):
+            # Unknown and direct sales still block duplicate publication.
+            self.assertEqual(snapshot([FIRST], [row | missing])["cars"],
+                             [{"publicId": FIRST, "carNumber": "00가0001"}])
+
     def test_missing_duplicate_and_ambiguous_vehicles_block_new_generation(self):
         for ids, rows in (([], []), ([FIRST], []), ([FIRST], [ROW, ROW]), ([SECOND], [ROW]),
                           ([FIRST], [dict(ROW, registrationNumber=None)]), ([FIRST, SECOND], [ROW])):

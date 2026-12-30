@@ -40,7 +40,8 @@ export async function inventoryDesk(db: D1Database, session: Session, params: UR
       s.presentation,s.external_id AS externalId,s.confirmed_ms AS confirmedMs,s.until_ms AS untilMs,
       v.model_name AS modelName,v.model_year AS modelYear,v.mileage_km AS mileageKm,
       v.fuel,v.photo IS NOT NULL AS hasPhoto,s.trade,
-      b.source,${admin ? "b.external_agency AS agency," : ""}
+      b.source,${admin ? `b.external_agency AS agency,c.broker_id AS brokerId,c.release_id AS sourceRelease,
+      verified.listing_id IS NOT NULL AS ownerReviewed,` : ""}
       CASE WHEN s.stock_state='blocked' THEN (
         SELECT reason FROM inventory_activity WHERE listing_id=l.listing_id AND action IN ('reject','block','unblock')
         ORDER BY anchor DESC,step DESC LIMIT 1) END AS reason,
@@ -66,6 +67,8 @@ export async function inventoryDesk(db: D1Database, session: Session, params: UR
     LEFT JOIN partner_applications d ON d.id=m.id
     LEFT JOIN inventory_legacy_head h ON h.singleton=1 AND h.release_id=? AND h.expires_ms>unixepoch('subsec')*1000
     LEFT JOIN inventory_legacy_plates dup ON dup.release_id=h.release_id AND dup.plate_key=l.plate_key
+    ${admin ? `LEFT JOIN inventory_owner_candidates c ON c.listing_id=l.listing_id AND c.release_id=h.release_id
+    LEFT JOIN inventory_owner_verified verified ON verified.listing_id=c.listing_id AND verified.release_id=c.release_id` : ""}
     LEFT JOIN inventory_public p ON p.listing_id=l.listing_id AND p.release_id=h.release_id
     WHERE (a.dealership_id IS NULL OR EXISTS (SELECT 1 FROM listing_access x
       WHERE x.membership_id=a.id AND x.dealership_id=a.dealership_id AND x.listing_id=l.listing_id))

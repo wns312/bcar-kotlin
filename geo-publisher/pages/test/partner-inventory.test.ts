@@ -302,7 +302,7 @@ test("partial or old Suwon releases cannot replace a complete release; new confl
   const expired = await q("SELECT generation FROM inventory_legacy_head").first("generation");
   assert.equal(expired, 2);
   assert.equal(await q("SELECT count(*) n FROM inventory_legacy_plates").first("n"), 2);
-  await assert.rejects(q("INSERT INTO inventory_legacy_plates VALUES (?,?)", next, "99나6666").run());
+  await assert.rejects(q("INSERT INTO inventory_legacy_plates(release_id,plate_key) VALUES (?,?)", next, "99나6666").run());
   // Force a failure after the old head has been removed in the same D1 transaction.
   await assert.rejects(
     db.batch([

@@ -202,11 +202,16 @@ window.createStockDesk = ({admin,el,node,action,date,run,confirmAction,send,sess
     };
     if (admin) {
       if (row.state==="pending") {
-        if (!row.issue) add("approve","보유 상사·실차와 광고 권리를 증빙에 대조하세요. 차대번호 원문은 입력하지 마세요.",
+        const transfer = row.brokerId && row.issue==="duplicate";
+        if (!row.issue || (transfer && !row.ownerReviewed)) add(transfer?"reviewOwner":"approve",
+          transfer?"보유 증빙과 광고 권리를 확인해 주세요. 자사 광고와 상담 연결이 준비될 때까지 수원 알선 광고가 유지됩니다."
+            :"보유 상사·실차와 광고 권리를 증빙에 대조하세요. 차대번호 원문은 입력하지 마세요.",
           [["vehicleKey","검증된 실차 키 (영문 소문자 a~f와 숫자 64자리)",{attrs:{pattern:"[a-f0-9]{64}",maxLength:64}}],
             ["ownershipRef","보유 증빙 번호"],["rightsRef","광고 권한 증빙 번호"],
             confirm("차량번호, 제시번호, 판매가와 실제 보유 상사가 일치합니다.")],
-          v => ({ownerId:row.dealershipId,vehicleKey:v.vehicleKey,ownershipRef:v.ownershipRef,rightsRef:v.rightsRef}),"");
+          v => ({ownerId:row.dealershipId,vehicleKey:v.vehicleKey,ownershipRef:v.ownershipRef,rightsRef:v.rightsRef,
+            ...(transfer?{brokerId:row.brokerId,sourceRelease:row.sourceRelease}:{})}),"",
+          transfer?"보유 상사 전환 검수":"공개 승인");
         add("reject","반려 사유는 상사에 표시됩니다. 보완 후 운영자가 재검수로 전환합니다.",
           [["reason","반려 사유",{choices:[["","사유 선택"],...Object.entries(reasons)]}]],v=>v,"danger");
       }
@@ -251,7 +256,7 @@ window.createStockDesk = ({admin,el,node,action,date,run,confirmAction,send,sess
   const dealer = row => row.assignedId ? row.dealerName || "담당자 확인 필요" : "담당 미배정";
 
   function status(row) {
-    const text = row.reason?"반려":row.eligible?"공개 가능":row.state==="available"?"승인 · 비공개":labels[row.state];
+    const text = row.ownerReviewed?"전환 대기":row.reason?"반려":row.eligible?"공개 가능":row.state==="available"?"승인 · 비공개":labels[row.state];
     return node("span",text,"tag "+(row.eligible?"active":row.state==="blocked"?"rejected":row.state));
   }
 
@@ -284,7 +289,11 @@ window.createStockDesk = ({admin,el,node,action,date,run,confirmAction,send,sess
     const messages = [];
     if (!row.modelName) messages.push(admin?"차명이 없습니다. 상사에 차량 정보 보완을 요청하세요.":"차량 정보 수정에서 차명을 입력해 주세요.");
     if (row.reason) messages.push("반려 사유 · "+reasons[row.reason]);
-    if (row.issue) messages.push(issues[row.issue]);
+    if (admin && row.brokerId && row.issue==="duplicate") {
+      messages.push(row.ownerReviewed
+        ?"자사 광고와 상담 연결이 준비될 때까지 수원 알선 광고를 유지합니다."
+        :"수원 알선 매물과 차량번호·제시번호·상사명이 일치합니다. 보유 증빙을 확인해 주세요.");
+    } else if (row.issue) messages.push(issues[row.issue]);
     if (row.legacy==="duplicate" && row.issue!=="duplicate") messages.push(issues.duplicate);
     if (row.untilMs<=now && row.issue!=="expired") messages.push(issues.expired);
     else if (row.untilMs>now && row.untilMs-now<=86400000) messages.push("24시간 내 만료");

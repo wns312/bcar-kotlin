@@ -243,8 +243,32 @@ def scenario(driver, browser):
         button(vehicle(alice,c),"반환")
         confirm(alice)
         vehicle(alice,c).get_by_text("반환",exact=True).wait_for()
+        # A verified Suwon broker duplicate has a separate, non-publishing review.
+        d = "00라4004"
+        button(alice,"매물 등록")
+        confirm(alice,externalAgency="YI-001",externalId="CM-4004",presentation="제시-4004",plate=d,
+                priceManwon="1690",modelName="현대 아반떼 1.6 인스퍼레이션",modelYear="2021",
+                fuel="가솔린",mileageKm="35200",photo=sample(alice,0))
+        vehicle(alice,d).wait_for()
+        assert not vehicle(alice,d).get_by_text("보유 상사 전환 검수").count()
+        admin.locator(".stock-counts button").filter(has_text="전체").click()
+        vehicle(admin,d).wait_for()
+        candidate=view(d)
+        candidate.get_by_text("보유 증빙을 확인",exact=False).wait_for()
+        assert not candidate.get_by_role("button",name="공개 승인").count()
+        if dest:=os.getenv("STOCK_SCREENSHOTS"):
+            admin.screenshot(path=str(Path(dest)/"owner-review.png"))
+        button(candidate,"보유 상사 전환 검수")
+        confirm(admin,vehicleKey="d"*64,ownershipRef="owned-4",rightsRef="rights-4")
+        staged=view(d)
+        staged.get_by_text("전환 대기",exact=False).wait_for()
+        assert not staged.get_by_role("button",name="보유 상사 전환 검수").count()
+        assert not staged.get_by_role("button",name="공개 승인").count()
+        if dest:=os.getenv("STOCK_SCREENSHOTS"):
+            admin.screenshot(path=str(Path(dest)/"owner-staged.png"))
+        button(staged,"닫기")
         assert not errors,errors
-        print("PASS two shops, dealer and reviewer UI: binding, registration, scope, assignment, duplicate hold,"
+        print("PASS two shops, dealer and reviewer UI: binding, registration, scope, assignment, duplicate hold, owner review,"
               " approval, pause, resume, price, renewal, forced stop, reserve, sale, return, timeline, 7 widths")
     except Exception:
         print("Fixture errors:",errors)

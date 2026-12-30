@@ -13,7 +13,9 @@ try {
     await bucket.put("geo-public/onboarding/"+"a".repeat(64)+"/"+file,readFileSync("onboarding/"+file));
   }
   await bucket.put("geo-public/inventory/current.json",JSON.stringify({version:1,routes:{}}));
-  await installLegacySnapshot(db,1,await liveReleaseId(bucket),1,["00다3003"],Date.now()+3600000);
+  await installLegacySnapshot(db,1,await liveReleaseId(bucket),2,["00다3003", {
+    carNumber:"00라4004", publicId:"v"+"a".repeat(21), broker:{ owner:"용인 한길자동차", presentation:"제시-4004" }
+  }],Date.now()+3600000);
   send({shopA,shopB});
   for await (const line of createInterface({input:process.stdin})) {
     const { name, path, body, membership, origin, host } = JSON.parse(line);
