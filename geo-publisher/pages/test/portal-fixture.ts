@@ -19,7 +19,7 @@ export const ownerForm = { action: "apply", directOnly: true, shopName: "용인 
 export const evidence = { businessRef: "biz-1", registrationRef: "lic-2", identityRef: "rep-3" };
 export const nextSecond = () => new Promise(resolve => setTimeout(resolve, 1050 - Date.now() % 1000));
 
-export async function portalFixture(t) {
+export async function portalFixture(t,market=false) {
   const dir = mkdtempSync(join(tmpdir(), "partner-onboarding-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   execFileSync("node", ["node_modules/wrangler/bin/wrangler.js", "pages", "functions", "build", "--outdir", dir],
@@ -33,6 +33,7 @@ export async function portalFixture(t) {
       ACCESS_AUD: "legacy", ACCESS_PARTNER_AUD: "shops", GEO_PUBLIC_ORIGIN: "https://bcarmotors.com",
       GEO_PUBLIC_LIVE: "true", GEO_CHAKEY_MODE: "live", GEO_PARTNER_ENABLED: "true", GEO_PLATFORM_RBAC: "true",
       GEO_ONBOARDING_ENABLED: "true", GEO_ONBOARDING_RELEASE: release, GEO_INVENTORY_ENABLED: "true",
+      GEO_INBOX_ENABLED:"true", ...(market ? {GEO_SHOP_MARKET_ENABLED:"true"} : {}),
       GEO_INVENTORY_VALIDITY_MS: "3600000" },
     outboundService: request => {
       assert.equal(request.url, issuer + "/cdn-cgi/access/certs");
@@ -82,11 +83,11 @@ export async function portalFixture(t) {
   const decide = (row, action: string, refs = {}, actor = "root") =>
     call(actor, adminPath, { action, reason, id: row.id, version: row.version, ...refs });
   const login = (actor: string, row, jwt?: string) => call(actor, account, {action:"login",id:row.id},{jwt});
-  return {db,bucket,call,ok,sign,cookies,decide,login};
+  return {app,db,bucket,call,ok,sign,cookies,decide,login};
 }
 
-export async function shopsFixture(t) {
-  const fixture = await portalFixture(t);
+export async function shopsFixture(t,market=false) {
+  const fixture = await portalFixture(t,market);
   const {ok, call, decide, login} = fixture;
   const a = await ok(call("alice",account,{...ownerForm,shopName:"용인 한길자동차"}),201);
   const b = await ok(call("bob",account,{...ownerForm,shopName:"안산 새봄모터스",authority:"안산시",

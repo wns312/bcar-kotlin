@@ -6,6 +6,11 @@ export type LegacyCar = {
   broker?: { owner: string; presentation: string };
 };
 
+export type Transfer = {
+  listingId: string; brokerId: string; sourceRelease: string;
+  plate: string; presentation: string; version: number;
+};
+
 function legacyRow(row: string | LegacyCar) {
   const plate = plateKey(typeof row === "string" ? row : row.carNumber);
   if (typeof row === "string" || row.broker === undefined) return [plate];
@@ -26,6 +31,7 @@ export async function installLegacySnapshot(
   expected: number,
   plates: ReadonlyArray<string | LegacyCar>,
   expiresMs: number,
+  retired: readonly Transfer[] = [],
 ) {
   if (
     !Number.isSafeInteger(generation) ||
@@ -65,6 +71,12 @@ export async function installLegacySnapshot(
       )
       .bind(generation, releaseId, expiresMs, expected),
   );
+  for (let i = 0; i < retired.length; i += 200) {
+    statements.push(db.prepare(`INSERT INTO shop_transfers(listing_id,broker_id,plate_key,presentation,source_release,version)
+      SELECT value->>'listingId',value->>'brokerId',value->>'plate',value->>'presentation',value->>'sourceRelease',
+        (value->>'version')+1 FROM json_each(?) WHERE 1 ON CONFLICT(listing_id) DO NOTHING`)
+      .bind(JSON.stringify(retired.slice(i,i+200))));
+  }
   await db.batch(statements);
 }
 

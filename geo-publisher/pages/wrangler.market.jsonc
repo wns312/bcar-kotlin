@@ -1,0 +1,11 @@
+// Local bindings only. The production schedule and bindings are configured separately.
+{
+  "name": "bcar-geo-shop-market-local",
+  "main": "market-worker.ts",
+  "compatibility_date": "2026-12-06",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {"GEO_SHOP_SYNC_ENABLED":"false","GEO_SHOP_MARKET_ENABLED":"false"},
+  "d1_databases": [{"binding":"GEO_DB","database_name":"bcar-geo-local","database_id":"00000000-0000-4000-8000-000000000000"}],
+  "r2_buckets": [{"binding":"GEO_PUBLIC_BUCKET","bucket_name":"bcar-geo-local"}]
+}

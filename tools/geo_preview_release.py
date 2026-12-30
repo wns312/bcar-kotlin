@@ -195,7 +195,7 @@ def publish(
     client, bucket, site, *, photo_exclusions=None, previous=None, reused_paths=(),
     prefix=PREFIX, photo_routes=None, report_routes=None, before_switch=None, approval_review=None,
     approval_revision=None, listing_count=None, progress=None, derived_routes=(), derived_count=0, hot_paths=(),
-    after_switch=None,
+    after_switch=None, prepare_pointer=None,
 ):
     previous = previous if previous is not None else current_release(client, bucket, prefix=prefix)
     buckets = {}
@@ -276,6 +276,8 @@ def publish(
         pointer["approvalReview"] = approval_review
     if approval_revision is not None:
         pointer.update(approvalRevision=approval_revision, listingCount=listing_count)
+    if prepare_pointer is not None:
+        prepare_pointer(pointer)
     if not switch_release(client, bucket, prefix, previous, pointer, before_switch):
         return False
     if after_switch is not None:

@@ -16,6 +16,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from geo_attach_inspection_archives import connect_storage, object_reader
 from geo_disclosures import checked_liens, own_dealer_match, vehicle_options
 from geo_indexnow import CUSTOMER_ORIGIN, notify_changes
+from partner_legacy_inventory import OwnerRelease
 from geo_thumbnails import CARD_DIR, approved_covers, card_routes, prepare_home
 from geo_approval_candidates import SOURCE, approved_group_members, listing_source
 from geo_preview_release import (
@@ -387,7 +388,25 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
     group_members = approved_group_members(groups, read_object)
     previous = current_release(client, bucket, prefix=PREFIX)
 
+    def private_read(key):
+        obj = get_optional(client, bucket, key)
+        return read_body(obj) if obj else None
+
+    def private_put(key, data):
+        client.put_object(Bucket=bucket, Key=key, Body=data, ContentType="application/octet-stream",
+                          CacheControl="private, no-store")
+
+    # Once enabled, retain the ledger on every subsequent publication, even
+    # when a manual run omits the opt-in flag.
+    market = None
+    sync = os.environ.get("GEO_SHOP_SYNC_ENABLED") == "true"
+    if sync or "ownerInventory" in (previous.pointer or {}):
+        market = OwnerRelease(previous.pointer or {}, private_read, int(time.time()*1000),
+                              allow_transfers=sync and os.environ.get("GEO_SHOP_MARKET_ENABLED") == "true")
+
     def check_approvals():
+        if market:
+            market.validate(int(time.time()*1000))
         _, current_groups, current, _, _ = read_approvals(client, bucket)
         if current != revision or current_groups != groups:
             raise ValueError("Public approvals changed during this build. Run it again with the current manifest.")
@@ -406,6 +425,8 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
             inventory, approvals, read_object, assets, id_key(client, bucket, read_only=dry_run), group_members,
             preview=preview, cached=cached, sellers=sellers, business=business,
         )
+        if market:
+            market.filter(catalog)
         prior_input = released_json(client, bucket, previous, RELEASE_INPUT, prefix=PREFIX)
         catalog["listingNumbers"] = listing_numbers(
             client, bucket, previous, (row["publicId"] for row in catalog["listings"]), prior_input,
@@ -420,6 +441,8 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
         apply_discovery_prices(client, bucket, catalog)
         rendered_input = release_input(catalog, report_routes, {"cardProfile": CARD_DIR})
         rendered_input["listingNumbers"] = digest(registry)
+        if market:
+            rendered_input["ownerLedger"] = digest(json_bytes(market.retired))
         if not dry_run and rendered_input == prior_input:
             count = previous.pointer.get("listingCount")
             if revision and previous.pointer.get("approvalRevision") != revision:
@@ -428,6 +451,8 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
                 ids = released_json(client, bucket, previous, "_geo-listings.json", prefix=PREFIX)
                 count = len(ids)
                 pointer = dict(previous.pointer, approvalRevision=revision, listingCount=count)
+                if market:
+                    market.attach(pointer, ids, catalog, private_put)
                 switch_release(client, bucket, PREFIX, previous, pointer, check_approvals)
             print(f"ChaKey Catch release is current at {count} approved listings.")
             return
@@ -438,7 +463,8 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
         output = root / "site"
         arguments = f'--public-r2 "{source}" "{assets}" "{output}"'
         subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
-        published = set(json.loads((output / "_geo-listings.json").read_bytes()))
+        final_ids = json.loads((output / "_geo-listings.json").read_bytes())
+        published = set(final_ids)
         listing_count = len(published)
         # Reused report pages bypass the renderer. Only keep routes for cars that
         # survived the same publication checks as fresh detail pages.
@@ -470,6 +496,7 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
             publish(
                 client, bucket, output, prefix=PREFIX, previous=previous,
                 photo_routes=photo_routes, report_routes=report_routes, before_switch=check_approvals,
+                prepare_pointer=(lambda p: market.attach(p, final_ids, catalog, private_put)) if market else None,
                 derived_routes=thumbnails, derived_count=len(covers), hot_paths=hot_paths,
                 approval_revision=revision, listing_count=listing_count,
                 after_switch=after_switch if ORIGIN == CUSTOMER_ORIGIN else None,

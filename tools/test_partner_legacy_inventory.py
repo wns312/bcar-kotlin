@@ -44,3 +44,66 @@ class SnapshotTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             snapshot([FIRST, SECOND], [ROW, dict(ROW, publicId=SECOND, registrationNumber="00가0001")],
                      b'{"version":1,"routes":{}}')
+
+
+class OwnerReleaseTest(unittest.TestCase):
+    def setUp(self):
+        from partner_legacy_inventory import OwnerRelease, MARKET_PREFIX, _digest, _encode
+        self.read = {}
+        self.start = {"version": 1, "routes": {}, "listingCount": 2}
+        self.source = dict(ROW, seller={"trade": "매매알선", "ownerDealer": "첫 상사"},
+                           presentationNumber="제시-1001")
+        self.direct = dict(ROW, publicId=SECOND, registrationNumber="00가0002", seller={"trade": "직접매도"})
+        seed = OwnerRelease({}, self.read.get, 10)
+        seed.attach(self.start, [FIRST, SECOND], self.catalog(), self.read.__setitem__)
+        release = _digest(_encode(self.start))
+        self.request_key = MARKET_PREFIX + "requests/" + release
+        self.read[self.request_key] = _encode({"releaseId": release, "offers": [
+            {"listingId": "p" + "1"*21, "brokerId": FIRST, "version": 4, "untilMs": 100}
+        ]})
+
+    def catalog(self, **overrides):
+        return {"listings": [self.source | overrides, self.direct], "reusedInspectionViews": [FIRST, SECOND]}
+
+    def test_private_sync_ignores_queued_requests_but_keeps_completed_transfers(self):
+        from partner_legacy_inventory import OwnerRelease
+        # No removal during onboarding, even with a real request waiting.
+        pending = OwnerRelease(self.start, self.read.get, 50)
+        catalog = self.catalog()
+        pending.filter(catalog)
+        pending.validate(51)
+        self.assertEqual(catalog, self.catalog())
+
+        live = OwnerRelease(self.start, self.read.get, 52, allow_transfers=True)
+        live.filter(catalog)
+        current = {"version": 1, "routes": {}, "listingCount": 1}
+        live.attach(current, [SECOND], catalog, self.read.__setitem__)
+        paused = OwnerRelease(current, self.read.get, 53)
+        refreshed = self.catalog()
+        paused.filter(refreshed)
+        self.assertEqual(refreshed, {"listings": [self.direct], "reusedInspectionViews": [SECOND]})
+
+    def test_withdrawn_or_expired_plan_prevents_switch(self):
+        from partner_legacy_inventory import OwnerRelease
+        now = OwnerRelease(self.start, self.read.get, 50, allow_transfers=True)
+        catalog = self.catalog()
+        now.filter(catalog)
+        self.assertEqual(catalog, {"listings": [self.direct], "reusedInspectionViews": [SECOND]})
+        now.validate(99)
+        with self.assertRaisesRegex(ValueError, "expired"):
+            now.validate(100)
+        self.read.pop(self.request_key)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            now.validate(51)
+
+    def test_missing_ledger_stops_refresh_and_different_cycles_are_protected(self):
+        from partner_legacy_inventory import OwnerRelease
+        for changes in ({"presentationNumber": "제시-1002"}, {"seller": {"trade": "직접매도"}},
+                        {"seller": {"trade": "매매알선", "ownerDealer": "다른 상사"}},
+                        {"registrationNumber": "00나1000"}):
+            offer = OwnerRelease(self.start, self.read.get, 50, allow_transfers=True)
+            catalog = self.catalog(**changes)
+            offer.filter(catalog)
+            self.assertEqual(catalog, self.catalog(**changes))
+        with self.assertRaisesRegex(ValueError, "history"):
+            OwnerRelease(self.start, {}.get, 100)
