@@ -9,6 +9,7 @@ export function capture() {
   const clean = s => s.normalize("NFC").replace(/\s/g, "");
   const labels = new Map(Object.entries({
     차량번호: "plate", 자동차등록번호: "plate", c_carNum: "plate",
+    차명: "modelName", 차량명: "modelName", 연식: "modelYear", 주행거리: "mileage", 연료: "fuel",
     매물번호: "externalId", 매물ID: "externalId", c_no: "externalId", 제시번호: "presentation",
     보유상사: "shop", 상사명: "shop", s_name: "shop", 보유상사코드: "agency", 소유상사코드: "agency",
     판매유형: "trade", 매매유형: "trade", 매매구분: "trade", 거래유형: "trade", sellType: "trade",
@@ -48,6 +49,19 @@ export function capture() {
         k === "presentation" ? /^(?=.*\d)[가-힣a-zA-Z0-9-]{1,48}$/u : /^[a-zA-Z0-9_-][a-zA-Z0-9._:-]{0,95}$/;
       if (value && (!valid.test(value) || /01[016789]-?\d{3,4}-?\d{4}/.test(value))) reason ||= "식별 정보 확인 필요";
       else result[k] = value;
+    }
+    // These optional fields are shown for confirmation, never inferred from the plate.
+    const modelName = (values.modelName || "").normalize("NFC").replace(/\s+/g," ").trim();
+    if (/^[가-힣a-zA-Z0-9][가-힣a-zA-Z0-9 .()+&/-]{0,79}$/u.test(modelName) &&
+        !/\d{9}|01[016789]-?\d{3,4}-?\d{4}|[a-hj-npr-z0-9]{17}/i.test(modelName.replaceAll(" ",""))) {
+      const year = /^(\d{4})(?:년식|년)?$/.exec(clean(values.modelYear || ""));
+      const km = /^(\d{1,7}|\d{1,3}(?:,\d{3})+)km$/i.exec(clean(values.mileage || ""));
+      result.vehicle = {modelName};
+      if (year && +year[1]>=1886 && +year[1]<=new Date().getFullYear()+1) result.vehicle.modelYear=+year[1];
+      if (km && +km[1].replaceAll(",","")<=9999999) result.vehicle.mileageKm=+km[1].replaceAll(",","");
+      if (["가솔린","디젤","LPG","하이브리드","플러그인 하이브리드","전기","수소","기타"].includes(values.fuel)) {
+        result.vehicle.fuel=values.fuel;
+      }
     }
     rows.push(reason ? { plate, reason } : result);
   }

@@ -15,7 +15,10 @@ export async function inventoryDesk(db: D1Database, session: Session, params: UR
   validityMs: number, bucket?: R2Bucket) {
   const admin = session.kind === "reviewer";
   const who = actor(session);
-  const allowed = ["view","after","plate","filter",...(admin ? ["shop"] : [])];
+  const detail = params.get("view")==="vehicle";
+  const listing = params.get("listing") || "";
+  if (detail && !/^p[a-f0-9]{21}$/.test(listing)) invalid();
+  const allowed = detail ? ["view","listing"] : ["view","after","plate","filter",...(admin ? ["shop"] : [])];
   for (const name of params.keys()) {
     if (params.getAll(name).length !== 1 || !allowed.includes(name)) invalid();
   }
@@ -35,6 +38,8 @@ export async function inventoryDesk(db: D1Database, session: Session, params: UR
       coalesce(o.shop_name,l.dealership_id) AS shopName,l.region_code AS regionCode,
       l.assigned_id AS assignedId,d.applicant AS dealerName,s.price_manwon AS priceManwon,
       s.presentation,s.external_id AS externalId,s.confirmed_ms AS confirmedMs,s.until_ms AS untilMs,
+      v.model_name AS modelName,v.model_year AS modelYear,v.mileage_km AS mileageKm,
+      v.fuel,v.photo IS NOT NULL AS hasPhoto,s.trade,
       b.source,${admin ? "b.external_agency AS agency," : ""}
       CASE WHEN s.stock_state='blocked' THEN (
         SELECT reason FROM inventory_activity WHERE listing_id=l.listing_id AND action IN ('reject','block','unblock')
@@ -54,6 +59,7 @@ export async function inventoryDesk(db: D1Database, session: Session, params: UR
     FROM (${who.sql}) a JOIN partner_listings l ON a.dealership_id IS NULL OR a.dealership_id=l.dealership_id
     JOIN inventory_stock s ON s.listing_id=l.listing_id
     JOIN inventory_bindings b ON b.id=s.binding_id
+    LEFT JOIN inventory_review_vehicle v ON v.listing_id=l.listing_id
     LEFT JOIN inventory_enabled enabled ON enabled.id=b.id
     LEFT JOIN partner_applications o ON o.shop_id=l.dealership_id AND o.role='owner'
     LEFT JOIN active_memberships m ON m.id=l.assigned_id AND m.dealership_id=l.dealership_id
@@ -72,6 +78,12 @@ export async function inventoryDesk(db: D1Database, session: Session, params: UR
   };
   if (!Object.hasOwn(filters,filter)) invalid();
   const args = [now,...who.args,pointer,shop,shop,plate];
+  if (detail) {
+    const row = await db.prepare(visible + " SELECT * FROM rows WHERE listingId=?")
+      .bind(...args,listing).first().catch(inventoryFailure);
+    if (!row) throw new RequestError(404,"inventory_not_found");
+    return {row,now};
+  }
   const counts = Object.entries(filters).map(([k,condition]) => `COUNT(*) FILTER (WHERE ${condition}) AS "${k}"`);
   const auth = db.prepare(`SELECT EXISTS (SELECT 1 FROM inventory_enabled b
       WHERE b.dealership_id=a.dealership_id AND b.source='carmodoo') AS linked
@@ -97,4 +109,26 @@ export async function inventoryDesk(db: D1Database, session: Session, params: UR
     next:list.results.length>30 ? list.results[29].listingId : null,
     options:options.results, bindings:bindings?.results, now, linked:admin ? undefined : !!check.results[0].linked,
     canRenew: Number.isSafeInteger(validityMs) && validityMs>0 && Number.isSafeInteger(now+validityMs) };
+}
+
+
+// Photo URLs carry no grant. Bind every read to the current version and the
+// same reviewer or dealership/assignment scope as the desk.
+export async function inventoryPhoto(db:D1Database, session:Session, params:URLSearchParams) {
+  const id = params.get("photo") || "";
+  const version = params.get("version") || "";
+  if (params.size!==2 || !/^p[a-f0-9]{21}$/.test(id) || !/^[1-9]\d{0,14}$/.test(version)) invalid();
+  const who = actor(session);
+  const bytes = await db.prepare(`SELECT v.photo FROM (${who.sql}) a
+    JOIN partner_listings l ON l.listing_id=? AND l.version=?
+    JOIN inventory_review_vehicle v ON v.listing_id=l.listing_id
+    WHERE a.dealership_id IS NULL OR EXISTS (SELECT 1 FROM listing_access x
+      WHERE x.membership_id=a.id AND x.dealership_id=a.dealership_id AND x.listing_id=l.listing_id)`)
+    .bind(...who.args,id,Number(version)).first<number[]>("photo").catch(inventoryFailure);
+  if (!bytes) throw new RequestError(404,"inventory_not_found");
+  return new Response(new Uint8Array(bytes),{headers:{
+    "Content-Type":"image/jpeg", "Cache-Control":"private, no-store",
+    "X-Content-Type-Options":"nosniff", "Cross-Origin-Resource-Policy":"same-origin",
+    "Content-Security-Policy":"default-src 'none'; sandbox", "X-Robots-Tag":"noindex, nofollow",
+  }});
 }

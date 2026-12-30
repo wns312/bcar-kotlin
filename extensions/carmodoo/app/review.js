@@ -64,6 +64,11 @@ function field(row, k, title) {
   return cell;
 }
 
+function specs(v) {
+  return make("small",[v.modelName, v.modelYear && v.modelYear+"년식",
+    v.mileageKm!=null && v.mileageKm.toLocaleString("ko-KR")+" km", v.fuel].filter(Boolean).join(" · "));
+}
+
 function renderRows() {
   header(["선택", "차량번호", "보유 상사 코드", "매물번호", "제시번호", "판매가 (만원)", "확인 상태"]);
   for (const row of rows) {
@@ -81,6 +86,7 @@ function renderRows() {
     select.append(row.box);
     const plate = make("td");
     plate.append(make("strong", row.plate));
+    if (row.vehicle) plate.append(specs(row.vehicle));
     if (row.shop) plate.append(make("small", row.shop));
     tr.append(select, plate);
     if (row.reason) {
@@ -109,7 +115,9 @@ function renderPlans() {
     const label = error ? description(error) : !result ? "확인 필요" : demo ? "연습 완료" :
       result.replayed ? "이미 접수됨" : "접수 완료";
     status.append(make("span", label, error ? "badge block" : "badge"));
-    tr.append(make("td",data.plate),make("td",data.externalId),make("td",data.presentation),make("td",amount),
+    const plate = make("td",data.plate);
+    if (command?.vehicle) plate.append(specs(command.vehicle));
+    tr.append(plate,make("td",data.externalId),make("td",data.presentation),make("td",amount),
       make("td",command ? names[command.action] : "제외"),status);
     byId("rows").append(tr);
   }
@@ -168,8 +176,8 @@ function render() {
   byId("sectionTitle").textContent = ["화면에서 읽은 매물 " + rows.length + "대", "변경할 재고", "처리 결과"][stage];
   byId("subtitle").textContent = [
     "선택한 정보만 차키캐치에 보내 현재 재고와 비교합니다. 이 단계에서는 저장되지 않습니다.",
-    "가격 변경은 유효기간을 연장하지 않습니다. 갱신하려면 변경 후 다시 검토하세요.",
-    demo ? "연습을 마쳤습니다. 실제 재고에는 반영하지 않았습니다." : "접수한 매물은 운영자가 검수한 후 공개할 수 있습니다.",
+    "차량 정보는 신규 등록에만 반영합니다. 가격 변경은 유효기간을 연장하지 않습니다.",
+    demo ? "연습을 마쳤습니다. 실제 재고에는 반영하지 않았습니다." : "상사 재고 관리에서 차량 정보와 사진을 보완할 수 있습니다. 공개 전 운영자 검수가 필요합니다.",
   ][stage];
   byId("agreement").textContent = stage === 0 ?
     "선택한 차량은 모두 현재 판매 중인 자사 보유 직접매도 차량이며, 정보 이용과 광고 권한이 있습니다." :
@@ -219,13 +227,13 @@ byId("next").onclick = async () => {
   if (stage === 2 && !ready().length) return window.close();
   busy = true;
   for (const element of document.querySelectorAll("input,button")) element.disabled = true;
-  if (!stage) plans = selected().map(row => ({ data: proposal(row,scope.membershipId) }));
+  if (!stage) plans = selected().map(row => ({ data: proposal(row,scope.membershipId), vehicle:row.vehicle }));
   const jobs = stage ? ready() : plans;
   for (const [i,plan] of jobs.entries()) {
     byId("feedback").textContent = (stage ? "처리 중 " : "비교 중 ") + (i+1) + " / " + jobs.length;
     const result = expired() ? {error:"expired"} : await request(stage ? plan.command : plan.data);
     if (!stage) {
-      plan.command = result.error ? null : commit(plan.data,result);
+      plan.command = result.error ? null : commit(plan.data,result,plan.vehicle);
       plan.previousPrice = result.previousPrice;
       plan.error = plan.command ? null : result.error || "unavailable";
     } else if (result.listingId && !result.error) {

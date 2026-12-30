@@ -129,3 +129,61 @@ select { font:inherit; color:var(--ink); padding:11px 12px; border-radius:10px; 
   .vehicle dl { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
   .vehicle dd { font-size:14px }
 }
+
+/* The photograph and the plate identify the same sales cycle throughout review. */
+.vehicle-main { display:grid; grid-template-columns:184px minmax(0,1fr) auto; align-items:center; gap:22px }
+.vehicle-photo { background:#f2f4ef; border-radius:13px; overflow:hidden; aspect-ratio:3/2;
+  display:grid; place-items:center; color:var(--muted); font-size:14px; text-align:center }
+.vehicle-photo img { width:100%; height:100%; min-height:0; object-fit:cover }
+.vehicle-price { display:grid; gap:14px; justify-items:end }
+.vehicle-price button { min-width:122px }
+.plate { font-size:15px; font-weight:760; letter-spacing:0; font-variant-numeric:tabular-nums }
+.plate+.tag { padding:3px 9px }
+.vehicle-info h3 { margin-top:6px; line-height:1.3 }
+.vehicle-info .specs { font-size:15px; color:var(--ink); margin-top:5px }
+.checks:not(:empty) { display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap; margin-top:15px }
+.checks .clear { font-weight:640; color:#136445 }
+.checks .clear::before { content:"✓ "; font-weight:800 }
+.checks .warning { background:#fff2e9; color:#983619; font-weight:650; margin:0; border-radius:8px; padding:5px 10px }
+#vehicleDetail { width:min(880px,100% - 30px); max-height:92dvh; padding:0; overscroll-behavior:contain }
+body:has(dialog[open]) { overflow:hidden }
+.detail-top,#vehicleDetail>.actions { background:white; padding:14px 26px; position:sticky; z-index:1 }
+.detail-top { top:0; border-bottom:1px solid var(--line); font-size:18px }
+.detail-top button { font-size:14px; min-height:36px; padding:7px 13px }
+.detail-main { display:grid; grid-template-columns:minmax(0,1.17fr) minmax(0,1fr); gap:26px; align-items:center; padding:24px 26px }
+.detail-main .vehicle-photo img { object-fit:contain }
+.detail-info h2 { font-size:25px; margin:7px 0 3px; line-height:1.3 }
+.detail-info strong { font-size:23px }
+.detail-info dl { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:14px 0 0; border-bottom:0; padding:12px 0 0 }
+.detail-meta { padding:0 26px 22px }
+.detail-meta dl { grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:10px }
+.detail-meta summary { padding:5px 0 }
+#vehicleDetail>.actions { bottom:0; border-top:1px solid var(--line); margin:0; justify-content:flex-start }
+#vehicleDetail>.actions button:last-child:not(:first-child) { margin-left:auto }
+#fields input[type=file] { font-size:14px; padding-inline:9px }
+@media(max-width:760px) {
+  .vehicle-main { grid-template-columns:104px minmax(0,1fr); gap:12px; align-items:start }
+  .vehicle-price { grid-column:1/-1; display:flex; justify-content:space-between; align-items:center }
+  .vehicle-price button { min-width:104px; padding:9px 12px }
+  .vehicle-info .specs,.vehicle-info p { font-size:13px }
+  .vehicle-main .vehicle-photo { aspect-ratio:1; font-size:12px }
+  .vehicle-info h3 { font-size:18px }
+  .vehicle-info .plate { font-size:14px }
+  .checks:not(:empty) { margin-top:9px }
+  .checks p { font-size:13px }
+  #vehicleDetail { width:calc(100% - 18px); max-width:100%; max-height:96dvh; border-radius:16px }
+  .detail-main { display:block; padding:14px 16px 18px }
+  .detail-main .vehicle-photo { margin:0 auto 14px; max-height:30dvh; width:100% }
+  .detail-info h2 { font-size:22px; margin:4px 0 1px }
+  .detail-info strong { font-size:20px }
+  .detail-info dl { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; margin-top:10px; padding-top:9px }
+  .detail-meta { padding:0 16px 16px }
+  .detail-meta dl { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+  #vehicleDetail dd { margin-top:1px; font-size:14px }
+  .detail-top,#vehicleDetail>.actions { padding:10px 14px; font-size:16px }
+  #vehicleDetail>.actions button { flex:1 0 auto; padding:9px 6px; font-size:14px }
+}
+@media(max-width:360px) {
+  .vehicle-main { grid-template-columns:80px minmax(0,1fr) }
+  .vehicle-info h3 { font-size:16px }
+}

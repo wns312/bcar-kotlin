@@ -2,9 +2,11 @@
 window.createStockDesk = ({admin,el,node,action,date,run,confirmAction,send,session}) => {
   const endpoint = admin ? "/api/admin/inventory" : "/api/partner/inventory";
   const root = el("stock");
+  const detail = el("vehicleDetail");
+  detail.onclose = () => detail.replaceChildren();
   const labels = {pending:"검수 대기",available:"승인",reserved:"예약",paused:"광고 중지",blocked:"강제 중지",
     sold:"판매 완료",returned:"반환",withdrawn:"광고 종료"};
-  const actions = {register:"등록 신청",approve:"공개 승인",assign:"담당 변경",price:"가격 변경",
+  const actions = {vehicle:"차량 정보 수정",register:"등록 신청",approve:"공개 승인",assign:"담당 변경",price:"가격 변경",
     renew:"재고 갱신",reject:"반려",pause:"광고 중지",block:"강제 중지",unblock:"재검수 전환",reserve:"예약",
     sold:"판매 완료",return:"반환",withdraw:"광고 종료"};
   const reasons = {ownership:"자사 보유 증빙 부족",rights:"광고 권한 확인 필요",
@@ -19,6 +21,7 @@ window.createStockDesk = ({admin,el,node,action,date,run,confirmAction,send,sess
   const number = ["priceManwon","판매가 (만원)",{attrs:{type:"number",min:1,max:10000000,step:1}}];
   let shop, plate, filter, state, cards;
   function reset() {
+    detail.close();
     shop = plate = "";
     filter = "all";
     state = cards = null;
@@ -26,20 +29,66 @@ window.createStockDesk = ({admin,el,node,action,date,run,confirmAction,send,sess
   }
   reset();
 
+  function vehicleFields(row={}) {
+    const optional = (key,label,attrs) => [key,label,{required:false,attrs}];
+    const fuels = ["가솔린","디젤","LPG","하이브리드","플러그인 하이브리드","전기","수소","기타"];
+    const fields = [
+      ["modelName","제조사 · 차명 · 등급",{attrs:{maxLength:80,value:row.modelName || "",placeholder:"예) 현대 아반떼 1.6 인스퍼레이션"}}],
+      optional("modelYear","연식 (선택)",{type:"number",min:1886,max:new Date().getFullYear()+1,value:row.modelYear ?? "",placeholder:"예) 2022"}),
+      optional("mileageKm","주행거리 (km, 선택)",{type:"number",min:0,max:9999999,value:row.mileageKm ?? "",placeholder:"예) 38200"}),
+      ["fuel","연료 (선택)",{required:false,choices:[["","미입력"],...fuels.map(f=>[f,f])],attrs:{value:row.fuel || ""}}],
+      optional("photo",row.hasPhoto?"대표 사진 교체 (선택)":"대표 사진 1장 (선택)",{type:"file",accept:"image/jpeg,image/png,image/webp"}),
+    ];
+    if (row.hasPhoto) fields.push(optional("removePhoto","기존 사진 삭제",{type:"checkbox"}));
+    return fields;
+  }
+
+  // Draw pixels only. Do not send local filenames, GPS or other camera metadata.
+  async function reviewPhoto(file) {
+    let bitmap;
+    try {
+      if (file.size>12*1024*1024 || !["image/jpeg","image/png","image/webp"].includes(file.type)) throw Error();
+      bitmap = await createImageBitmap(file);
+      const canvas = node("canvas");
+      const ctx = canvas.getContext("2d",{alpha:false});
+      for (const size of [1024,800,640,480]) {
+        const scale = Math.min(1,size/Math.max(bitmap.width,bitmap.height));
+        canvas.width = Math.max(1,Math.round(bitmap.width*scale));
+        canvas.height = Math.max(1,Math.round(bitmap.height*scale));
+        ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+        const photo = canvas.toDataURL("image/jpeg",.8).split(",")[1];
+        if (photo && photo.length<=131072) return photo;
+      }
+    } catch { /* Show a localized error without any file details. */ }
+    finally { bitmap?.close(); }
+    throw {code:"invalid_review_photo"};
+  }
+
+  async function readVehicle(v) {
+    const vehicle = {modelName:v.modelName.trim(),modelYear:v.modelYear?Number(v.modelYear):null,
+      mileageKm:v.mileageKm?Number(v.mileageKm):null,fuel:v.fuel || null};
+    if (v.photo?.size && v.removePhoto) throw {code:"conflicting_photo"};
+    if (v.photo?.size) vehicle.photo=await reviewPhoto(v.photo);
+    else if (v.removePhoto) vehicle.photo=null;
+    return vehicle;
+  }
+
   function register() {
     const member = session();
     const requestId = crypto.randomUUID();
     confirmAction("등록 신청",member.shopName + " · 카모두에서 직접 확인한 매물만 등록하세요. 운영자 검수 후 공개할 수 있습니다.",
       [agency,["externalId","카모두 매물번호"],["presentation","제시번호"],
-        ["plate","차량번호",{attrs:{maxLength:24}}],number,confirm("판매 중인 자사 보유 직접매도 차량이며, 정보 이용과 광고 권한이 있습니다.")],
+        ["plate","차량번호",{attrs:{maxLength:24}}],number,...vehicleFields(),
+        confirm("자사 보유 직접매도 차량입니다. 정보와 사진을 사용할 권한이 있으며 개인정보가 포함되지 않았습니다.")],
       async v => {
         const url = endpoint+"/carmodoo";
         const data = {membershipId:member.membershipId,ownerAgencyKey:v.externalAgency.trim(),
           externalId:v.externalId.trim(),presentation:v.presentation.trim(),plate:v.plate,
           priceManwon:Number(v.priceManwon),confirmed:v.confirmed==="on",trade:"direct"};
+        const vehicle = await readVehicle(v);
         const result = await send(url,{...data,action:"preview"});
         if (result.action !== "register") throw {code:"already_registered"};
-        await send(url,{...data,action:"register",requestId,bindingId:result.bindingId,listingId:null,version:0});
+        await send(url,{...data,vehicle,action:"register",requestId,bindingId:result.bindingId,listingId:null,version:0});
         plate = ""; filter = "all";
       });
   }
@@ -147,8 +196,8 @@ window.createStockDesk = ({admin,el,node,action,date,run,confirmAction,send,sess
     const add = (kind, info, fields=[], values=() => ({}), cls="quiet", title=actions[kind]) => {
       group.append(action(title,() => {
         const requestId=crypto.randomUUID();
-        confirmAction(title,[row.shopName,row.plate,money(row.priceManwon),info].join(" · "),fields,
-          input => send(endpoint,{action:kind,listingId:row.listingId,version:row.version,requestId,...values(input)}));
+        confirmAction(title,[row.shopName,row.plate,row.modelName,money(row.priceManwon),info].filter(Boolean).join(" · "),fields,
+          async input => send(endpoint,{action:kind,listingId:row.listingId,version:row.version,requestId,...await values(input)}));
       },cls));
     };
     if (admin) {
@@ -166,6 +215,11 @@ window.createStockDesk = ({admin,el,node,action,date,run,confirmAction,send,sess
       else add("block","즉시 공개 대상에서 제외됩니다. 상사가 임의로 해제할 수 없습니다.",
         [["reasonRef","중지 사유 기록 번호"]],v=>v,"danger");
     } else {
+      if (row.issue!=="binding") {
+        add("vehicle","승인 차량은 재검수합니다. 예약·중지 상태와 재고 유효기간은 유지됩니다.",
+          [...vehicleFields(row),confirm("입력 정보와 사진을 사용할 권한이 있으며 개인정보가 포함되지 않았습니다.")],
+          async v=>({vehicle:await readVehicle(v)}));
+      }
       if (row.state!=="blocked") {
         if (row.issue!=="binding") {
           if (state.canRenew) add("renew","재고 유효기간을 연장하고 검수 대기로 돌립니다. 예약 중이면 예약이 해제됩니다.",
@@ -192,40 +246,109 @@ window.createStockDesk = ({admin,el,node,action,date,run,confirmAction,send,sess
     return group;
   }
 
+  const mileage = row => row.mileageKm==null ? "" : row.mileageKm.toLocaleString("ko-KR")+" km";
+  const year = row => row.modelYear ? row.modelYear+"년식" : "";
+  const dealer = row => row.assignedId ? row.dealerName || "담당자 확인 필요" : "담당 미배정";
+
+  function status(row) {
+    const text = row.reason?"반려":row.eligible?"공개 가능":row.state==="available"?"승인 · 비공개":labels[row.state];
+    return node("span",text,"tag "+(row.eligible?"active":row.state==="blocked"?"rejected":row.state));
+  }
+
+  function photo(row, large=false) {
+    const box = node("div","","vehicle-photo");
+    if (!row.hasPhoto) {
+      box.append(node("span","사진 미등록"));
+      return box;
+    }
+    const img = node("img");
+    img.alt = row.plate+" 대표 사진";
+    img.loading = large ? "eager" : "lazy";
+    img.onerror = () => box.replaceChildren(node("span","사진을 불러오지 못했습니다"));
+    img.src = endpoint+"?photo="+row.listingId+"&version="+row.version;
+    box.append(img);
+    return box;
+  }
+
+  function facts(fields) {
+    const list = node("dl");
+    for (const [k,v] of fields) {
+      const line = node("div");
+      line.append(node("dt",k),node("dd",v || "미입력"));
+      list.append(line);
+    }
+    return list;
+  }
+
+  function checks(row,now) {
+    const messages = [];
+    if (!row.modelName) messages.push(admin?"차명이 없습니다. 상사에 차량 정보 보완을 요청하세요.":"차량 정보 수정에서 차명을 입력해 주세요.");
+    if (row.reason) messages.push("반려 사유 · "+reasons[row.reason]);
+    if (row.issue) messages.push(issues[row.issue]);
+    if (row.legacy==="duplicate" && row.issue!=="duplicate") messages.push(issues.duplicate);
+    if (row.untilMs<=now && row.issue!=="expired") messages.push(issues.expired);
+    else if (row.untilMs>now && row.untilMs-now<=86400000) messages.push("24시간 내 만료");
+    const result = node("div","","checks");
+    if (admin && row.legacy==="clear") result.append(node("p","수원 공개 차량번호와 중복 없음","clear"));
+    if (messages.length) result.append(node("p",messages.join(" · "),"warning"));
+    return result;
+  }
+
+  async function showVehicle(id) {
+    const {row,now} = await send(endpoint+"?view=vehicle&listing="+id);
+    const top = node("div","","row detail-top");
+    const chips = node("div","","chips");
+    chips.append(node("b","차량 상세"),status(row));
+    top.append(chips,action("닫기",()=>detail.close(),"quiet"));
+    const summary = node("div","","detail-main");
+    const main = node("div","","detail-info");
+    const title = node("h2",row.modelName || "차명 미입력");
+    title.id="vehicleTitle";
+    main.append(node("span",row.plate,"plate"),title,node("strong",money(row.priceManwon)),
+      facts([["연식",year(row)],["주행거리",mileage(row)],["연료",row.fuel],
+        ["판매 구분",row.trade==="direct"?"직접매도":"미확인"]]));
+    summary.append(photo(row,true),main);
+    const meta = node("div","","detail-meta");
+    meta.append(node("h3","등록 정보"),facts([["등록 상사",row.shopName],["담당자",dealer(row)],
+      ["전산",row.source==="carmodoo"?"카모두":"직접 입력"],["상사 코드",row.agency],
+      ["매물번호",row.externalId],["제시번호",row.presentation],
+      ["보유 확인",date(row.confirmedMs)],["유효기간",date(row.untilMs)]]));
+    if (row.live) meta.append(checks(row,now));
+    meta.append(history(row));
+    detail.replaceChildren(top,summary,meta);
+    if (row.live) detail.append(commands(row));
+    detail.showModal();
+    detail.scrollTop=0;
+  }
+
   function card(row) {
     const item = node("article","","panel vehicle");
-    const heading = node("div","","row");
+    const heading = node("div","","vehicle-main");
     const identity = node("div","","chips");
-    const status = row.reason?"반려":row.eligible?"공개 가능":row.state==="available"?"승인 · 비공개":labels[row.state];
-    identity.append(node("h3",row.plate),node("span",status,"tag "+(row.eligible?"active":row.state==="blocked"?"rejected":row.state)));
-    heading.append(identity,node("strong",money(row.priceManwon)));
-    item.append(heading,node("p",row.shopName+" · "+(row.source==="carmodoo"?"카모두":"직접 입력")+
-      (row.agency?" "+row.agency:"")+" · "+(row.assignedId?row.dealerName || "담당자 확인 필요":"담당 미배정")));
-    const details = node("dl");
-    for (const [k,v] of [["매물번호",row.externalId],["제시번호",row.presentation],["보유 확인",date(row.confirmedMs)],
-      ["유효기간",date(row.untilMs)]]) {
-      const line = node("div");
-      line.append(node("dt",k),node("dd",v));
-      details.append(line);
-    }
-    item.append(details);
+    identity.append(node("span",row.plate,"plate"),status(row));
+    const info = node("div","","vehicle-info");
+    const specs = [year(row),mileage(row),row.fuel].filter(Boolean);
+    info.append(identity,node("h3",row.modelName || "차명 미입력"));
+    if (specs.length) info.append(node("p",specs.join(" · "),"specs"));
+    info.append(node("p",row.shopName+" · "+dealer(row)));
+    const price = node("div","","vehicle-price");
+    price.append(node("strong",money(row.priceManwon)));
+    if (admin) price.append(action("차량 상세",()=>showVehicle(row.listingId)));
+    heading.append(photo(row),info,price);
+    item.append(heading);
+    if (!admin) item.append(facts([["매물번호",row.externalId],["제시번호",row.presentation],
+      ["보유 확인",date(row.confirmedMs)],["유효기간",date(row.untilMs)]]));
     if (row.live) {
-      const messages = [];
-      if (row.reason) messages.push("반려 사유 · "+reasons[row.reason]);
-      if (row.issue) messages.push(issues[row.issue]);
-      if (row.legacy==="duplicate" && row.issue!=="duplicate") messages.push(issues.duplicate);
-      if (row.untilMs<=state.now && row.issue!=="expired") messages.push(issues.expired);
-      else if (row.untilMs>state.now && row.untilMs-state.now<=86400000) messages.push("24시간 내 만료");
-      if (messages.length) item.append(node("p",messages.join(" · "),"warning"));
-      if (admin && row.legacy==="clear") item.append(node("p","수원 공개 차량번호와 중복 없음","clear"));
-      item.append(commands(row));
+      item.append(checks(row,state.now));
+      if (!admin) item.append(commands(row));
     }
-    item.append(history(row));
+    if (!admin) item.append(history(row));
     return item;
   }
 
   async function load(append=false) {
     if (!append) {
+      detail.close();
       root.replaceChildren(node("p","재고를 확인하고 있습니다."));
       state = cards = null;
     }

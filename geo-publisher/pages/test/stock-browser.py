@@ -1,4 +1,5 @@
 """Exercise both stock portals with local Pages, D1 and R2, with no external network."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -48,6 +49,8 @@ def scenario(driver, browser):
             result = receive()
             if result["status"] >= 400:
                 errors.append((name,parsed.path,result["status"]))
+            if result["headers"].get("content-type") == "image/jpeg":
+                result["body"] = base64.b64decode(result["body"])
             return route.fulfill(**result)
 
         context.route("**/*",intercept)
@@ -66,11 +69,13 @@ def scenario(driver, browser):
         page.locator("#confirm").wait_for()
         for name,value in fields.items():
             field = page.locator("#fields [name="+name+"]")
-            if field.evaluate("el=>el.tagName")=="SELECT":
+            if name == "photo":
+                field.set_input_files(value)
+            elif field.evaluate("el=>el.tagName")=="SELECT":
                 field.select_option(value)
             else:
                 field.fill(value)
-        for check in page.locator("#fields input[type=checkbox]").all():
+        for check in page.locator("#fields input[type=checkbox][required]").all():
             check.check()
         page.locator("#submit").click()
         page.locator("#confirm").wait_for(state="hidden")
@@ -85,8 +90,31 @@ def scenario(driver, browser):
     def vehicle(page,plate):
         return page.locator("article.vehicle").filter(has_text=plate)
 
+    def sample(page,index):
+        # Use the same local two-by-two sample tiles as the GEO publisher.
+        image = base64.b64encode((STATIC.parent/"sample/vehicles.webp").read_bytes()).decode()
+        data = page.evaluate("""async ([src,i])=>{
+          const bmp=await createImageBitmap(new Blob([Uint8Array.from(atob(src),c=>c.charCodeAt(0))],{type:"image/webp"}));
+          const canvas=document.createElement("canvas");
+          canvas.width=bmp.width/2; canvas.height=bmp.height/2;
+          canvas.getContext("2d").drawImage(bmp,-i*canvas.width,0);
+          return canvas.toDataURL("image/png").split(",")[1];
+        }""",[image,index])
+        return dict(name="sample.png",mimeType="image/png",buffer=base64.b64decode(data))
+
+    def view(plate):
+        button(vehicle(admin,plate),"차량 상세")
+        dialog=admin.locator("#vehicleDetail")
+        dialog.wait_for()
+        dialog.get_by_text(plate,exact=True).wait_for()
+        return dialog
+
+    def decide(plate,label):
+        button(view(plate),label)
+
     def snapshot(page,name):
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        page.wait_for_function("Array.from(document.querySelectorAll('.vehicle-photo img')).every(i=>i.complete && i.naturalWidth>0)")
         if dest:=os.getenv("STOCK_SCREENSHOTS"):
             page.screenshot(path=str(Path(dest)/(name+".png")),full_page=True)
 
@@ -106,9 +134,14 @@ def scenario(driver, browser):
         dealer = user("dealer",430)
         a,b,c = "00가1001","00나2002","00다3003"
         for page,code,plate,amount in [(alice,"YI-001",a,1280),(bob,"AS-002",b,2400),(alice,"YI-001",c,1750)]:
+            specs = {a:dict(modelName="현대 아반떼 1.6 인스퍼레이션",modelYear="2022",mileageKm="38200",fuel="가솔린"),
+                     b:dict(modelName="기아 쏘렌토 2.2 노블레스",modelYear="2021",mileageKm="62400",fuel="디젤"),
+                     c:dict(modelName="기아 K5 2.0 프레스티지")}[plate]
+            if plate!=c:
+                specs["photo"]=sample(page,0 if plate==a else 1)
             button(page,"매물 등록")
             confirm(page,externalAgency=code,externalId="CM-"+plate[-4:],presentation="제시-"+plate[-4:],
-                    plate=plate,priceManwon=str(amount))
+                    plate=plate,priceManwon=str(amount),**specs)
             vehicle(page,plate).wait_for()
         assert vehicle(alice,b).count()==vehicle(bob,a).count()==0
         assert vehicle(dealer,a).count()==0
@@ -121,14 +154,32 @@ def scenario(driver, browser):
         assert not dealer.get_by_role("button",name="담당 변경").count()
         choose("")
         vehicle(admin,c).get_by_text("수원 매물 중복",exact=False).wait_for()
-        assert vehicle(admin,c).get_by_role("button",name="공개 승인").count()==0
-        button(vehicle(admin,c),"반려")
+        duplicate = view(c)
+        duplicate.get_by_text("사진 미등록").wait_for()
+        assert duplicate.get_by_role("button",name="공개 승인").count()==0
+        button(duplicate,"반려")
         confirm(admin,reason="duplicate")
         snapshot(admin,"review")
+        detail=view(a)
+        detail.get_by_text("현대 아반떼 1.6 인스퍼레이션").wait_for()
+        detail.get_by_text("38,200 km").wait_for()
+        detail.get_by_text("YI-001").wait_for()
+        detail.get_by_text("제시-1001").wait_for()
+        admin.wait_for_function("document.querySelector('#vehicleDetail img')?.naturalWidth>0")
+        if dest:=os.getenv("STOCK_SCREENSHOTS"):
+            admin.screenshot(path=str(Path(dest)/"detail.png"))
+        for width in [320,360,430,768,1024,1440,390]:
+            admin.set_viewport_size({"width":width,"height":844})
+            assert detail.evaluate("d=>d.scrollWidth<=d.clientWidth"),width
+            assert admin.evaluate("document.documentElement.scrollWidth<=innerWidth"),width
+        if dest:=os.getenv("STOCK_SCREENSHOTS"):
+            admin.screenshot(path=str(Path(dest)/"mobile.png"))
+        button(detail,"닫기")
+        admin.set_viewport_size({"width":1280,"height":970})
         reload(alice)
         vehicle(alice,c).get_by_text("반려 사유",exact=False).wait_for()
         for plate,key in [(a,"a"),(b,"b")]:
-            button(vehicle(admin,plate),"공개 승인")
+            decide(plate,"공개 승인")
             confirm(admin,vehicleKey=key*64,ownershipRef="owned-1",rightsRef="rights-1")
             vehicle(admin,plate).get_by_text("공개 가능",exact=True).wait_for()
         reload(alice)
@@ -137,6 +188,10 @@ def scenario(driver, browser):
             alice.set_viewport_size({"width":width,"height":900})
             assert alice.evaluate("document.documentElement.scrollWidth<=innerWidth"),width
         reload(dealer)
+        button(vehicle(dealer,a),"차량 정보 수정")
+        confirm(dealer,mileageKm="38250")
+        vehicle(dealer,a).get_by_text("검수 대기",exact=True).wait_for()
+        vehicle(dealer,a).get_by_text("38,250 km",exact=False).wait_for()
         button(vehicle(dealer,a),"광고 중지")
         confirm(dealer)
         vehicle(dealer,a).get_by_text("광고 중지",exact=True).wait_for()
@@ -147,13 +202,13 @@ def scenario(driver, browser):
         button(vehicle(dealer,a),"재고 갱신")
         confirm(dealer)
         reload(admin)
-        button(vehicle(admin,a),"공개 승인")
+        decide(a,"공개 승인")
         confirm(admin,vehicleKey="a"*64,ownershipRef="owned-2",rightsRef="rights-2")
-        button(vehicle(admin,b),"강제 중지")
+        decide(b,"강제 중지")
         confirm(admin,reasonRef="verification-1")
-        button(vehicle(admin,b),"재검수 전환")
+        decide(b,"재검수 전환")
         confirm(admin,reasonRef="verification-2")
-        button(vehicle(admin,b),"공개 승인")
+        decide(b,"공개 승인")
         confirm(admin,vehicleKey="b"*64,ownershipRef="owned-3",rightsRef="rights-3")
         reload(bob)
         button(vehicle(bob,b),"예약 처리")
@@ -171,6 +226,10 @@ def scenario(driver, browser):
         admin.locator(".stock-counts button").filter(has_text="판매 완료").click()
         admin.get_by_role("heading",name="판매 완료 2대").wait_for()
         snapshot(admin,"sold")
+        closed = view(a)
+        assert not closed.get_by_role("button",name="공개 승인").count()
+        closed.get_by_text("38,250 km").wait_for()
+        button(closed,"닫기")
         reload(alice)
         button(vehicle(alice,c),"반환")
         confirm(alice)

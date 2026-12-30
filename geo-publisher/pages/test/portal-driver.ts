@@ -18,7 +18,8 @@ try {
   for await (const line of createInterface({input:process.stdin})) {
     const { name, path, body, membership, origin, host } = JSON.parse(line);
     const response = await call(name,path,body,{host,origin,membership});
-    send({ status:response.status, body:await response.text(),
+    const image = response.headers.get("content-type")==="image/jpeg";
+    send({ status:response.status, body:image ? Buffer.from(await response.arrayBuffer()).toString("base64") : await response.text(),
       headers:Object.fromEntries(["content-type","content-security-policy","cache-control"]
         .filter(k => response.headers.has(k)).map(k=>[k,response.headers.get(k)])) });
   }

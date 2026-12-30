@@ -1,5 +1,6 @@
 import { error, json, readJson, RequestError, serve } from "../http.ts";
-import { inventoryDesk, releasePointer } from "./desk.ts";
+import { inventoryDesk, inventoryPhoto, releasePointer } from "./desk.ts";
+import { vehicleBodyLimit } from "./vehicle.ts";
 import { decideStock, inventoryCommand, inventoryHistory, listInventory, manageBinding } from "./commands.ts";
 import type { Session } from "./commands.ts";
 
@@ -9,7 +10,8 @@ export function handleInventory(request: Request, db: D1Database, session: Sessi
     if (!session) return error(401, "inventory_login_required");
     if (request.method === "GET") {
       const params = new URL(request.url).searchParams;
-      if (params.get("view") === "desk") return json(await inventoryDesk(db, session, params, validityMs, bucket));
+      if (params.get("view") === "desk" || params.get("view") === "vehicle") return json(await inventoryDesk(db, session, params, validityMs, bucket));
+      if (params.has("photo")) return inventoryPhoto(db,session,params);
       const history = params.get("history");
       const allowed = history === null ? ["after"] : ["history", "before"];
       for (const name of params.keys()) {
@@ -19,7 +21,7 @@ export function handleInventory(request: Request, db: D1Database, session: Sessi
       return json(await listInventory(db, session, params.get("after") ?? ""));
     }
     if (request.method !== "POST") return error(405, "method_not_allowed");
-    const body = await readJson(request, 65536);
+    const body = await readJson(request, vehicleBodyLimit);
     if (
       typeof body.action === "string" &&
       ["import", "register", "renew"].includes(body.action) &&
@@ -28,7 +30,7 @@ export function handleInventory(request: Request, db: D1Database, session: Sessi
       return error(503, "inventory_validity_unset");
     }
     if (body.action === "bind" || body.action === "revoke") return json(await manageBinding(db, session, body));
-    if (body.action === "assign" || body.action === "reject" || body.action === "pause") return json(await decideStock(db, session, body));
+    if (body.action === "vehicle" || body.action === "assign" || body.action === "reject" || body.action === "pause") return json(await decideStock(db, session, body));
     if (body.action === "approve" && session.kind === "reviewer") {
       const pointer = await releasePointer(bucket);
       if (!pointer) return error(409, "inventory_snapshot_required");

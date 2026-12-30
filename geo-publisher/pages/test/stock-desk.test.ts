@@ -123,3 +123,77 @@ test("two approved shops, separate dealer, live snapshot, decisions, lead routin
   assert.equal(await db.prepare("SELECT count(*) n FROM legacy_consultations").first("n"),0);
   assert.deepEqual((await db.prepare("PRAGMA foreign_key_check").all()).results,[]);
 });
+
+test("private review specs and image follow listing access, stale edits and the approval lifecycle", async t => {
+  const { db,bucket,call,ok,shopA,dealer,submit } = await shopsFixture(t);
+  const post = (actor,body) => ok(call(actor,actor==="root"?admin:stock,body));
+  await post("root",{action:"bind",source:"carmodoo",bindingId:crypto.randomUUID(),externalAgency:"YI-001",
+    dealershipId:shopA,contactRef:"private-contact",evidenceRef:"private-evidence",expiresMs:Date.now()+3600000});
+  await bucket.put(pointer,JSON.stringify({version:1,routes:{}}));
+  await installLegacySnapshot(db,1,await liveReleaseId(bucket),1,["00다3003"],Date.now()+3600000);
+  const initial = await submit("alice","00가1001");
+  const lookup = "?view=vehicle&listing="+initial.listingId;
+  const photoQuery = row => "?photo="+row.listingId+"&version="+row.version;
+  const detail = async () => (await ok(call("root",admin+lookup))).row;
+  assert.equal((await detail()).modelName,null);
+  assert.equal((await call("root",admin+photoQuery(initial))).status,404);
+  // 1x1 canvas JPEG fixture, no location metadata.
+  const photo = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJUAB//Z";
+  const vehicle = {modelName:"현대 아반떼 1.6",modelYear:2022,mileageKm:0,fuel:"가솔린"};
+  const edit = cmd(initial,"vehicle",{vehicle:{...vehicle,photo}});
+  for (const fields of [{modelName:""}, {modelName:"<img src=x>"}, {mileageKm:-1}, {mileageKm:"1200"},
+    {modelYear:20300}, {fuel:"unknown"}, {url:"https://example.test/"}, {photo:"https://example.test/image"},
+    {photo:btoa("<svg></svg>")}, {photo:btoa(atob(photo)+"trailing")}, {photo:"a".repeat(131076)}]) {
+    assert.equal((await call("alice",stock,{...edit,vehicle:{...vehicle,...fields}})).status,400);
+  }
+  assert.equal((await call("root",admin,edit)).status,403);
+  for (const user of ["bob","dealer"]) {
+    assert.equal((await call(user,stock,edit)).status,403);
+    assert.equal((await call(user,stock+lookup)).status,404);
+  }
+  const changed = await post("alice",edit);
+  assert.ok((await post("alice",edit)).replayed);
+  assert.equal((await call("alice",stock,{...edit,vehicle})).status,403);
+  assert.equal((await call("root",admin,approve(initial,shopA,"a"))).status,409);
+  const row = await detail();
+  assert.equal(row.hasPhoto,1);
+  assert.equal(row.modelName,vehicle.modelName);
+  assert.equal(row.mileageKm,0);
+  assert.equal(row.untilMs, (await ok(call("alice",stock+"?view=desk"))).rows[0].untilMs);
+  assert.doesNotMatch(JSON.stringify(row),/private-|vehicleKey|base64|\/9j\//);
+  for (const user of ["root","alice"]) {
+    const res = await call(user,(user==="root"?admin:stock)+photoQuery(row));
+    assert.equal(res.headers.get("content-type"),"image/jpeg");
+    assert.match(res.headers.get("cache-control"),/no-store/);
+    assert.equal(Buffer.from(await res.arrayBuffer()).toString("base64"),photo);
+  }
+  for (const user of ["bob","dealer"]) assert.equal((await call(user,stock+photoQuery(row))).status,404);
+  assert.equal((await call("root",admin+photoQuery(row)+"&version=2")).status,400);
+  assert.equal((await call("root",admin+lookup+"&shop="+shopA)).status,400);
+  const assigned = await post("alice",cmd(changed,"assign",{assignedId:dealer.id}));
+  assert.equal((await call("root",admin+photoQuery(row))).status,404);
+  assert.equal((await call("dealer",stock+photoQuery(assigned))).status,200);
+  const approved = await post("root",approve(assigned,shopA,"a"));
+  const revised = await post("dealer",cmd(approved,"vehicle",{vehicle:{...vehicle,mileageKm:100}}));
+  assert.equal(revised.state,"pending");
+  assert.equal((await detail()).eligible,0);
+  assert.equal((await detail()).untilMs,row.untilMs);
+  assert.equal((await detail()).hasPhoto,1);
+  assert.ok((await post("alice",edit)).replayed);
+  assert.equal((await detail()).mileageKm,100);
+  const held = await post("root",cmd(revised,"reject",{reason:"identity"}));
+  const fixed = await post("alice",cmd(held,"vehicle",{vehicle:{...vehicle,photo:null}}));
+  assert.equal(fixed.state,"blocked");
+  assert.equal((await detail()).reason,"identity");
+  assert.equal((await call("root",admin+photoQuery(fixed))).status,404);
+  const restored = await post("alice",cmd(fixed,"vehicle",{vehicle:{...vehicle,photo}}));
+  const unassigned = await post("alice",cmd(restored,"assign",{assignedId:null}));
+  assert.equal((await call("dealer",stock+photoQuery(unassigned))).status,404);
+  const sold = await post("alice",cmd(unassigned,"sold"));
+  assert.equal((await call("alice",stock,cmd(sold,"vehicle",{vehicle}))).status,409);
+  assert.equal((await detail()).state,"sold");
+  const timeline = await ok(call("root",admin+"?history="+sold.listingId));
+  assert.equal(timeline.rows.filter(r=>r.action==="vehicle").length,4);
+  assert.doesNotMatch(JSON.stringify(timeline),/private-|vehicleKey|base64|\/9j\//);
+  assert.deepEqual((await db.prepare("PRAGMA foreign_key_check").all()).results,[]);
+});

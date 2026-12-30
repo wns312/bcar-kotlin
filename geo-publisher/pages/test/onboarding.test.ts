@@ -103,11 +103,18 @@ test("Pages onboarding from application through suspension, scoped invite, appro
     const { previousPrice, ...plan } = await ok(call("dealer",extension,{ ...data, action:"preview" }));
     return { ...data, ...plan, requestId:crypto.randomUUID() };
   };
-  const registration = await prepare();
+  const vehicle = {modelName:"현대 아반떼",modelYear:2022,mileageKm:38200,fuel:"가솔린"};
+  const registration = {...await prepare(),vehicle};
+  assert.equal((await call("dealer",extension,{...preview,vehicle})).status,400);
+  assert.equal((await call("dealer",extension,{...registration,vehicle:{...vehicle,sourceUrl:"foreign"}})).status,400);
   assert.equal(registration.action,"register");
   assert.equal(await db.prepare("SELECT COUNT(*) n FROM inventory_events").first("n"),0);
   const inserted = await ok(call("dealer",extension,registration));
   assert.equal(inserted.state,"pending");
+  const detail = "/api/admin/inventory?view=vehicle&listing="+inserted.listingId;
+  assert.equal((await ok(call("root",detail))).row.modelName,vehicle.modelName);
+  assert.equal((await call("dealer",extension,{...registration,vehicle:{...vehicle,mileageKm:2}})).status,403);
+  assert.equal((await ok(call("root",detail))).row.mileageKm,38200);
   assert.equal((await ok(call("dealer",extension,registration))).replayed,true);
   assert.equal((await ok(call("dealer","/api/partner/listings"))).listings[0].assignedId,dealer.id);
   assert.equal((await ok(call("bob","/api/partner/inventory"))).rows.length,0);
@@ -117,6 +124,7 @@ test("Pages onboarding from application through suspension, scoped invite, appro
   }
   const renewal = await prepare();
   assert.equal(renewal.action,"renew");
+  assert.equal((await call("dealer",extension,{...renewal,vehicle})).status,400);
   const price = await prepare({...stock,priceManwon:1400});
   assert.equal(price.action,"price");
   assert.equal((await call("dealer",extension,{...price,action:"renew"})).status,409);

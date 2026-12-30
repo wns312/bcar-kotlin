@@ -11,10 +11,13 @@ CREATE TABLE inventory_decisions (
   action TEXT NOT NULL,
   assigned_id TEXT REFERENCES dealership_memberships(id),
   reason TEXT,
+  vehicle_hash TEXT,
   recorded_ms INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec')*1000 AS INTEGER)),
   UNIQUE (actor_kind,actor_id,request_id),
   UNIQUE (listing_id,expected_version),
-  CHECK ((action='assign' AND actor_kind='partner' AND reason IS NULL)
+  CHECK ((action='vehicle') = (vehicle_hash IS NOT NULL)),
+  CHECK ((action='vehicle' AND actor_kind='partner' AND assigned_id IS NULL AND reason IS NULL)
+    OR (action='assign' AND actor_kind='partner' AND reason IS NULL)
     OR (action='pause' AND actor_kind='partner' AND assigned_id IS NULL AND reason IS NULL)
     OR (action='reject' AND actor_kind='reviewer' AND assigned_id IS NULL AND reason IS NOT NULL
       AND reason IN ('ownership','rights','identity','duplicate','price')))
@@ -32,6 +35,10 @@ BEGIN
       AND NEW.prior_event=(SELECT max(seq) FROM inventory_events WHERE listing_id=l.listing_id)
       AND ((NEW.action='reject' AND s.stock_state='pending'
           AND EXISTS (SELECT 1 FROM platform_permissions p WHERE p.id=NEW.actor_id AND p.can_review))
+        OR (NEW.action='vehicle'
+          AND EXISTS (SELECT 1 FROM listing_access x WHERE x.membership_id=NEW.actor_id
+            AND x.dealership_id=l.dealership_id AND x.listing_id=l.listing_id)
+          AND EXISTS (SELECT 1 FROM inventory_enabled b WHERE b.id=s.binding_id AND b.region_code=l.region_code))
         OR (NEW.action='pause' AND s.stock_state IN ('available','pending')
           AND EXISTS (SELECT 1 FROM listing_access x WHERE x.membership_id=NEW.actor_id AND x.listing_id=l.listing_id))
         OR (NEW.action='assign' AND l.assigned_id IS NOT NEW.assigned_id
@@ -74,3 +81,15 @@ SELECT listing_id, seq AS anchor, 0 AS step, action, recorded_ms,
        NULL AS reason FROM inventory_events
 UNION ALL
 SELECT listing_id, prior_event, seq, action, recorded_ms, NULL, reason FROM inventory_decisions;
+
+-- One private, bounded review image per listing. Keep image bytes out of the
+-- immutable journal, public inventory, list responses and public asset bucket.
+CREATE TABLE inventory_review_vehicle (
+  listing_id TEXT PRIMARY KEY REFERENCES inventory_stock(listing_id),
+  version INTEGER NOT NULL CHECK (version>0),
+  model_name TEXT NOT NULL CHECK (length(model_name) BETWEEN 1 AND 80),
+  model_year INTEGER,
+  mileage_km INTEGER CHECK (mileage_km BETWEEN 0 AND 9999999),
+  fuel TEXT,
+  photo BLOB CHECK (length(photo) BETWEEN 1 AND 98304)
+) STRICT;

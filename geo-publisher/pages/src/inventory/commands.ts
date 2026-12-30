@@ -1,5 +1,6 @@
 import { RequestError, uuidPattern } from "../http.ts";
 
+import { saveVehicle, vehicleProfile } from "./vehicle.ts";
 import type { AccessIdentity } from "../platform-admins.ts";
 
 export type Session =
@@ -65,6 +66,7 @@ function parseCommand(input: Fields, validityMs: number) {
         "trade",
         "priceManwon",
         "confirmed",
+        ...(Object.hasOwn(input,"vehicle") ? ["vehicle"] : []),
       );
       const { trade, priceManwon, ...identity } = directStock(input);
       return {
@@ -148,6 +150,8 @@ export async function inventoryCommand(db: D1Database, session: Session, input: 
   }
   const id = cmd.id ?? "p" + crypto.randomUUID().replaceAll("-", "").slice(0, 21);
   const who = actor(session);
+  const vehicle = cmd.id===null && Object.hasOwn(input,"vehicle") ? await vehicleProfile(input.vehicle) : null;
+  if (vehicle) Object.assign(cmd.data,{vehicleHash:vehicle.hash});
   const hash = await fingerprint(cmd);
   const tenant =
     session.kind === "partner" ? "a.dealership_id" : "(SELECT dealership_id FROM inventory_stock WHERE listing_id=?)";
@@ -196,7 +200,7 @@ export async function inventoryCommand(db: D1Database, session: Session, input: 
     )
     .bind(...who.args, session.kind, cmd.requestId, hash);
   const [insert, result] = await db
-    .batch<{ listingId: string; eventId: number; version: number; state: string }>([write, read])
+    .batch<{ listingId: string; eventId: number; version: number; state: string }>([write, read, ...(vehicle ? [saveVehicle(db,vehicle,id)] : [])])
     .catch(inventoryFailure);
   const row = result.results[0];
   if (!row && release) throw new RequestError(409, "inventory_conflict");
@@ -318,10 +322,10 @@ export async function inventoryHistory(db: D1Database, session: Session, listing
 // Only a manager can reassign a live vehicle. Rejection is a review hold,
 // with a fixed partner-visible reason and a separate reviewer-only release.
 export async function decideStock(db: D1Database, session: Session, input: Fields) {
-  const action = key(input.action, /^(assign|reject|pause)$/);
+  const action = key(input.action, /^(assign|reject|pause|vehicle)$/);
   const assign = action === "assign";
   if ((action === "reject") !== (session.kind === "reviewer")) throw new RequestError(403, "inventory_denied");
-  const extra = assign ? ["assignedId"] : action === "reject" ? ["reason"] : [];
+  const extra = action==="vehicle" ? ["vehicle"] : assign ? ["assignedId"] : action === "reject" ? ["reason"] : [];
   shape(input, "action", "listingId", "version", "requestId", ...extra);
   const id = key(input.listingId, listingPattern);
   const version = positive(input.version);
@@ -329,10 +333,11 @@ export async function decideStock(db: D1Database, session: Session, input: Field
   const assigned = !assign || input.assignedId === null ? null : key(input.assignedId);
   const reason = action !== "reject" ? null : key(input.reason, /^(ownership|rights|identity|duplicate|price)$/);
   const who = actor(session);
-  const params = [session.kind,requestId,action,version,assigned,reason];
+  const vehicle = action==="vehicle" ? await vehicleProfile(input.vehicle) : null;
+  const params = [session.kind,requestId,action,version,assigned,reason,vehicle?.hash ?? null];
   const insert = db.prepare(`INSERT INTO inventory_decisions
-      (listing_id,prior_event,actor_id,actor_kind,request_id,action,expected_version,assigned_id,reason)
-    SELECT l.listing_id,(SELECT max(seq) FROM inventory_events WHERE listing_id=l.listing_id),a.id,?,?,?,?,?,?
+      (listing_id,prior_event,actor_id,actor_kind,request_id,action,expected_version,assigned_id,reason,vehicle_hash)
+    SELECT l.listing_id,(SELECT max(seq) FROM inventory_events WHERE listing_id=l.listing_id),a.id,?,?,?,?,?,?,?
     FROM (${who.sql}) a JOIN partner_listings l ON l.listing_id=?
     WHERE a.dealership_id IS NULL OR EXISTS (SELECT 1 FROM listing_access x WHERE x.listing_id=l.listing_id
       AND x.membership_id=a.id AND x.dealership_id=a.dealership_id ${assign ? "AND x.can_manage" : ""})
@@ -341,11 +346,15 @@ export async function decideStock(db: D1Database, session: Session, input: Field
     FROM (${who.sql}) a JOIN inventory_decisions d ON d.actor_id=a.id
     JOIN partner_listings l ON l.listing_id=d.listing_id JOIN inventory_stock s ON s.listing_id=l.listing_id
     WHERE d.actor_kind=? AND d.request_id=? AND d.action=? AND d.expected_version=?
-      AND d.assigned_id IS ? AND d.reason IS ? AND d.listing_id=?
+      AND d.assigned_id IS ? AND d.reason IS ? AND d.vehicle_hash IS ? AND d.listing_id=?
       AND (a.dealership_id IS NULL OR EXISTS (SELECT 1 FROM listing_access x WHERE x.listing_id=l.listing_id
         AND x.membership_id=a.id AND x.dealership_id=a.dealership_id ${assign ? "AND x.can_manage" : ""}))`)
     .bind(...who.args,...params,id);
-  const [write, result] = await db.batch<{ listingId:string; version:number; state:string }>([insert,read]).catch(inventoryFailure);
+  const statements = [insert,read];
+  if (vehicle && session.kind==="partner") {
+    statements.push(saveVehicle(db,vehicle,id,{digest:session.digest,requestId,version}));
+  }
+  const [write, result] = await db.batch<{ listingId:string; version:number; state:string }>(statements).catch(inventoryFailure);
   if (!result.results.length) throw new RequestError(403, "inventory_denied");
   return { ...result.results[0], replayed: !write.meta.changes };
 }

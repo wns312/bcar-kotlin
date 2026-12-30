@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "차키캐치 · 카모두 재고 등록",
   "description": "열어 둔 카모두 화면에서 자사 보유 매물을 선택하고, 차키캐치 상사 계정으로 검토 후 등록하거나 갱신합니다.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minimum_chrome_version": "120",
   "icons": { "128": "chakey-192.png" },
   "action": { "default_title": "차키캐치에서 자사 매물 검토" },
