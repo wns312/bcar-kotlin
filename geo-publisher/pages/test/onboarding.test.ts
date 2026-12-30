@@ -35,7 +35,8 @@ test("Pages onboarding from application through suspension, scoped invite, appro
     bindings: { ACCESS_TEAM_DOMAIN: issuer, ACCESS_ADMIN_EMAILS: "root@example.test", ACCESS_ADMIN_AUD: "admin",
       ACCESS_AUD: "legacy", ACCESS_PARTNER_AUD: "shops", GEO_PUBLIC_ORIGIN: "https://bcarmotors.com",
       GEO_PUBLIC_LIVE: "true", GEO_CHAKEY_MODE: "live", GEO_PARTNER_ENABLED: "true", GEO_PLATFORM_RBAC: "true",
-      GEO_ONBOARDING_ENABLED: "true", GEO_ONBOARDING_RELEASE: release, GEO_INVENTORY_ENABLED: "true" },
+      GEO_ONBOARDING_ENABLED: "true", GEO_ONBOARDING_RELEASE: release, GEO_INVENTORY_ENABLED: "true",
+      GEO_INVENTORY_VALIDITY_MS: "3600000" },
     outboundService: request => {
       assert.equal(request.url, issuer + "/cdn-cgi/access/certs");
       return Response.json({ keys: [jwk] });
@@ -150,8 +151,65 @@ test("Pages onboarding from application through suspension, scoped invite, appro
   assert.equal((await call("dealer",team,{action:"invite",email:"z@example.test"})).status,403);
   assert.equal((await ok(call("alice",team))).dealers.length,1);
   assert.equal((await ok(call("dealer","/api/partner/inventory"))).rows.length,0);
+  const extension = "/api/partner/inventory/carmodoo";
+  const me = await ok(call("dealer", extension));
+  assert.deepEqual(me, { membershipId: dealer.id, shopName: ownerForm.shopName, role: "dealer",
+    linked: false, configured: true });
+  const bind = { action:"bind", source:"carmodoo", bindingId:"binding-A", externalAgency:"agency-A",
+    dealershipId:(await ok(call("alice","/api/partner/me"))).dealershipId,
+    contactRef:"verified-phone", evidenceRef:"verified-rights", expiresMs: Date.now()+3600000 };
+  const stock = { membershipId: me.membershipId, ownerAgencyKey:"agency-A", plate:"00가0001",
+    externalId:"source-1", presentation:"제시-1", priceManwon:1200, trade:"direct", confirmed:true };
+  const preview = { ...stock, action:"preview" };
+  assert.equal((await call("dealer",extension,preview)).status,409);
+  await ok(call("root","/api/admin/inventory",bind));
+  assert.deepEqual(await ok(call("dealer",extension)),{ ...me, linked:true });
+  assert.equal((await call("bob",extension,preview)).status,403);
+  assert.equal((await call("dealer",extension,preview,{origin:"https://carmodoo.co.kr"})).status,403);
+  assert.equal((await call("dealer",extension,preview,{session:"alice"})).status,401);
+  assert.equal((await call("dealer",extension,{...preview,ownerAgencyKey:"agency-B"})).status,409);
+  for (const extra of [{ trade:"brokerage" },{ confirmed:false },{ priceManwon:0 },{ assignedId:a.id },
+    { action:"approve" },{ plate:"invalid" }]) {
+    assert.equal((await call("dealer",extension,{...preview,...extra})).status,400);
+  }
+  const prepare = async (data = stock) => {
+    const { previousPrice, ...plan } = await ok(call("dealer",extension,{ ...data, action:"preview" }));
+    return { ...data, ...plan, requestId:crypto.randomUUID() };
+  };
+  const registration = await prepare();
+  assert.equal(registration.action,"register");
+  assert.equal(await db.prepare("SELECT COUNT(*) n FROM inventory_events").first("n"),0);
+  const inserted = await ok(call("dealer",extension,registration));
+  assert.equal(inserted.state,"pending");
+  assert.equal((await ok(call("dealer",extension,registration))).replayed,true);
+  assert.equal((await ok(call("dealer","/api/partner/listings"))).listings[0].assignedId,dealer.id);
+  assert.equal((await ok(call("bob","/api/partner/inventory"))).rows.length,0);
+  assert.equal((await call("bob",extension,{...registration,membershipId:b.id})).status,409);
+  for (const extra of [{plate:"00가0002"},{presentation:"다른-2"},{externalId:"source-2"}]) {
+    assert.equal((await call("dealer",extension,{...preview,...extra})).status,409);
+  }
+  const renewal = await prepare();
+  assert.equal(renewal.action,"renew");
+  const price = await prepare({...stock,priceManwon:1400});
+  assert.equal(price.action,"price");
+  assert.equal((await call("dealer",extension,{...price,action:"renew"})).status,409);
+  await ok(call("dealer",extension,price));
+  assert.equal((await ok(call("dealer",extension,price))).replayed,true);
+  assert.equal((await call("dealer",extension,renewal)).status,409);
+  const renew = await prepare({...stock,priceManwon:1400});
+  const updated = await ok(call("dealer",extension,renew));
+  assert.equal(updated.version,3);
+  assert.equal((await ok(call("dealer",extension,renew))).replayed,true);
+  assert.equal(await db.prepare("SELECT COUNT(*) n FROM inventory_events").first("n"),3);
+  assert.equal(await db.prepare("SELECT COUNT(*) n FROM inventory_public").first("n"),0);
+  await ok(call("dealer","/api/partner/inventory",{action:"reserve",listingId:updated.listingId,
+    version:updated.version,requestId:crypto.randomUUID()}));
+  assert.equal((await call("dealer",extension,preview)).status,409);
+  await ok(call("root","/api/admin/inventory",{action:"revoke",bindingId:bind.bindingId}));
+  assert.equal((await ok(call("dealer",extension))).linked,false);
+  assert.equal((await call("dealer",extension,registration)).status,409);
   const suspended = await ok(decide(active,"suspend"));
-  for (const name of ["alice","dealer"]) for (const endpoint of ["inventory","consultations"]) {
+  for (const name of ["alice","dealer"]) for (const endpoint of ["inventory","inventory/carmodoo","consultations"]) {
     assert.equal((await call(name,"/api/partner/"+endpoint)).status,401);
   }
   await ok(call("bob","/api/partner/me"));

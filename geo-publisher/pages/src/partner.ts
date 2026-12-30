@@ -1,4 +1,5 @@
 import { customerMode, customerOrigin, error, json, type Env } from "./http.ts";
+import { carmodoo } from "./inventory/carmodoo.ts";
 import { handleInventory } from "./inventory/api.ts";
 import { verifyPartnerIdentity } from "./access.ts";
 import { onboardingEnabled, requireFresh } from "./onboarding/shared.ts";
@@ -13,7 +14,8 @@ export async function partner(request: Request, env: Env) {
     return error(404, "not_found");
   }
   const path = url.pathname.slice("/api/partner/".length);
-  if (path === "inventory" && (env.GEO_INVENTORY_ENABLED !== "true" || env.GEO_PLATFORM_RBAC !== "true")) {
+  const extension = path === "inventory/carmodoo";
+  if ((path === "inventory" || extension) && (env.GEO_INVENTORY_ENABLED !== "true" || env.GEO_PLATFORM_RBAC !== "true")) {
     return error(404, "not_found");
   }
   const db = env.GEO_DB;
@@ -36,9 +38,13 @@ export async function partner(request: Request, env: Env) {
     // Turning onboarding off cannot turn an Access-bound session into a cookie-only session.
     return error(404, "not_found");
   }
-  if (path === "inventory") {
+  if (path === "inventory" || extension) {
     if (request.method === "POST" && request.headers.get("X-Chakey-Request") !== "partner") {
       return error(403, "invalid_origin");
+    }
+    if (extension) {
+      if (!onboard) return error(404, "not_found");
+      return carmodoo(request, db, key, Number(env.GEO_INVENTORY_VALIDITY_MS));
     }
     return handleInventory(request, db, { kind: "partner", digest: key }, Number(env.GEO_INVENTORY_VALIDITY_MS));
   }

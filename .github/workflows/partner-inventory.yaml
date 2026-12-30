@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "geo-publisher/pages/**"
+      - "extensions/carmodoo/**"
       - "deploy/cloudflare/geo-consultation-sms/**"
       - "tools/*partner_legacy_inventory.py"
       - ".github/workflows/partner-inventory.yaml"
@@ -33,3 +34,24 @@ jobs:
       - run: npm run check
       - run: node --check onboarding/portal.js
       - run: node --test --test-concurrency=1 test/*.test.ts ../../deploy/cloudflare/geo-consultation-sms/worker.test.mjs
+
+  extension:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: extensions/carmodoo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: node --test test/*.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install playwright==1.57.0
+      - run: python -m playwright install --with-deps --no-shell chromium
+      - run: python test/browser.py
