@@ -1799,13 +1799,20 @@ test("enabling partners preserves staff tools without exposing dealer receipts, 
     VALUES('browser','evt',1,'listing_view','detail',?,?)`).bind(reserved, now).run();
   for (const id of ["dealer1", reserved]) assert.equal((await get("listing?id=" + id)).status, 404);
   for (const path of ["consultations","events","events?view=visitors","events?view=log&includeInternal=1&export=1",
-    "events?view=acquisition&group=paths"]) {
+    "events?view=acquisition&group=paths", "events?scope=visits", "events?view=log&scope=visits",
+    "events?view=acquisition&group=paths&scope=visits"]) {
     const response = await get(path);
     assert.equal(response.status, 200, path);
     const body = await response.text();
     assert.ok(body.includes(legacy), path);
     assert.ok(!body.includes("dealer1") && !body.includes(reserved), path);
   }
+  for (const id of [legacy, "dealer1"]) {
+    await db.prepare(`INSERT INTO events(source,event_id,schema_version,name,page,listing_id,received_at,detail)
+      VALUES('agent',?,2,'agent_view','detail',?,?,'ChatGPT-Agent')`).bind(crypto.randomUUID(), id, now).run();
+  }
+  const requests = await (await get("events?view=agents")).json();
+  assert.deepEqual(requests.agents, [{ agent: "ChatGPT-Agent", category: "chatgpt", count: 1, listings: 1 }]);
   const all = await app.dispatchFetch(admin + "/api/admin/events?view=log", { headers: owner });
   assert.ok((await all.text()).includes("dealer1"));
 });
@@ -1846,4 +1853,102 @@ test("direct clues are immutable, visible in visit reports and do not exclude su
   }
   const attributed = await db.prepare("SELECT * FROM visits WHERE id=?").bind(known.id).first();
   assert.ok(Object.entries(attributed).filter(([key]) => key.startsWith("direct_")).every(([,value]) => value === null));
+});
+
+test("traffic dashboard groups providers, counts suspected visits once and separates agent requests", async t => {
+  const app = productionRuntime(true);
+  t.after(() => app.dispose());
+  const { GEO_DB: db, GEO_CRAWLERS } = await app.getBindings();
+  await migrate(db);
+  const headers = { "Cf-Access-Jwt-Assertion": await jwt() };
+  const get = (q: string) => app.dispatchFetch(host + "/api/admin/events?" + q, { headers });
+  const read = async (q: string) => {
+    const res = await get(q);
+    assert.equal(res.status, 200, q);
+    return res.json();
+  };
+  const record = async visit => {
+    const res = await app.dispatchFetch(host + "/api/events", {
+      method: "POST", headers: { Origin: host, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: crypto.randomUUID(), version: 2, name: "page_view", page: "home",
+        visit: { id: crypto.randomUUID(), entryPage: "home", step: 1, ...visit } }),
+    });
+    assert.equal(res.status, 202);
+  };
+  const google = { visitorId: crypto.randomUUID(), channel: "google" };
+  await record({ ...google, medium: "search", signal: "referral", referrerHost: "www.google.co.kr" });
+  await record({ ...google, medium: "cpc", signal: "utm", sourceTag: "google-ads" });
+  const suspect = { id: crypto.randomUUID(), channel: "direct", medium: "unknown", queryKeys: [], webdriver: true };
+  await record(suspect);
+  await record({ ...suspect, step: 2 });
+  await record({ channel: "chatgpt", medium: "ai", signal: "referral", referrerHost: "chatgpt.com" });
+  for (const agent of ["ChatGPT-Agent", "ChatGPT-User", "Claude-User", "GPTBot"]) {
+    await db.prepare(`INSERT INTO events(source,event_id,schema_version,name,page,received_at,detail)
+      VALUES('agent',?,2,'agent_view','home',?,?)`).bind(crypto.randomUUID(), Date.now(), agent).run();
+  }
+  await GEO_CRAWLERS.getByName("public-v1").record("GPTBot", "detail", listing);
+  const day = 86400000;
+  const offset = 9 * 3600000;
+  const tomorrow = (Math.floor((Date.now() + offset) / day) + 1) * day - offset;
+  for (const days of [1, 3, 5, 7, 30]) {
+    const summary = await read("scope=visits&days=" + days);
+    assert.equal(summary.until, tomorrow);
+    assert.equal(summary.since, tomorrow - days * day);
+    const bots = await read("view=agents&days=" + days);
+    assert.equal(bots.since, summary.since);
+    assert.equal(bots.until, summary.until);
+  }
+  for (const days of ["2", "4", "6", "03", "3.5"]) {
+    assert.equal((await get("days=" + days)).status, 400);
+  }
+  const visits = await read("scope=visits");
+  assert.equal(visits.status.count, 5);
+  assert.equal(visits.status.visits, 4);
+  assert.deepEqual(visits.totals, [{ name: "page_view", count: 5 }]);
+  assert.ok(!("agents" in visits || "topSources" in visits));
+  const scope = "view=acquisition&scope=visits";
+  const data = await read(scope);
+  assert.ok(!("agents" in data));
+  assert.equal(data.totals.visitors, 3);
+  assert.equal(data.totals.aiVisits, 1);
+  assert.equal(data.totals.suspectedVisits, 1);
+  assert.equal(data.totals.visitsWithClues, 1);
+  assert.equal(data.totals.missingClues, 0);
+  assert.equal(data.rows.length, 3);
+  assert.deepEqual(data.topSources, data.rows);
+  assert.equal(data.rows[0].sourceKey, "google");
+  assert.equal(data.rows[0].visits, 2);
+  assert.equal(data.rows[0].visitors, 1);
+  const paths = await read(scope + "&group=paths&source=google&channel=google");
+  assert.deepEqual(paths.topSources, [{ sourceKey: "google", channel: "google", visits: 2 }]);
+  assert.deepEqual(paths.rows.map(row => row.sourceTag || row.referrerHost).sort(), ["google-ads", "www.google.co.kr"]);
+  const filtered = await read(scope + "&suspected=1&group=type");
+  assert.equal(filtered.totals.visits, 1);
+  assert.equal(filtered.totals.views, 2);
+  assert.deepEqual(filtered.topSources, [{ sourceKey: "direct", channel: "direct", visits: 1 }]);
+  const log = (await read("view=log&scope=visits&export=1")).events;
+  assert.equal(log.length, 5);
+  assert.ok(log.every(row => row.name === "page_view"));
+  const { agents, crawlerUnavailable } = await read("view=agents");
+  assert.equal(crawlerUnavailable, false);
+  assert.deepEqual(agents.map(row => [row.agent, row.category, row.count, row.listings]), [
+    ["GPTBot", "automated", 2, 1], ["ChatGPT-Agent", "chatgpt", 1, 0],
+    ["ChatGPT-User", "chatgpt", 1, 0], ["Claude-User", "other_ai", 1, 0],
+  ]);
+  assert.equal((await read("view=log&name=agent_view")).events.length, 5);
+  assert.equal((await read("view=log&name=chatgpt_view")).events.length, 2);
+  assert.equal((await read("view=log&name=agent:GPTBot")).events.length, 2);
+  assert.equal((await read("days=7")).status.count, 10);
+  // Before collection began, a missing clue could not rule out an automated browser.
+  await db.prepare("UPDATE visits SET direct_device=NULL, direct_browser=NULL, direct_bot_hint=NULL WHERE id=?")
+    .bind(suspect.id).run();
+  const legacy = await read(scope + "&kind=direct");
+  assert.equal(legacy.totals.missingClues, 1);
+  assert.equal(legacy.totals.visitsWithClues, 0);
+  assert.equal(legacy.totals.suspectedVisits, 0);
+  assert.equal((await read(scope + "&suspected=1")).totals.visits, 0);
+  for (const q of ["scope=invalid", "view=agents&scope=visits", "view=agents&channel=google",
+    "view=log&scope=visits&name=chatgpt_view", scope + "&suspected=2"]) {
+    assert.equal((await get(q)).status, 400, q);
+  }
 });

@@ -39,6 +39,9 @@ export function topSources(db: D1Database, since: number, until: number,
 export async function acquisitionReport(env: Env, query: URLSearchParams, since: number, until: number,
   report: "report_events" | "staff_report_events" = "report_events") {
   const db = env.GEO_DB!;
+  const visitsOnly = query.get("scope") === "visits";
+  const suspected = query.get("suspected");
+  if (suspected !== null && suspected !== "1") return error(400, "invalid_filter");
   const group = query.get("group") ?? "source";
   const page = Number(query.get("page") ?? "0");
   const filter = query.get("kind");
@@ -53,7 +56,7 @@ export async function acquisitionReport(env: Env, query: URLSearchParams, since:
       (key !== null && !validHost(key) && !validTag(key)) ||
       (campaign !== null && campaign !== "-" && !validCampaign(campaign))) return error(400, "invalid_filter");
 
-  const where = ["1 = 1"];
+  const where = [suspected ? "directBotHint IS NOT NULL" : "1 = 1"];
   const params: (number|string)[] = [since, until];
   for (const [column, value] of [["kind", filter], ["entryPage", entry], ["sourceKey", key],
     ["channel", channel], ["COALESCE(campaign, '-')", campaign]]) {
@@ -62,6 +65,11 @@ export async function acquisitionReport(env: Env, query: URLSearchParams, since:
     params.push(value);
   }
 
+  // The same provider can appear under several domains, tags and media. Keep
+  // those raw clues on paths, but count distinct visitors once per provider.
+  const provider = visitsOnly
+    ? `CASE WHEN v.channel IN ('external','other') THEN ${source} ELSE v.channel END`
+    : source;
   const base = `WITH sessions AS (
     SELECT visit_id, MAX(received_at) AS lastAt,
       SUM(name IN ('page_view','listing_view')) AS views,
@@ -71,19 +79,27 @@ export async function acquisitionReport(env: Env, query: URLSearchParams, since:
     SELECT v.id AS visitId, COALESCE(v.visitor_id, v.id) AS visitor, v.created_at AS startedAt,
       v.entry_page AS entryPage, v.entry_listing AS entryListing, v.channel, v.medium, v.campaign,
       v.referrer_host AS referrerHost, v.source_tag AS sourceTag, v.medium_tag AS mediumTag, v.signal, ${directFields},
-      ${source} AS sourceKey, ${kind} AS kind, s.lastAt, s.views, s.opens, s.receipts
+      ${provider} AS sourceKey, ${kind} AS kind, s.lastAt, s.views, s.opens, s.receipts
     FROM sessions s JOIN visits v ON v.id = s.visit_id
   ), selected AS (SELECT * FROM attributed WHERE ${where.join(" AND ")})`;
   const size = 25;
-  const fields = groups[group as keyof typeof groups];
+  const fields = visitsOnly && group === "source" ? "sourceKey, channel" : groups[group as keyof typeof groups];
   const rows = group === "paths"
     ? `SELECT visitId, startedAt, entryPage, entryListing, channel, medium, campaign, referrerHost, sourceTag,
         mediumTag, signal, sourceKey, kind, views, receipts,
         directCountry, directDevice, directBrowser, directApp, directQueryKeys, directBotHint FROM selected ORDER BY lastAt DESC, visitId`
     : `SELECT ${fields}, ${measures} FROM selected GROUP BY ${fields} ORDER BY visits DESC, ${fields}`;
-  const [totals, result] = await db.batch<Record<string, unknown>>([
-    db.prepare(`${base} SELECT ${measures}, MAX(lastAt) AS lastReceivedAt FROM selected`).bind(...params),
+  // Even an unrecognized device has the literal "unknown" on new direct visits.
+  // A null device means there was no context to assess, including older visits.
+  const clues = visitsOnly ? `, COUNT(directBotHint) AS suspectedVisits, COUNT(directDevice) AS visitsWithClues,
+    COUNT(CASE WHEN channel = 'direct' AND directDevice IS NULL THEN 1 END) AS missingClues` : "";
+  const [totals, result, chart] = await db.batch<Record<string, unknown>>([
+    db.prepare(`${base} SELECT ${measures}${clues}, MAX(lastAt) AS lastReceivedAt FROM selected`).bind(...params),
     db.prepare(`${base} ${rows} LIMIT ? OFFSET ?`).bind(...params, size + 1, size * page),
+    ...(visitsOnly && (group !== "source" || page > 0) ? [
+      db.prepare(`${base} SELECT sourceKey, channel, COUNT(*) AS visits FROM selected
+        GROUP BY sourceKey, channel ORDER BY visits DESC, sourceKey, channel LIMIT 5`).bind(...params),
+    ] : []),
   ]);
   const items = result.results.slice(0, size);
   if (group === "paths" && items.length) {
@@ -100,7 +116,8 @@ export async function acquisitionReport(env: Env, query: URLSearchParams, since:
         .map(({page, listingId, receivedAt}) => ({page, listingId, receivedAt}));
     }
   }
+  const data = {since, until, group, page, hasMore: result.results.length > size, totals: totals.results[0], rows: items};
+  if (visitsOnly) return json({...data, topSources: chart?.results ?? items.slice(0, 5)});
   const { agents, crawlerUnavailable } = await agentReport(env, since, until, report);
-  return json({since, until, group, page, hasMore: result.results.length > size, totals: totals.results[0],
-    rows: items, agents, crawlerUnavailable});
+  return json({...data, agents, crawlerUnavailable});
 }

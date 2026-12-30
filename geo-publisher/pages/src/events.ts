@@ -1,7 +1,7 @@
 import { directFields } from "./direct-visit.ts";
 import { themeSlugs } from "./themes.ts";
 import { acquisitionReport, topSources } from "./acquisition.ts";
-import { agentName, agentNames, agentReport, crawlerLog } from "./agents.ts";
+import { agentName, agentNames, agentReport, chatGptAgents, crawlerLog, requestCategory } from "./agents.ts";
 import { error, isCustomerOrigin, json, listingIdPattern, readJson, uuidPattern } from "./http.ts";
 import type { Env } from "./http.ts";
 import { channels, isVisit, saveVisit } from "./visits.ts";
@@ -93,7 +93,7 @@ export async function reportEvents(request: Request, env: Env, staff = false): P
   const report = staff ? "staff_report_events" : "report_events";
   const period = query.get("days") ?? "7";
   const listing = query.get("listing");
-  if (!["1", "7", "30"].includes(period) || (listing !== null && !listingIdPattern.test(listing))) {
+  if (!["1", "3", "5", "7", "30"].includes(period) || (listing !== null && !listingIdPattern.test(listing))) {
     return error(400, "invalid_filter");
   }
   const tomorrow = Math.floor((Date.now() + kstOffset) / day) * day - kstOffset + day;
@@ -104,12 +104,24 @@ export async function reportEvents(request: Request, env: Env, staff = false): P
     return error(400, "invalid_filter");
   }
   const bounds = [since, until];
+  const visitsOnly = query.get("scope") === "visits";
+  if (query.has("scope") && !visitsOnly) return error(400, "invalid_filter");
+  if (query.get("view") === "agents") {
+    if ([...query.keys()].some(key => !["view", "days", "from", "to"].includes(key))) {
+      return error(400, "invalid_filter");
+    }
+    const { agents, crawlerUnavailable } = await agentReport(env, since, until, report);
+    return json({ since, until, crawlerUnavailable,
+      agents: agents.map(row => ({ ...row, category: requestCategory(row.agent) })) });
+  }
   if (query.get("view") === "log" || query.get("view") === "visitors") return activityLog(env, query, bounds, listing, staff);
   if (query.get("view") === "acquisition") return acquisitionReport(env, query, since, until, report);
   const byListing = listing === null ? "listing_id IS NOT NULL" : "listing_id = ?";
-  const [summary, listings, status, acquisition, sources, discovery] = await db.batch<Record<string, unknown>>([
+  // Old dashboards still request the combined response during a rolling release.
+  const excludeRequests = visitsOnly ? "AND source <> 'agent'" : "";
+  const [summary, listings, status, discovery, acquisition, sources] = await db.batch<Record<string, unknown>>([
     db.prepare(`SELECT name, SUM(action_count) AS count FROM ${report} WHERE received_at >= ? AND received_at < ?
-      AND (detail IS NULL OR detail NOT GLOB '*_seen:*') GROUP BY name`).bind(...bounds),
+      ${excludeRequests} AND (detail IS NULL OR detail NOT GLOB '*_seen:*') GROUP BY name`).bind(...bounds),
     db.prepare(`WITH top_listings AS (
       SELECT listing_id FROM ${report} WHERE received_at >= ? AND received_at < ? AND source <> 'agent' AND ${byListing}
       GROUP BY listing_id ORDER BY SUM(action_count) DESC, listing_id LIMIT 25
@@ -119,14 +131,7 @@ export async function reportEvents(request: Request, env: Env, staff = false): P
     GROUP BY listing_id, name ORDER BY listing_id, name`)
       .bind(...bounds, ...(listing === null ? [] : [listing]), ...bounds),
     db.prepare(`SELECT MAX(received_at) AS lastReceivedAt, COALESCE(SUM(action_count), 0) AS count, COUNT(DISTINCT visit_id) AS visits
-      FROM ${report} WHERE received_at >= ? AND received_at < ?`).bind(...bounds),
-    db.prepare(`SELECT v.channel, v.medium, v.campaign, COUNT(DISTINCT e.visit_id) AS visits,
-      SUM(e.name IN ('page_view', 'listing_view')) AS views,
-      SUM(e.name = 'consultation_open') AS opens, SUM(e.name = 'consultation_received') AS receipts
-      FROM ${report} e JOIN visits v ON v.id = e.visit_id
-      WHERE e.received_at >= ? AND e.received_at < ?
-      GROUP BY v.channel, v.medium, v.campaign ORDER BY visits DESC, v.channel, v.medium, v.campaign LIMIT 50`).bind(...bounds),
-    topSources(db, since, until, report),
+      FROM ${report} WHERE received_at >= ? AND received_at < ? ${excludeRequests}`).bind(...bounds),
     // Attribute a receipt only to earlier clicks on that listing in the same visit.
     // Count it once even if the visitor returned to the recommendation several times.
     db.prepare(`WITH actions AS (
@@ -143,7 +148,18 @@ export async function reportEvents(request: Request, env: Env, staff = false): P
       SUM(detail GLOB 'pick_seen:*') AS pickImpressions, SUM(name = 'listing_click') AS pickClicks,
       (SELECT COUNT(*) FROM receipts WHERE theme = a.theme) AS receipts
     FROM actions a GROUP BY a.theme ORDER BY a.theme`).bind(...bounds, ...bounds),
+    ...(visitsOnly ? [] : [
+      db.prepare(`SELECT v.channel, v.medium, v.campaign, COUNT(DISTINCT e.visit_id) AS visits,
+        SUM(e.name IN ('page_view', 'listing_view')) AS views,
+        SUM(e.name = 'consultation_open') AS opens, SUM(e.name = 'consultation_received') AS receipts
+        FROM ${report} e JOIN visits v ON v.id = e.visit_id
+        WHERE e.received_at >= ? AND e.received_at < ?
+        GROUP BY v.channel, v.medium, v.campaign ORDER BY visits DESC, v.channel, v.medium, v.campaign LIMIT 50`).bind(...bounds),
+      topSources(db, since, until, report),
+    ]),
   ]);
+  if (visitsOnly) return json({since, until, totals: summary.results, listings: listings.results,
+    status: status.results[0], discovery: discovery.results});
   const { agents, added, latest, crawlerUnavailable } = await agentReport(env, since, until, report);
   if (added) {
     const total = summary.results.find(row => row.name === "agent_view");
@@ -182,10 +198,16 @@ async function activityLog(env: Env, query: URLSearchParams, bounds: number[], l
   }
 
   const conditions = ["e.received_at >= ?", "e.received_at < ?"];
-  if (chatGptReads) conditions.push("e.detail IN ('ChatGPT-User', 'ChatGPT-Agent')");
+  const visitsOnly = query.get("scope") === "visits";
+  if (visitsOnly && name === "agent_view") return error(400, "invalid_filter");
+  if (visitsOnly) conditions.push("e.source <> 'agent'");
   // Raw history is an explicit activity-log option, never an aggregate-report option.
   if (query.get("includeInternal") !== "1") conditions.push("e.is_internal = 0");
   const bindings: (string | number)[] = [...bounds];
+  if (chatGptReads) {
+    conditions.push(`e.detail IN (${chatGptAgents.map(() => "?").join(",")})`);
+    bindings.push(...chatGptAgents);
+  }
   for (const [column, value] of [["e.listing_id", listing], ["e.visit_id", visit], ["e.name", name],
     ["e.detail", agent], ["v.channel", channel]]) {
     if (value !== null) {
@@ -209,7 +231,7 @@ async function activityLog(env: Env, query: URLSearchParams, bounds: number[], l
   let crawlerUnavailable = false;
   let resume: number[] | undefined;
   let hits: { id: number; receivedAt: number; detail: string; page: string; listingId: string | null }[] = [];
-  if (!visit && !visitor && !channel && !chatGptReads && (!name || name === "agent_view")) {
+  if (!visitsOnly && !visit && !visitor && !channel && !chatGptReads && (!name || name === "agent_view")) {
     try {
       const archive = await crawlerLog(env)?.history(bounds[0], bounds[1], agent, listing,
         cursor?.split("-").map(Number) ?? [], size + 1);

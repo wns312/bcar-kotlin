@@ -1020,6 +1020,24 @@ class StaticPublisherTest {
                 assertEquals("/assets/chakey-catch.svg", document.select(".brand img").attr("src").substringBefore('?'))
             }
             assertTrue("icon: '$touchIcon'" in output.resolve("admin/alerts.js").readText())
+            for (screen in screens.filter { it == "staff/dashboard.html" } + "admin/index.html") {
+                val dashboard = Jsoup.parse(output.resolve(screen).readText())
+                val ids = dashboard.select("[id]").eachAttr("id")
+                assertEquals(ids.distinct(), ids)
+                assertEquals(
+                    listOf("1", "3", "5", "7", "30", "custom"),
+                    dashboard.select("#period option").eachAttr("value"),
+                )
+                assertEquals("7", dashboard.select("#period option[selected]").attr("value"))
+                assertEquals("유입·봇", dashboard.select("a[href='#/acquisition']").single().text())
+                assertEquals(1, dashboard.select("#source-chart").size)
+                assertEquals(1, dashboard.select("#panel-acquisition #visit-report #source-chart").size)
+                assertEquals(
+                    listOf("visit-report", "agent-report"),
+                    dashboard.select("#panel-acquisition #traffic-mode button").eachAttr("aria-controls"),
+                )
+                assertEquals(1, dashboard.select("#panel-acquisition #agent-report[hidden] #agents").size)
+            }
             val discovery = checkNotNull(page.selectFirst("#panel-reports #discovery-report[hidden] table"))
             assertEquals(
                 listOf("테마", "테마관 노출", "테마관 클릭", "추천 노출", "추천 클릭", "상담 접수"),
