@@ -22,10 +22,17 @@ fun interface AssetImageFetcher {
     suspend fun fetch(source: AssetSource, baseUri: URI): FetchedAssetImage
 }
 
-class AssetSourceHttpException(
+open class AssetSourceHttpException(
     val status: Int,
     val retryAfter: String?,
 ) : IllegalStateException("Asset source returned HTTP $status")
+
+/** A permit was refused before sending a request. Keep existing asset workers' pause handling. */
+class AssetSourcePausedException(
+    status: Int,
+) : AssetSourceHttpException(status, null) {
+    override val message: String get() = "Asset request gate paused status=$status"
+}
 
 class AssetSourceEmptyBodyException : IllegalStateException("Asset source returned an empty image")
 

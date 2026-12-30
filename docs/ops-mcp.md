@@ -27,6 +27,8 @@
 
 상세 수집은 배치 성공 상태에서도 원본 요청이 막히면 중단할 수 있다. `get_batch_logs`의 `metrics.blocked`와 `reason`, `source`를 먼저 확인한다. `get_collection_stats.details`는 목록 수집 시작 이후 생성된 작업을 최대 8페이지까지 조회한다. 최근 성공한 상세 수집 작업 35건에 대해 각각 최종 시도의 마지막 로그 60개를 확인한다. 재시도마다 남은 건수를 더하지 않고 구간별 최신 결과만 합산한다. `partial`이 참이면 집계에 빠진 작업 또는 구간이 있으므로 전체 잔여 대수로 해석하지 않는다. `draft_history`는 최근 성공한 목록 수집 최대 8건을 보여 준다. 수집한 차량 전부가 신규로 분류됐을 때 `all_new`가 참이다. 누락된 로그는 `complete=false`로 표시한다.
 
+상세 진단 로그가 적용된 잡에서 `reason=gate_429`는 저장된 중지로 요청이 거절됐다는 뜻이고 `http_429`는 외부 응답이다. 구버전 로그의 `http_429`는 두 경우를 구분하지 못한다. `blocked_phase`는 new 또는 refresh다. `fallback_reason`은 보완 조회의 중지 사유로 담당 원천 장애와 별도로 표시한다. `outcome`과 `refreshBlocked`를 함께 확인한다. 상세 원천·단계별 null 사유와 문자셋 집계는 CloudWatch의 `Detail diagnostics`에서 조회한다.
+
 `get_geo_status.inventory.latest`의 단계별 시각은 서로 다를 수 있다. `active_details`는 매물번호와 차량번호가 유효한 활성 상세 레코드 수다. `matched_photos`는 원본 사진과 일치한 차량 수, `valid_listings`는 사진 검토 전 차량 기본 정보 조건을 통과한 수다. `candidates`와 `published`는 각각 검토 후보와 공개본에 기록된 차량 수다. 각 단계에서 0이 계속된 첫 관측 시각과 직전 양수 건수가 있으면 함께 반환한다. 최근 1시간을 먼저 확인하고 나머지 23시간도 조회한다. 전체 조회 한도는 80페이지이며 15초가 지나면 다음 페이지를 요청하지 않는다. `truncated`는 조회 범위가 일부임을 의미한다. `unavailable` 또는 항목 누락은 0대와 구분한다. 원본 로그, 개별 차량 정보와 인증값은 반환하지 않는다.
 
 `active_vehicles`는 활성 매물 수, `damaged_vehicle_numbers`는 차량번호에 유니코드 대체 문자(U+FFFD)가 들어간 활성 매물 수, `missing_details`는 상세 속성이 없는 활성 매물 수다. 세 지표는 동일한 스캔에서 집계하며 한 차량에 두 문제가 겹칠 수 있다. `all_new`와 차량번호 손상이 동시에 관측되면 원본 문자 인코딩과 차량번호를 대조한다. 번호의 숫자 부분만으로 이전 매물을 연결하지 않는다.

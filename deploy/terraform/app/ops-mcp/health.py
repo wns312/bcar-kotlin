@@ -47,10 +47,28 @@ def detail_signals(message):
         status = re.search(r"\bHTTP ([45]\d\d)\b", message)
         result["reason"] = ("http_" + status[1]) if status else next(
             (value for marker, value in SIGNALS.items() if marker in message), "source_unavailable")
+        failure = re.search(r"\borigin=(HTTP|GATE) status=([45]\d\d) retryAfterPresent=(true|false)\b", message)
+        if failure:
+            origin, code, retry_after = failure.groups()
+            result.update(reason=origin.lower() + "_" + code, retry_after_present=retry_after == "true")
+        phase = re.search(r"\bphase=(NEW|REFRESH)\b", message)
+        if phase:
+            result["blocked_phase"] = phase[1].lower()
         if "thebestcar detail" in message:
             result["source"] = "thebestcar"
         elif "carmodoo:" in message:
             result["source"] = "carmodoo"
+    fallback = re.search(r"thebestcar fallback paused origin=(HTTP|GATE) status=(403|429)\b", message)
+    if fallback:
+        result["fallback_reason"] = fallback[1].lower() + "_" + fallback[2]
+    if "Job 'collect-detail' completed:" in message:
+        outcome = re.search(r"\boutcome=(COMPLETE|DEFERRED|PAUSED|UNAVAILABLE|STOPPED)\b", message)
+        if outcome:
+            result["outcome"] = outcome[1].lower()
+        for key, value in re.findall(r"\b(deferred|postponed|refreshAttempted|refreshDeferred)=(\d{1,7})\b", message):
+            result[key] = int(value)
+        for key, value in re.findall(r"\b(newBlocked|refreshBlocked)=(true|false)\b", message):
+            result[key] = value == "true"
     match = COMPLETION.search(message)
     if match:
         fields = ("shard", "shards", "hop", "done", "remaining", "blocked", "refreshed")

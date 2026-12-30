@@ -4,7 +4,9 @@ spring:
 dynamodb:
   cars-table: bcar-prod-cars
 batch:
-  detail-shards: 7
+  # Only these two sources currently serve cross-site inventory.
+  detail-shards: 2
+  detail-new-limit: 200
   jobs:
     assign-cars:
       queue: bcar-prod-queue

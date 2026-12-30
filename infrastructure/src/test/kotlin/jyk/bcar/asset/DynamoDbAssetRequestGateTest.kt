@@ -1,5 +1,9 @@
 package jyk.bcar.asset
 
+import jyk.bcar.domain.Car
+import jyk.bcar.port.DetailFailureOrigin
+import jyk.bcar.port.DetailHttpFailure
+import jyk.bcar.source.HttpDetailCarSource
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
@@ -8,6 +12,10 @@ import org.mockito.Mockito.CALLS_REAL_METHODS
 import org.mockito.Mockito.doAnswer
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verify
+import org.springframework.http.HttpStatus
+import org.springframework.web.reactive.function.client.ClientResponse
+import org.springframework.web.reactive.function.client.WebClient
+import reactor.core.publisher.Mono
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -78,9 +86,47 @@ class DynamoDbAssetRequestGateTest {
         assertTrue(grantedAt[3] - grantedAt[2] in 500L until 1000L)
 
         second.pauseOn(AssetSourceHttpException(429, "60"))
-        assertEquals(429, assertFailsWith<AssetSourceHttpException> { first.acquire() }.status)
+        assertEquals(429, assertFailsWith<AssetSourcePausedException> { first.acquire() }.status)
         assertEquals(4, grantedAt.size)
         verify(client).getItem(any(GetItemRequest::class.java))
+    }
+
+    @Test
+    fun fallbackReportsFirstResponseThenRefusesBeforeHttpWithoutRewritingThePause() = runTest {
+        val client = mock(DynamoDbClient::class.java, CALLS_REAL_METHODS)
+        var pauseWrites = 0
+        var requests = 0
+        doAnswer {
+            val request = it.getArgument<UpdateItemRequest>(0)
+            if (":status" in request.expressionAttributeValues()) {
+                assertTrue(request.updateExpression().contains("pausedAt = if_not_exists"))
+                pauseWrites++
+            } else if (pauseWrites > 0) {
+                val item = mapOf("pausedStatus" to AttributeValue.fromN("403"))
+                throw ConditionalCheckFailedException.builder().item(item).build()
+            }
+            UpdateItemResponse.builder().build()
+        }.`when`(client).updateItem(any(UpdateItemRequest::class.java))
+        val webClient = WebClient
+            .builder()
+            .exchangeFunction {
+                requests++
+                Mono.just(ClientResponse.create(HttpStatus.FORBIDDEN).header("Retry-After", "120").build())
+            }.build()
+        val source = HttpDetailCarSource(webClient)
+        val car = Car("12가1234", "표본", "", "33", "", "", "", 2500)
+
+        suspend fun blocked() = assertFailsWith<DetailHttpFailure> {
+            source.collect(car, DynamoDbAssetRequestGate(client, "references"))
+        }
+        val first = blocked()
+        val second = blocked()
+        assertEquals(DetailFailureOrigin.HTTP, first.origin)
+        assertTrue(first.retryAfterPresent)
+        assertEquals(DetailFailureOrigin.GATE, second.origin)
+        assertEquals(403, second.status)
+        assertEquals(1, requests)
+        assertEquals(1, pauseWrites)
     }
 
     @Test
@@ -120,7 +166,7 @@ class DynamoDbAssetRequestGateTest {
         assertEquals(listOf(0L, 0L, 1_600L, 1_600L), checkedAt)
 
         second.pauseOn(AssetSourceHttpException(429, "60"))
-        assertEquals(429, assertFailsWith<AssetSourceHttpException> { first.acquire() }.status)
+        assertEquals(429, assertFailsWith<AssetSourcePausedException> { first.acquire() }.status)
         assertEquals(3_200L, checkedAt.last())
         assertTrue(sharedPermits.isEmpty())
 

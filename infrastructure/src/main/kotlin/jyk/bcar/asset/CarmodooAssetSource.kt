@@ -87,8 +87,14 @@ class CarmodooAssetSource internal constructor(
         }
     }
 
-    internal suspend fun collectDetail(car: Car, extractor: DetailExtractor): CarDetail? {
-        val listingId = car.detailPageNum.takeIf { listingNumber.matches("m_no=$it") } ?: return null
+    internal suspend fun collectDetail(
+        car: Car,
+        extractor: DetailExtractor,
+        diagnostics: MirrorDiagnostics = MirrorDiagnostics(site),
+    ): CarDetail? {
+        diagnostics.attempts++
+        val listingId = car.detailPageNum.takeIf { listingNumber.matches("m_no=$it") }
+            ?: return diagnostics.miss(DetailMiss.INVALID_LISTING_ID)
         val response = try {
             read(site.origin.resolve("$DETAIL?m_no=$listingId"))
         } catch (e: TimeoutCancellationException) {
@@ -97,8 +103,11 @@ class CarmodooAssetSource internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: AssetSourceHttpException) {
-            if (e.status == 404 || e.status == 410) return null
-            throw DetailSourceUnavailable("${site.sourceKey} detail response HTTP ${e.status}", e)
+            if (e !is AssetSourcePausedException) {
+                if (e.status == 404) return diagnostics.miss(DetailMiss.HTTP_404)
+                if (e.status == 410) return diagnostics.miss(DetailMiss.HTTP_410)
+            }
+            throw e.asDetailFailure(site.sourceKey)
         } catch (e: Exception) {
             throw DetailSourceUnavailable("${site.sourceKey} detail request failed (${e::class.simpleName})", e)
         }
@@ -106,39 +115,49 @@ class CarmodooAssetSource internal constructor(
             throw DetailSourceUnavailable("${site.sourceKey} detail response was empty", IllegalStateException("empty body"))
         }
         val listing = try {
-            activeListing(listingId, response)
+            activeListing(listingId, response, diagnostics)
         } catch (_: IllegalArgumentException) {
-            null
+            return diagnostics.miss(DetailMiss.INVALID_DOCUMENT)
         } ?: return null
-        if (listing.carNumber != car.carNumber.filterNot(Char::isWhitespace)) return null
+        if (listing.carNumber != car.carNumber.filterNot(Char::isWhitespace)) return diagnostics.miss(DetailMiss.PLATE_MISMATCH)
         val detail = try {
             extractor.extract(listing.page)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: IllegalArgumentException) {
-            return null
+            return diagnostics.miss(DetailMiss.EXTRACTOR_INVALID_ARGUMENT)
         } catch (_: IllegalStateException) {
-            return null
+            return diagnostics.miss(DetailMiss.EXTRACTOR_MISSING_VALUE)
         }
-        val assets = listing.assets() ?: return null
+        val assets = listing.assets() ?: return diagnostics.miss(DetailMiss.NO_VALID_ASSETS)
         // Incremental collection and upload reuse the canonical shared photo URLs.
         val photos = assets.imageUrls.filter { URI(it).host == "image.carmodoo.com" }
-        if (photos.isEmpty()) return null
-        if (assets.inspectionReportUrl == null && detail.carCheckSrc.isNotBlank()) return null
+        if (photos.isEmpty()) return diagnostics.miss(DetailMiss.NO_SHARED_PHOTO)
+        if (assets.inspectionReportUrl == null && detail.carCheckSrc.isNotBlank()) return diagnostics.miss(DetailMiss.INVALID_REPORT_URL)
+        diagnostics.found++
         return detail.copy(images = photos, carCheckSrc = assets.inspectionReportUrl.orEmpty(), sourceKey = site.sourceKey)
     }
 
-    private fun activeListing(listingId: String, response: DownloadedAsset): ActiveListing? {
-        if (response.uri.rawPath != DETAIL || response.uri.listingId() != listingId) return null
-        val page = Jsoup.parse(response.html(), response.uri.toString())
-        val detail = page.selectFirst("#detail_box") ?: return null
-        val summary = detail.selectFirst(".carContTop") ?: return null
-        if (sold.containsMatchIn(summary.text())) return null
+    private fun activeListing(listingId: String, response: DownloadedAsset, diagnostics: MirrorDiagnostics? = null): ActiveListing? {
+        if (response.uri.rawPath != DETAIL) return diagnostics?.miss(DetailMiss.PATH_MISMATCH)
+        if (response.uri.listingId() != listingId) return diagnostics?.miss(DetailMiss.LISTING_ID_MISMATCH)
+        val html = try {
+            response.html(diagnostics)
+        } catch (e: IllegalArgumentException) {
+            if (diagnostics == null) throw e
+            return diagnostics.miss(DetailMiss.UNSUPPORTED_CHARSET)
+        }
+        val page = Jsoup.parse(html, response.uri.toString())
+        val detail = page.selectFirst("#detail_box") ?: return diagnostics?.miss(missingDetailReason(html))
+        val summary = detail.selectFirst(".carContTop") ?: return diagnostics?.miss(DetailMiss.MISSING_SUMMARY)
+        if (sold.containsMatchIn(summary.text())) return diagnostics?.miss(DetailMiss.SOLD)
         val carNumber = summary
             .select("li")
             .singleOrNull { it.selectFirst(".tit")?.text() == "차량번호" }
             ?.selectFirst(".txt")
             ?.text()
-            ?.filterNot(Char::isWhitespace)
-            ?.takeIf(plate::matches) ?: return null
+            ?.filterNot(Char::isWhitespace) ?: return diagnostics?.miss(DetailMiss.PLATE_FIELD_MISSING_OR_AMBIGUOUS)
+        if (!plate.matches(carNumber)) return diagnostics?.miss(DetailMiss.INVALID_PLATE)
         return ActiveListing(listingId, carNumber, page, detail, response.uri)
     }
 
@@ -178,6 +197,20 @@ class CarmodooAssetSource internal constructor(
         const val DETAIL = "/car/carView.html"
         val json = ObjectMapper()
         val publicFragment = Regex("""var p_url\s*=\s*"([^"]+)"\s*;\s*var p_data\s*=\s*"([^"]+)"""")
+        private val unicodeEscape = Regex("""\\u([0-9a-fA-F]{4})""")
+
+        // This public page is a 200 with a script alert, not a transport error or a sold vehicle.
+        fun missingDetailReason(html: String): DetailMiss {
+            if (html.length <= 4096 && "history.back(" in html) {
+                val notice = unicodeEscape.replace(html) { match ->
+                    val code = match.groupValues[1].toInt(16)
+                    code.toChar().toString()
+                }
+                if ("잘못된 경로로 접근하였습니다" in notice) return DetailMiss.INVALID_PATH_NOTICE
+            }
+            return DetailMiss.MISSING_DETAIL_BOX
+        }
+
         val sold = Regex("판매\\s*(?:완료|종료)|거래\\s*완료")
         val plate = Regex("(?:[가-힣]{2})?[0-9]{2,3}[가-힣][0-9]{4}")
         val checkNumber = Regex("checkNum=.+")
@@ -191,15 +224,20 @@ class CarmodooAssetSource internal constructor(
             ?.groupValues
             ?.get(1)
 
-        fun DownloadedAsset.html(): String {
-            val encoding = charset.find(contentType.orEmpty()) ?: charset.find(bytes.take(8192).toByteArray().toString(Charsets.ISO_8859_1))
-            val name = encoding?.groupValues?.get(1)?.lowercase()
-            val decoder = when (name) {
-                "euc-kr", "ks_c_5601-1987", "cp949" -> Charset.forName("MS949")
-                null -> Charsets.UTF_8
-                else -> Charset.forName(name)
+        fun DownloadedAsset.html(diagnostics: MirrorDiagnostics? = null): String {
+            val header = charset.find(contentType.orEmpty())?.groupValues?.get(1)
+            val meta = charset.find(String(bytes, 0, minOf(bytes.size, 8192), Charsets.ISO_8859_1))?.groupValues?.get(1)
+            val decoder = try {
+                when (val name = (header ?: meta)?.lowercase()) {
+                    "euc-kr", "ks_c_5601-1987", "cp949" -> Charset.forName("MS949")
+                    null -> Charsets.UTF_8
+                    else -> Charset.forName(name)
+                }
+            } catch (e: IllegalArgumentException) {
+                diagnostics?.encoding(header, meta, null, bytes, null)
+                throw e
             }
-            return bytes.toString(decoder)
+            return bytes.toString(decoder).also { diagnostics?.encoding(header, meta, decoder, bytes, it) }
         }
 
         fun siteReader(site: CarmodooAssetSite, gate: DynamoDbAssetRequestGate): suspend (URI) -> DownloadedAsset {

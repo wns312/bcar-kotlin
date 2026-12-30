@@ -3,7 +3,9 @@ package jyk.bcar.asset
 import jyk.bcar.automation.job.act.sources.detail.DetailExtractor
 import jyk.bcar.domain.Car
 import jyk.bcar.port.DetailCarSource
+import jyk.bcar.port.DetailFailureOrigin
 import jyk.bcar.port.DetailFallbackPaused
+import jyk.bcar.port.DetailHttpFailure
 import jyk.bcar.port.DetailSourceUnavailable
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
@@ -83,6 +85,15 @@ class CarmodooAssetSourceTest {
     }
 
     @Test
+    fun sharedInventoryUsesOneGatedShardPerVerifiedSite() {
+        assertEquals(listOf("no1-kcar", "jym"), (0..1).map { CarmodooDetailCarSource.siteForShard(it, 2)?.slug })
+        assertTrue(CarmodooDetailCarSource.supportsGatedRefresh(2))
+        assertTrue(CarmodooDetailCarSource.supportsGatedRefresh(7))
+        assertFalse(CarmodooDetailCarSource.supportsGatedRefresh(1))
+        assertNull(CarmodooDetailCarSource.siteForShard(2, 2))
+    }
+
+    @Test
     fun eachOfTheSevenShardsHasItsOwnSource() {
         assertEquals(
             listOf("no1-kcar", "jym", "pocari", "insaeng", "gojunyong", "eutteum", "hangisa"),
@@ -135,7 +146,15 @@ class CarmodooAssetSourceTest {
 
         val rateLimited = CarmodooAssetSource(site) { throw AssetSourceHttpException(429, "60") }
         val throttledSource = CarmodooDetailCarSource({ rateLimited.collectDetail(it, extractor) }, primary)
-        assertFailsWith<DetailSourceUnavailable> { throttledSource.collect(vehicle) }
+        val http = assertFailsWith<DetailHttpFailure> { throttledSource.collect(vehicle) }
+        assertEquals(DetailFailureOrigin.HTTP, http.origin)
+        assertTrue(http.retryAfterPresent && http.paused)
+        val paused = CarmodooAssetSource(site) { throw AssetSourcePausedException(429) }
+        val blockedSource = CarmodooDetailCarSource({ paused.collectDetail(it, extractor) }, primary)
+        val gate = assertFailsWith<DetailHttpFailure> { blockedSource.collect(vehicle) }
+        assertEquals(DetailFailureOrigin.GATE, gate.origin)
+        assertFalse(gate.retryAfterPresent)
+        assertEquals(429, gate.status)
         assertEquals(1, fallbackCalls)
     }
 
@@ -144,16 +163,99 @@ class CarmodooAssetSourceTest {
         for (status in listOf(403, 429)) {
             var calls = 0
             val found = DetailExtractor().extract(org.jsoup.Jsoup.parse(matchingDetail()))
+            val stats = MirrorDiagnostics(CarmodooAssetSite.JYM)
             val source = CarmodooDetailCarSource(
                 { car -> found.takeIf { car.detailPageNum == "44" } },
                 DetailCarSource {
                     calls++
-                    throw DetailSourceUnavailable("thebestcar", AssetSourceHttpException(status, null))
+                    if (status == 403) throw DetailSourceUnavailable("thebestcar", AssetSourceHttpException(status, null))
+                    throw AssetSourcePausedException(status).asDetailFailure("thebestcar")
                 },
+                stats,
             )
-            repeat(2) { assertEquals(status, assertFailsWith<DetailFallbackPaused> { source.collect(draft()) }.status) }
+            repeat(2) {
+                val pause = assertFailsWith<DetailFallbackPaused> { source.collect(draft()) }
+                assertEquals(status, pause.status)
+                val expected = if (status == 403) DetailFailureOrigin.HTTP else DetailFailureOrigin.GATE
+                assertEquals(expected, (pause.cause as DetailHttpFailure).origin)
+            }
+            assertTrue(source.drainDiagnostics().orEmpty().contains("fallbackAttempts=1 fallbackFound=0"))
             assertEquals(found, source.collect(draft().copy(detailPageNum = "44")))
             assertEquals(1, calls)
+        }
+    }
+
+    @Test
+    fun diagnosticsSeparateMissReasonsAndNeverLogResponseOrVehicleValues() = runTest {
+        val site = CarmodooAssetSite.POCARI
+        val stats = MirrorDiagnostics(site)
+        val extractor = DetailExtractor()
+        val html = matchingDetail()
+
+        suspend fun miss(
+            body: String = html,
+            path: String? = null,
+            id: String = "33",
+            http: Int? = null,
+            contentType: String? = null,
+        ) {
+            val source = CarmodooAssetSource(site) { url ->
+                if (http != null) throw AssetSourceHttpException(http, null)
+                DownloadedAsset(path?.let(url::resolve) ?: url, body.encodeToByteArray(), contentType)
+            }
+            assertNull(source.collectDetail(draft().copy(detailPageNum = id), extractor, stats))
+        }
+        miss(id = "secret")
+        miss(http = 404)
+        miss(http = 410)
+        miss(path = "/car/carList.html")
+        miss(path = "/car/carView.html?m_no=44")
+        miss(contentType = "text/html; charset=secret")
+        repeat(2) { miss("<html>secret</html>") }
+        val alert = "잘못된 경로로 접근하였습니다.".map { "\\u%04x".format(it.code) }.joinToString("")
+        miss("""<meta charset="UTF-8"><script>alert("$alert");history.back();</script>""")
+        miss(html.replace("carContTop", "changed"))
+        miss(html.replace("대형", "판매 완료"))
+        miss(html.replace("차량번호", "changed"))
+        miss(html.replace("12가1234", "hidden"))
+        miss(html.replace("12가1234", "34나5678"))
+        miss(html.replace("배기량", "엔진"))
+        miss(detail)
+        miss(html.replace("image.carmodoo.com", "other.invalid").replace(report, ""))
+        miss(html.replace("image.carmodoo.com", "photo.carmodoo.com"))
+        miss(html.replace("<img name=", "<iframe src='https://other.invalid/secret'></iframe><img name="))
+        val summary = stats.drain()
+        assertTrue(summary.contains("source=carmodoo:pocari attempts=19 found=0 misses=19"), summary)
+        for (reason in DetailMiss.entries - DetailMiss.INVALID_DOCUMENT) {
+            val n = if (reason == DetailMiss.MISSING_DETAIL_BOX) 2 else 1
+            assertTrue(summary.contains("$reason=$n"), summary)
+        }
+        for (privateValue in listOf("secret", "12가1234", "other.invalid", "예시모터스", "checkNum")) {
+            assertFalse(summary.contains(privateValue))
+        }
+        assertTrue(stats.drain().contains("attempts=0 found=0 misses=0"))
+    }
+
+    @Test
+    fun encodingDiagnosticsPreserveTheOriginalDecoderAndDistinguishTheSevenSites() = runTest {
+        for (shard in 0..6) {
+            val site = requireNotNull(CarmodooDetailCarSource.siteForShard(shard, 7))
+            val stats = MirrorDiagnostics(site)
+            val html = matchingDetail()
+
+            suspend fun collect(bytes: ByteArray, type: String?) = CarmodooAssetSource(site) { url ->
+                DownloadedAsset(url, bytes, type)
+            }.collectDetail(draft(), DetailExtractor(), stats)
+            val utf8 = ("<meta charset='utf-8'>" + html).encodeToByteArray()
+            assertEquals(site.sourceKey, collect(utf8, null)?.sourceKey)
+            assertNull(collect(utf8, "text/html; charset=EUC-KR"))
+            assertEquals(site.sourceKey, collect(html.toByteArray(charset("MS949")), "text/html; charset=cp949")?.sourceKey)
+            assertNull(collect(byteArrayOf(0xff.toByte()), "text/html; charset=utf-8"))
+            val summary = stats.drain()
+            assertTrue(summary.contains("source=${site.sourceKey} attempts=4 found=2 misses=2"), summary)
+            assertTrue(summary.contains("header=KR,meta=UTF-8,selected=KR,detected=UTF-8,mismatch=true,replaced=true"), summary)
+            assertTrue(summary.contains("selected=KR,detected=EUC-KR,mismatch=false"), summary)
+            assertTrue(summary.contains("detected=INVALID,mismatch=true,replaced=true"), summary)
         }
     }
 

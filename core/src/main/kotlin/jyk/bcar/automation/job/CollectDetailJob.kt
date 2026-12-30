@@ -1,6 +1,7 @@
 package jyk.bcar.automation.job
 
 import jyk.bcar.automation.job.result.CollectDetailResult
+import jyk.bcar.automation.job.result.DetailOutcome
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.hasLeasePrice
@@ -8,6 +9,7 @@ import jyk.bcar.domain.withDealerMatch
 import jyk.bcar.policy.DetailCollectionPolicy
 import jyk.bcar.port.DetailCarSource
 import jyk.bcar.port.DetailFallbackPaused
+import jyk.bcar.port.DetailHttpFailure
 import jyk.bcar.port.DetailSourceUnavailable
 import jyk.bcar.port.TakeoverListing
 import jyk.bcar.repository.CarRepository
@@ -50,16 +52,29 @@ class CollectDetailJob(
 
         val active = carRepository.findActive(segment = shard, totalSegments = shards)
         if (options.disclosuresOnly) {
-            val count = refreshDisclosures(active)
-            return@withContext CollectDetailResult(shard, shards, hop, 0, message = "shard=$shard/$shards refreshed=$count")
+            val refresh = refreshDisclosures(active)
+            val outcome = outcome(refresh.failure, refresh.deferred)
+            return@withContext CollectDetailResult(
+                shard,
+                shards,
+                hop,
+                remaining = 0,
+                chainEnded = true,
+                outcome = outcome,
+                message = "shard=$shard/$shards refreshed=${refresh.updated} blocked=${refresh.failure != null} " +
+                    "outcome=$outcome ${refresh.summary()}",
+            )
         }
         val cars = active.filter { it.detail == null }
+        // Rotate the bounded sample so a prefix of permanently deferred listings cannot pin a shard.
+        val limit = options.newLimit ?: Int.MAX_VALUE
+        val batch = if (cars.size > limit) cars.shuffled().take(limit) else cars
         var done = 0
         var deferred = 0
-        var blocked = false
+        var failure: DetailSourceUnavailable? = null
 
         // 차단 시 마지막 청크를 통째로 잃지 않도록 작게 저장
-        for (chunk in cars.chunked(5)) {
+        for (chunk in batch.chunked(5)) {
             val updates = mutableListOf<Car>()
             for (car in chunk) {
                 val parsed = try {
@@ -68,8 +83,8 @@ class CollectDetailJob(
                     deferred++
                     continue
                 } catch (e: DetailSourceUnavailable) {
-                    logger.warn("Blocked after $done cars: ${e.message}")
-                    blocked = true
+                    logBlock("NEW", done, e)
+                    failure = e
                     break
                 }
                 done++
@@ -85,16 +100,24 @@ class CollectDetailJob(
             }
             if (updates.isNotEmpty()) carRepository.saveCollectedDetails(updates)
             logger.info("Details progress: $done/${cars.size}")
-            if (blocked) break
+            if (failure != null) break
             delay(1000)
         }
 
-        val refreshed = if (!blocked && options.disclosureLimit > 0) refreshDisclosures(active) else 0
+        logDiagnostics("NEW")
+        val refresh = if (failure == null && options.disclosureLimit > 0) refreshDisclosures(active) else Refresh()
+        val postponed = cars.size - batch.size
+        val outcome = outcome(failure ?: refresh.failure, deferred + refresh.deferred + postponed)
+        val blocked = failure != null || refresh.failure != null
         val remaining = cars.size - done
         val idleHops = if (done == 0) idle + 1 else 0
         // Deferred listings stay active and are reconsidered on the next scheduled run, not another immediate hop.
-        val chainEnded = remaining == deferred || hop >= policy.maxHops || idleHops >= policy.maxIdleHops
-        val chainsDone = if (chainEnded) pipelineControl.markDetailChainDone() else 0
+        val chainEnded = !options.chained ||
+            outcome == DetailOutcome.PAUSED ||
+            remaining == deferred + postponed ||
+            hop >= policy.maxHops ||
+            idleHops >= policy.maxIdleHops
+        val chainsDone = if (chainEnded && options.chained) pipelineControl.markDetailChainDone() else 0
         CollectDetailResult(
             shard = shard,
             shards = shards,
@@ -103,14 +126,43 @@ class CollectDetailJob(
             idleHops = idleHops,
             chainEnded = chainEnded,
             chainsDone = chainsDone,
-            message = "shard=$shard/$shards hop=$hop done=$done remaining=$remaining blocked=$blocked refreshed=$refreshed " +
-                "idleHops=$idleHops chainEnded=$chainEnded chainsDone=$chainsDone/$shards deferred=$deferred",
+            outcome = outcome,
+            message = "shard=$shard/$shards hop=$hop done=$done remaining=$remaining blocked=$blocked refreshed=${refresh.updated} " +
+                "idleHops=$idleHops chainEnded=$chainEnded chainsDone=$chainsDone/$shards deferred=$deferred " +
+                "outcome=$outcome newBlocked=${failure != null} ${refresh.summary()} postponed=$postponed",
         )
+    }
+
+    private fun outcome(failure: DetailSourceUnavailable?, deferred: Int) = when {
+        failure is DetailHttpFailure && failure.paused -> DetailOutcome.PAUSED
+        failure != null -> DetailOutcome.UNAVAILABLE
+        deferred > 0 -> DetailOutcome.DEFERRED
+        else -> DetailOutcome.COMPLETE
+    }
+
+    private fun logBlock(phase: String, completed: Int, error: DetailSourceUnavailable) {
+        val context = "phase=$phase shard=${options.shard}/${options.shards} hop=${options.hop}"
+        logger.warn("Blocked after $completed cars: ${error.message} $context")
+    }
+
+    private fun logDiagnostics(phase: String) {
+        source.drainDiagnostics()?.let {
+            logger.info("Detail diagnostics phase=$phase shard=${options.shard}/${options.shards} hop=${options.hop} $it")
+        }
+    }
+
+    private data class Refresh(
+        val attempted: Int = 0,
+        val updated: Int = 0,
+        val deferred: Int = 0,
+        val failure: DetailSourceUnavailable? = null,
+    ) {
+        fun summary() = "refreshAttempted=$attempted refreshDeferred=$deferred refreshBlocked=${failure != null}"
     }
 
     // Use the existing per-source request gate after new details. Never enqueue photos, deactivate
     // vehicles or replace a different listing when refreshing the disclosures of an older row.
-    private suspend fun refreshDisclosures(active: List<Car>): Int {
+    private suspend fun refreshDisclosures(active: List<Car>): Refresh {
         val cutoff = Instant.now().minus(Duration.ofDays(5))
         val due = active.filter { car ->
             val detail = car.detail ?: return@filter false
@@ -118,14 +170,21 @@ class CollectDetailJob(
         }
         // Rotate unresolved rows so a bad page cannot pin the same batch indefinitely.
         val batch = due.shuffled().sortedBy { it.detail?.disclosureCheckedAt }.take(options.disclosureLimit)
+        var attempted = 0
         var updated = 0
+        var deferred = 0
+        var failure: DetailSourceUnavailable? = null
         for ((i, car) in batch.withIndex()) {
             if (i % 5 == 0 && pipelineControl.isDetailCollectionStopped()) break
+            attempted++
             val result = try {
                 collectDetail(car)
             } catch (_: DetailFallbackPaused) {
+                deferred++
                 continue
-            } catch (_: DetailSourceUnavailable) {
+            } catch (e: DetailSourceUnavailable) {
+                logBlock("REFRESH", updated, e)
+                failure = e
                 break
             }
             if (result is ParsedDetail.Ok &&
@@ -137,14 +196,15 @@ class CollectDetailJob(
             }
             if (i % 5 == 4) delay(1000)
         }
-        return updated
+        logDiagnostics("REFRESH")
+        return Refresh(attempted, updated, deferred, failure)
     }
 
     private suspend fun collectDetail(car: Car): ParsedDetail =
         try {
             val detail = source.collect(car)
             if (car.hasLeasePrice(detail)) {
-                logger.info("월납입금 가격 제외: ${car.carNumber} ${car.price}만원 ${detail.modelYear} ${car.title}")
+                logger.info("월납입금 가격 제외")
                 ParsedDetail.Excluded("리스 월납입금으로 보이는 가격")
             } else {
                 ParsedDetail.Ok(detail.withDealerMatch(car, ownDealer))
@@ -152,17 +212,17 @@ class CollectDetailJob(
         } catch (e: CancellationException) {
             throw e
         } catch (e: TakeoverListing) {
-            logger.info("승계 매물 제외: ${car.carNumber} (m_no=${car.detailPageNum})")
+            logger.info("승계 매물 제외")
             ParsedDetail.Excluded(e.message.orEmpty())
         } catch (e: IllegalArgumentException) {
-            unparseable(car, e)
+            unparseable(e)
         } catch (e: IllegalStateException) {
-            unparseable(car, e)
+            unparseable(e)
         }
 
-    private fun unparseable(car: Car, e: Exception): ParsedDetail.Failed {
+    private fun unparseable(e: Exception): ParsedDetail.Failed {
         val reason = e.message ?: e::class.simpleName.orEmpty()
-        logger.warn("Unparseable detail for ${car.carNumber} (m_no=${car.detailPageNum}): $reason")
+        logger.warn("Unparseable detail exception={}", e::class.simpleName)
         return ParsedDetail.Failed(reason)
     }
 }

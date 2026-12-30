@@ -111,7 +111,7 @@ class DynamoDbAssetRequestGate(
     }
 
     suspend fun pauseOn(failure: AssetSourceHttpException) {
-        if (failure.status != 403 && failure.status != 429) return
+        if (failure is AssetSourcePausedException || (failure.status != 403 && failure.status != 429)) return
         withContext(NonCancellable + Dispatchers.IO) {
             client.updateItem {
                 it
@@ -164,6 +164,6 @@ class DynamoDbAssetRequestGate(
     }
 
     private fun rejectIfPaused(status: AttributeValue?) {
-        status?.n()?.toInt()?.let { throw AssetSourceHttpException(it, null) }
+        status?.n()?.toInt()?.let { throw AssetSourcePausedException(it) }
     }
 }

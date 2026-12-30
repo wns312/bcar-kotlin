@@ -298,6 +298,20 @@ class OperationTests(unittest.TestCase):
         self.assertNotIn("secret", str(row))
         self.assertNotIn("error_sample", row)
 
+    def test_detail_gate_and_refresh_signals_are_distinct_and_redacted(self):
+        for origin, reason in (("HTTP", "http_429"), ("GATE", "gate_429")):
+            message = (f"Blocked after 0 cars: carmodoo:pocari detail origin={origin} status=429 "
+                       "retryAfterPresent=false phase=REFRESH shard=2/7 hop=0 secret")
+            self.assertEqual(operations.health.detail_signals(message), dict(
+                source="carmodoo", reason=reason, retry_after_present=False, blocked_phase="refresh"))
+        summary = ("Job 'collect-detail' completed: shard=2/7 hop=0 done=0 remaining=10 blocked=true refreshed=0 "
+                   "deferred=10 postponed=0 outcome=PAUSED newBlocked=false refreshAttempted=3 refreshDeferred=2 refreshBlocked=true")
+        self.assertEqual(operations.health.detail_signals(summary), dict(
+            shard=2, shards=7, hop=0, done=0, remaining=10, blocked=True, refreshed=0, deferred=10,
+            outcome="paused", postponed=0, newBlocked=False, refreshAttempted=3, refreshDeferred=2, refreshBlocked=True))
+        self.assertEqual(operations.health.detail_signals(
+            "thebestcar fallback paused origin=GATE status=403 retryAfterPresent=false"), {"fallback_reason": "gate_403"})
+
     def test_detail_round_latest_per_shard_not_sum_of_retries(self):
         jobs = [dict(JOB, jobName="collect-detail-shard0", jobDefinition=ENV["DEFINITION_PREFIX"]+"detail-job:2",
                      jobQueue=ENV["DETAIL"], createdAt=JOB["createdAt"]+i, jobId=str(i),
