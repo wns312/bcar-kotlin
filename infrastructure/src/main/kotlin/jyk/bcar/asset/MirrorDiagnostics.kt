@@ -33,6 +33,7 @@ internal class MirrorDiagnostics(
     private val encodings = mutableMapOf<String, Int>()
     var attempts = 0
     var found = 0
+    var jmeLinks = 0
     var fallbackAttempts = 0
     var fallbackFound = 0
 
@@ -65,9 +66,10 @@ internal class MirrorDiagnostics(
 
     fun drain(): String {
         val summary = "source=${site.sourceKey} attempts=$attempts found=$found misses=${misses.values.sum()} " +
-            "fallbackAttempts=$fallbackAttempts fallbackFound=$fallbackFound reasons=$misses encodings=$encodings"
+            "fallbackAttempts=$fallbackAttempts fallbackFound=$fallbackFound reasons=$misses jmeLinks=$jmeLinks encodings=$encodings"
         attempts = 0
         found = 0
+        jmeLinks = 0
         fallbackAttempts = 0
         fallbackFound = 0
         misses.clear()

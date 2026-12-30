@@ -133,9 +133,18 @@ class CarmodooAssetSource internal constructor(
         // Incremental collection and upload reuse the canonical shared photo URLs.
         val photos = assets.imageUrls.filter { URI(it).host == "image.carmodoo.com" }
         if (photos.isEmpty()) return diagnostics.miss(DetailMiss.NO_SHARED_PHOTO)
-        if (assets.inspectionReportUrl == null && detail.carCheckSrc.isNotBlank()) return diagnostics.miss(DetailMiss.INVALID_REPORT_URL)
+        val report = assets.inspectionReportUrl ?: listing.checkPaperLink(detail)
+        if (report == null && detail.carCheckSrc.isNotBlank()) return diagnostics.miss(DetailMiss.INVALID_REPORT_URL)
+        if (report != null && assets.inspectionReportUrl == null) diagnostics.jmeLinks++
         diagnostics.found++
-        return detail.copy(images = photos, carCheckSrc = assets.inspectionReportUrl.orEmpty(), sourceKey = site.sourceKey)
+        return detail.copy(images = photos, carCheckSrc = report.orEmpty(), sourceKey = site.sourceKey)
+    }
+
+    // Keep this listing link as metadata only. The archive has its own provider and document checks.
+    private fun ActiveListing.checkPaperLink(detail: CarDetail): String? {
+        if (detail.registerNumber != listingId || !checkPaper.matches(detail.carCheckSrc)) return null
+        val frame = detailBox.select("iframe[name=carCheckIframe][src]").singleOrNull() ?: return null
+        return detail.carCheckSrc.takeIf { it == frame.attr("src").trim() }
     }
 
     private fun activeListing(listingId: String, response: DownloadedAsset, diagnostics: MirrorDiagnostics? = null): ActiveListing? {
@@ -214,6 +223,7 @@ class CarmodooAssetSource internal constructor(
         val sold = Regex("판매\\s*(?:완료|종료)|거래\\s*완료")
         val plate = Regex("(?:[가-힣]{2})?[0-9]{2,3}[가-힣][0-9]{4}")
         val checkNumber = Regex("checkNum=.+")
+        val checkPaper = Regex("""https://checkpaper\.jmenetworks\.co\.kr/Service/CheckPaper\?checkNo=[0-9]{10}&print=0&iframe=1&key=""")
         val listingNumber = Regex("m_no=([0-9]{1,18})")
         val charset = Regex("""charset\s*=\s*["']?([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE)
 

@@ -127,6 +127,46 @@ class CarmodooAssetSourceTest {
     }
 
     @Test
+    fun keepsCheckPaperLinksOnlyForTheMatchingListingAndNamedFrame() = runTest {
+        val site = CarmodooAssetSite.JYM
+        val stats = MirrorDiagnostics(site)
+        val link = "https://checkpaper.jmenetworks.co.kr/Service/CheckPaper?checkNo=1234567890&print=0&iframe=1&key="
+        val frame = """<iframe name="carCheckIframe" src="$link"></iframe>"""
+        val html = matchingDetail()
+            .replace("등록-77", "33")
+            .replace("""<iframe src="$report"></iframe>""", "")
+            .replaceFirst("<img name=", "$frame<img name=")
+        val extractor = DetailExtractor()
+
+        suspend fun collect(page: String) = CarmodooAssetSource(site) { url ->
+            DownloadedAsset(url, page.encodeToByteArray(), null)
+        }.collectDetail(draft(), extractor, stats)
+
+        val result = checkNotNull(collect(html.replace("&", "&amp;")))
+        assertEquals(link, result.carCheckSrc)
+        assertEquals(listOf(photo, rear), result.images)
+        assertTrue(stats.drain().contains("jmeLinks=1"))
+        assertTrue(stats.drain().contains("jmeLinks=0"))
+
+        val invalid = listOf(
+            html.replace("carCheckIframe", "banner"),
+            html.replace(frame, frame + frame),
+            html.replace(">33<", ">34<"),
+            html.replace("https://", "http://"),
+            html.replace("jmenetworks.co.kr", "jmenetworks.co.kr.invalid"),
+            html.replace("jmenetworks.co.kr", "jmenetworks.co.kr@other.invalid"),
+            html.replace("/CheckPaper?", "/Other?"),
+            html.replace("1234567890", "1234"),
+            html.replace("&key=", "&key=secret"),
+            html.replace("&key=", "&key=&checkNo=1234567890"),
+        )
+        for (page in invalid) assertNull(collect(page))
+        val summary = stats.drain()
+        assertTrue(summary.contains("INVALID_REPORT_URL=" + invalid.size))
+        assertFalse(summary.contains("1234567890"))
+    }
+
+    @Test
     fun wrongVehicleFallsBackButRateLimitingStopsTheShard() = runTest {
         val site = CarmodooAssetSite.GYEONGGICAR
         val extractor = DetailExtractor()
