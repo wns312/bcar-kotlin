@@ -85,3 +85,47 @@ dialog .actions { margin-top:3px; justify-content:flex-end; }
   .actions button { flex:1 1 auto; }
 }
 @media(max-width:390px) { .bar span { display:none; } .pair,dl { grid-template-columns:1fr; } }
+
+#sections { border-bottom:1px solid #d9ded6; gap:22px }
+#sections button { background:transparent; border-radius:0; border:0; padding:10px 3px; font-size:17px; border-bottom:3px solid transparent }
+#sections button[aria-pressed=true] { color:var(--ink); border-color:var(--ink) }
+select { font:inherit; color:var(--ink); padding:11px 12px; border-radius:10px; background:white; border:1px solid #ccd3cd;
+  min-width:0; max-width:100%; font-size:16px }
+.stock-tools { padding:21px 24px }
+.stock-search { display:flex; flex-wrap:wrap; gap:9px }
+.stock-search select { flex:1 1 220px }
+.stock-search input { flex:1 0 170px }
+.stock-search .primary { margin-left:auto }
+.stock-search+p,.connections { margin-top:13px }
+.connections h3 { font-size:16px }
+.connections button { padding:7px 11px; font-size:14px; min-height:38px }
+.linkline { margin-top:10px }
+.stock-counts { display:grid; grid-template-columns:repeat(9,minmax(0,1fr)); margin:0; gap:7px }
+.stock-counts button { background:white; border:1px solid var(--line); padding:12px 4px; font-size:14px; font-weight:550 }
+.stock-counts button[aria-pressed=true] { border-color:#e6c652 }
+.stock-counts b { display:block; font-size:22px; font-weight:760; color:var(--ink); font-variant-numeric:tabular-nums }
+.vehicle h3,.vehicle strong { font-size:23px; letter-spacing:-.045em }
+.vehicle .row+p { margin-top:5px; font-size:15px }
+.vehicle .warning,.stock-tools .warning { color:#983619; font-weight:650; margin:8px 0; background:#fff2e9; border-radius:8px; padding:8px 12px }
+.vehicle .clear { color:#0f7156 }
+.vehicle details button { margin-top:10px }
+.vehicle .actions { flex-wrap:wrap }
+.vehicle .actions button:last-child.danger { margin-left:auto }
+#fields label, #decision { min-width:0 }
+#fields input[type=date] { min-height:48px; appearance:none }
+@media(max-width:950px) {
+  .stock-counts { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .stock-counts button { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; min-height:40px }
+  .stock-counts b { font-size:18px }
+}
+@media(max-width:600px) {
+  .stock-tools { padding:16px }
+  .stock-search select { flex-basis:100%; width:100% }
+  .stock-search .primary { width:100% }
+  .stock-counts { gap:5px }
+  .stock-counts button { padding:6px 8px; font-size:13px; flex-wrap:wrap }
+  .vehicle .actions button { flex:1 1 28%; padding-inline:6px }
+  .vehicle h3,.vehicle strong { font-size:19px }
+  .vehicle dl { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+  .vehicle dd { font-size:14px }
+}

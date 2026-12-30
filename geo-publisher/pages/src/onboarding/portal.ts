@@ -14,7 +14,7 @@ export async function portal(request: Request, env: Env) {
   const base = admin ? "/admin/dealerships/" : "/partner/";
   if (!pathname.startsWith(base)) return error(404, "not_found");
   const file = pathname.slice(base.length) || "index.html";
-  const mime = new Map([["index.html", "text/html"], ["portal.css", "text/css"], ["portal.js", "text/javascript"]]).get(file);
+  const mime = new Map([["index.html", "text/html"], ["portal.css", "text/css"], ["portal.js", "text/javascript"], ["stock.js", "text/javascript"]]).get(file);
   if (!mime) return error(404, "not_found");
   if (admin) await verifyPlatformPage(request, env);
   else await verifyPartnerIdentity(request, env);
