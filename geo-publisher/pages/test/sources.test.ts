@@ -3,13 +3,14 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Script } from "node:vm";
 import { agentName, agentNames } from "../src/agents.ts";
+import { directContext } from "../src/direct-visit.ts";
 import { appChannels, inAppSource } from "../src/in-app.ts";
 import { channels, isVisit } from "../src/visits.ts";
 
 const script = new Script(readFileSync(new URL("../../src/main/resources/static/app.js", import.meta.url), "utf8"));
 
 // Run the same script as the published homepage, keeping tab storage across navigations.
-function browser() {
+function browser(webdriver = false) {
   const storage = new Map<string, string>();
   const store = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) };
   return (search = "", referrer = "", geoApp?: string) => {
@@ -21,7 +22,7 @@ function browser() {
     };
     let message = "";
     script.runInNewContext({
-      crypto, URL, URLSearchParams, document, window: { addEventListener() {} },
+      crypto, URL, URLSearchParams, document, navigator: { webdriver }, window: { addEventListener() {} },
       performance: { getEntriesByType: () => [{ type: "navigate" }] },
       location: new URL("https://geo.example.test/" + search), localStorage: store, sessionStorage: store,
       fetch: async (_: string, {body}: {body: string}) => { message = body; },
@@ -127,4 +128,52 @@ test("browser coalesces bursts, flushes on exit and keeps the consultation step"
   assert.equal(requests.length, 3);
   assert.equal(requests[2].actionCount, 2);
   assert.equal(requests[2].detail, "year");
+});
+
+test("only direct visits carry bounded entry key names and an optional automation signal", () => {
+  const open = browser(true);
+  const visit = open("?N_QUERY=secret&n_query=value&q=private&alice%40example.com=1234&utm_campaign=not-approved");
+  assert.deepEqual(visit.queryKeys, ["n_query", "q", "utm_campaign", "other"]);
+  assert.equal(visit.webdriver, true);
+  assert.doesNotMatch(JSON.stringify(visit), /secret|private|alice|example|not-approved/);
+  const next = open("?year=2025", "https://geo.example.test/");
+  assert.equal(next.id, visit.id);
+  assert.deepEqual(next.queryKeys, visit.queryKeys);
+  const tagged = open("?utm_source=naver&ref=foo");
+  assert.equal(tagged.queryKeys, undefined);
+  assert.equal(tagged.webdriver, undefined);
+  assert.equal(browser(true)("?ref=x", "", "kakaotalk").queryKeys, undefined);
+  assert.deepEqual(browser()().queryKeys, []);
+  const long = browser()("?view&q&kind&year&page&km&fuel&origin&make&trim&sort&model&budget");
+  assert.equal(long.queryKeys.length, 12);
+  assert.equal(long.queryKeys.at(-1), "other");
+  for (const change of [{queryKeys: ["q=private"]}, {queryKeys: ["q", "q"]}, {queryKeys: "q"},
+    {queryKeys: ["contact"]}, {queryKeys: [...long.queryKeys, "utm_term"]}, {webdriver: "true"},
+    {channel: "google"}, {directCountry: "KR"}, {directBotHint: "score"}]) {
+    assert.equal(isVisit({...visit, ...change}), false);
+  }
+});
+
+test("direct signals use coarse request metadata and never infer a bot from geography", () => {
+  const ctx = (ua: string, cf = {}) => {
+    const request = new Request("https://geo.example.test/", {headers: {
+      "User-Agent": ua, "CF-IPCountry": "KR", "CF-Connecting-IP": "192.0.2.1",
+    }});
+    Object.defineProperty(request, "cf", {value: cf});
+    return directContext(request);
+  };
+  assert.deepEqual(ctx("Mozilla/5.0 (Windows NT 10.0) Chrome/158.0.1 Edg/158.0.1", {country: "US"}), {
+    country: "US", device: "desktop", browser: "Edge", app: null, queryKeys: null, botHint: null,
+  });
+  assert.equal(ctx("Chrome/125.0.6422.60 Edge/12.246").botHint, "ua_conflict");
+  assert.equal(ctx("Chrome/64.0 Edge/18.0").botHint, null);
+  assert.equal(ctx("HeadlessChrome/140.0").botHint, "headless");
+  assert.equal(ctx("Android; wv) Chrome/122.0 Mobile").app, "webview");
+  assert.equal(ctx("iPad Safari/1").device, "tablet");
+  assert.equal(ctx("private", {country: "XX"}).country, null);
+  assert.equal(ctx("private").country, null);
+  assert.equal(ctx("", {botManagement: {score: 0}}).botHint, null);
+  assert.equal(ctx("", {botManagement: {score: 12}}).botHint, "score");
+  assert.equal(ctx("", {botManagement: {score: 30}}).botHint, null);
+  assert.equal(ctx("", {botManagement: {verifiedBot: true}}).botHint, "verified");
 });
