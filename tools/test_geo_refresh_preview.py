@@ -143,8 +143,8 @@ class RefreshTest(unittest.TestCase):
             main(["--publish"], load_inventory=lambda *_: inventory)
             return current_release(bucket, "private")
 
-        def render(command, **_):
-            site = Path(command[-1].split('"')[-2])
+        def render(mode, source, assets, site):
+            self.assertEqual("--private-r2", mode)
             site.mkdir()
             (site / "index.html").write_text("preview")
             (site / "_geo-listings.json").write_text("[]")
@@ -157,7 +157,7 @@ class RefreshTest(unittest.TestCase):
             patch("geo_refresh_preview.connect_storage", return_value=(None, None, bucket, "private")),
             patch("geo_refresh_preview.review_gallery", return_value=({"pending": 1}, [])) as review,
             patch("geo_refresh_preview.stage_reused_reports") as stage,
-            patch("geo_refresh_preview.subprocess.run", side_effect=render) as run,
+            patch("geo_publisher.render", side_effect=render) as run,
             patch.object(bucket, "put_object", wraps=bucket.put_object) as put,
         ):
             first = refresh()

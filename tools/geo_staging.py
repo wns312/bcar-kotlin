@@ -2,11 +2,11 @@
 
 import json
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
+import geo_publisher
 from geo_detail_cache import detail_path, prepare_details
 from geo_preview_release import PREFIX, current_release, digest, immutable, json_bytes, publish
 from geo_publish_public import PREFIX as PUBLIC, verify_inspection_history
@@ -14,7 +14,6 @@ from geo_refresh_preview import ORIGIN, stage_reused_reports
 from test_geo_refresh_preview import Bucket
 
 ROOT = Path(__file__).resolve().parents[1] / "geo-publisher"
-LIB = ROOT / "build/install/geo-publisher/lib"
 BUCKET = "staging"
 
 
@@ -81,10 +80,10 @@ class StagingTest(unittest.TestCase):
                         (work / "static" / name).write_bytes(
                             (ROOT / "src/main/resources/static" / name).read_bytes() + b"\n/* staging */\n"
                         )
-                subprocess.run([
-                    "java", "-cp", f"{work}:{LIB}/*", "jyk.bcar.geo.MainKt",
+                geo_publisher.render(
                     "--public-r2" if public else "--private-r2", source, assets, output,
-                ], check=True)
+                    resource_override=work if changed_assets else None,
+                )
                 published = set(json.loads((output / "_geo-listings.json").read_bytes()))
                 if public:
                     verify_inspection_history(rows, published - details.hits.keys(), output)

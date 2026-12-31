@@ -17,9 +17,16 @@ phases:
       - git clone --depth 1 --branch main https://github.com/wns312/bcar-kotlin.git repo
       - cd repo
       - git rev-parse HEAD
+      # Keep the cache outside the new clone. Do not build on no-change runs.
+      - mkdir -p /root/.cache/bcar-geo-install geo-publisher/build
+      - ln -s /root/.cache/bcar-geo-install geo-publisher/build/install
       - |
         if [ -n "$GEO_APPROVAL_REVISION" ]; then
           python tools/geo_publish_public.py
         else
           python tools/geo_refresh_all.py
         fi
+
+cache:
+  paths:
+    - '/root/.cache/bcar-geo-install/**/*'

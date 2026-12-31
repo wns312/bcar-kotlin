@@ -12,11 +12,11 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import zlib
 from threading import local
 
+import geo_publisher
 from geo_attach_inspection_archives import (
     REPORT, SNAPSHOT, archive_files, attach_archives, connect_storage, connect_tables, object_reader, read_verified,
 )
@@ -534,8 +534,7 @@ def main(argv=None, *, load_inventory=scan_live_inventory):
         source = base / "catalog.json"
         source.write_text(json.dumps(catalog, ensure_ascii=False))
         output = options.output.resolve() if options.output else base / "site"
-        arguments = f'--private-r2 "{source}" "{assets}" "{output}"'
-        subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
+        geo_publisher.render("--private-r2", source, assets, output)
         if options.publish:
             published = set(json.loads((output / "_geo-listings.json").read_bytes()))
             restored, detail_index = details.finish(s3, bucket, output, published)

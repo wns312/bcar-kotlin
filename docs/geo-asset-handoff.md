@@ -269,6 +269,14 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 - 승인 목록이 비어 있으면 매물 0대인 운영본을 게시한다. 현재 활성 목록과 승인 범위를 대조한 뒤 새 릴리스를 한 번에 게시한다. 승인 철회나 판매 종료로 목록에서 빠진 매물의 상세·기록부와 다른 승인 매물에서 쓰지 않는 사진 경로는 다음 릴리스에서 제거된다. 새 사진은 승인 범위를 다시 확인한다.
 - 차량 수집 후 배정 작업이 종료되면 CodeBuild가 `tools/geo_refresh_all.py`를 실행한다. 차량 및 자산 참조 테이블을 한 번씩 읽고 해당 빌드의 메모리에서 운영본과 검토본이 조회 결과를 공유한다. 승인 조건과 릴리스 전환 검사는 별도로 유지하며 승인 전용 빌드는 최신 데이터를 직접 읽는다. 장애 대응용 수동 갱신은 `Refresh BCAR Motors inventory` 워크플로로 실행한다. Pages Functions는 저장소에 고정된 Wrangler로 번들하고, 운영 프로젝트의 모든 경로에서 실행되도록 배포한다. Pages 연결 뒤 `bcarmotors.com`의 인증과 HTTPS, 승인된 관리자 접수를 확인한다.
 
+### GEO Publisher 실행과 배포본 재사용
+
+- 공개·검토·승인 전용·수동 실행은 `tools/geo_publisher.py`를 통해 Java 21 기본 옵션으로 `java -cp 'geo-publisher/build/install/geo-publisher/lib/*' jyk.bcar.geo.MainKt`를 호출한다. 공개와 검토는 각각 새 JVM을 쓴다. 기존과 같이 변경이 없거나 OCR 전용이면 해당 렌더러와 Gradle을 실행하지 않는다. 공개 dry-run은 전체 렌더링을 유지한다.
+- 로컬에서 `python tools/geo_publisher.py`로 배포본을 준비할 수 있다. 없거나 오래된 경우 첫 렌더 직전에 `./gradlew --no-daemon :geo-publisher:installDist --rerun`으로 설치한다. `--rerun`은 설치 단계에만 적용한다. 같은 빌드의 두 번째 렌더는 배포본을 재사용한다. `Preparing GEO Publisher installDist` 로그는 실제로 설치가 필요했던 경우에만 기록된다.
+- 배포본의 `geo-distribution.json`에는 소스·템플릿·정적 리소스·Gradle 설정·래퍼의 입력 지문과 lib 내 JAR별 SHA-256이 들어간다. 배포본 재사용 여부는 R2의 페이지·기록부 재사용 키에 영향을 주지 않는다. 검증된 CI에서 미리 빌드했다면 `geo-publisher/build/install/geo-publisher` 디렉터리를 통째로 전달하고 그 디렉터리로 `GEO_PUBLISHER_DIST`를 지정한다. 명시한 경로의 지문이 다르면 발행에 실패한다. 이 지문은 파일 손상과 버전 불일치를 검사하므로 배포본과 지문 파일 모두 신뢰할 수 있는 빌드에서만 가져온다.
+- 수동 GitHub Actions는 빌드 입력 지문별로 배포본을 캐시한다. CodeBuild의 두 프로젝트는 로컬 사용자 지정 캐시에 설치 디렉터리만 보관하도록 구성한다. 호스트가 바뀌거나 캐시가 사라지면 첫 렌더에서 다시 설치한다. 다른 프로젝트나 다음 실행에서의 캐시 적중은 보장되지 않는다. 기존 프로젝트의 캐시와 buildspec 설정은 Terraform 변경을 별도 적용해야 활성화된다. 적용 전에도 같은 빌드 안에서 배포본을 공유한다.
+- 운영에서 시간을 비교할 때는 무변경·설치 발생·기존 배포본 재사용을 나눠 전체 CodeBuild 과금 분을 확인한다. 오류 시 기존 릴리스 전환 검사를 유지한다. 외부 배포본 문제는 해당 소스에 맞는 배포본으로 교체하거나 `GEO_PUBLISHER_DIST`를 해제한 뒤 다시 시도한다.
+
 ### GEO 발행 시 R2 요청 절감
 
 - 운영본과 검토본은 직전 경로의 내용과 형식이 같으면 파일을 다시 올리지 않는다. 바뀐 경로는 해당 저장 위치에 같은 해시의 파일이 있는지 HEAD로 확인한다. 크기가 일치하면 재사용하고 크기가 다르거나 조회 권한이 없으면 발행을 중단한다. 새 파일에 대한 조건부 쓰기와 마지막 릴리스 전환의 동시성 검사는 유지한다. HEAD는 Class B 요청이며, 기존 파일에 대한 중복 PUT은 412 응답도 Class A로 과금된다.
@@ -279,7 +287,7 @@ TLS 인증서 오류로 보고된 경기카를 정기 상세 배정, 사이트�
 
 - 화면과 발행기 변경은 `stg`에서 모은다. 개발 브랜치의 병합 대상은 `stg`다. `stg`에 코드를 올리면 `GEO staging`이 가상 매물과 메모리 저장소로 운영본과 검토본을 각각 생성한다. 운영 R2, 승인 목록, 검색엔진 알림을 사용하지 않는다. 검토본 발행 워크플로는 실제 운영 자료를 사용하므로 스테이징 테스트와 구분한다.
 - 운영 반영 요청을 받으면 최신 `main` 변경을 `stg`에 반영하고 차이를 검토한다. 해당 커밋의 `GEO staging`과 개발 빌드가 통과한 후 `stg`에서 `main`으로 수동 병합한다. 이후 `stg`는 유지한다. 주기적 자동 병합은 하지 않는다. CodeBuild는 계속 `main`을 사용하므로 다음 정기 발행에서 코드 변경을 한꺼번에 반영한다. 차량 수집, 가격 조정, 매물 승인과 철회는 코드 반영 시점까지 기다리지 않는다.
-- 로컬 검증 시 Python 3.12와 Java 21에서 `python -m pip install boto3==1.44.18 Pillow==13.0.0`, `python -m unittest discover -s tools -p 'test_geo*.py'`, `./gradlew :geo-publisher:check :geo-publisher:installDist`, `python tools/geo_staging.py -v` 순으로 실행한다.
+- 로컬 검증 시 Python 3.12와 Java 21에서 `python -m pip install boto3==1.44.18 Pillow==13.0.0`, `python -m unittest discover -s tools -p 'test_geo*.py'`, `python tools/geo_publisher.py --check`, `python tools/geo_staging.py -v` 순으로 실행한다.
 - 운영본과 검토본은 각각 `current.json`의 `detailIndex`로 이전 상세 페이지를 찾는다. 매물과 사이트 정보, 매물번호, 기록부, 생성 코드와 템플릿이 일치하는 경우에만 기존 상세와 연결된 고지 문서를 재사용한다. 새 공개 심사를 통과한 매물에 한해 경로를 유지한다. 이 색인은 서비스 경로표에 노출하지 않는다. 이전 버전처럼 색인이 없으면 첫 발행에서 새로 만든다.
 - R2 상세 페이지는 `styles.css`와 `app.js`를 버전 매개변수 없이 요청한다. Pages가 현재 릴리스의 파일을 `private, no-store`로 응답하므로 이 두 파일이 바뀌어도 상세 HTML은 변하지 않는다. 홈과 목록에서는 기존 버전별 캐시를 유지한다. 공통 HTML 구조나 고지 문구가 바뀌면 전체 상세를 다시 생성할 수 있다.
 

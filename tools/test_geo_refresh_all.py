@@ -1,5 +1,4 @@
 import os
-from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -18,8 +17,7 @@ class RefreshAllTest(unittest.TestCase):
         )
         storage = (None, None, bucket, "private")
 
-        def render(command, **_):
-            site = Path(command[-1].split('"')[-2])
+        def render(mode, source, assets, site):
             site.mkdir()
             (site / "_geo-listings.json").write_text("[]")
 
@@ -29,7 +27,7 @@ class RefreshAllTest(unittest.TestCase):
             patch.object(geo_publish_public, "connect_storage", return_value=storage),
             patch.object(geo_refresh_preview, "connect_storage", return_value=storage),
             patch.object(geo_publish_public, "notify_changes"),
-            patch("subprocess.run", side_effect=render) as render_site,
+            patch("geo_publisher.render", side_effect=render) as render_site,
             patch.object(bucket, "put_object", wraps=bucket.put_object) as put,
         ):
             geo_refresh_all.main()
@@ -39,7 +37,7 @@ class RefreshAllTest(unittest.TestCase):
             put.reset_mock()
             geo_refresh_all.main()
             self.assertEqual(2, scan.call_count)
-            self.assertEqual(2, render_site.call_count)
+            self.assertEqual(["--public-r2", "--private-r2"], [call.args[0] for call in render_site.call_args_list])
             put.assert_not_called()
 
     def test_public_failure_still_attempts_preview_and_fails_the_build(self):

@@ -7,12 +7,12 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import time
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+import geo_publisher
 from geo_attach_inspection_archives import connect_storage, object_reader
 from geo_detail_cache import prepare_details
 from geo_disclosures import checked_liens, own_dealer_match, vehicle_options
@@ -444,8 +444,7 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
         source = root / "catalog.json"
         source.write_bytes(json_bytes(catalog))
         output = root / "site"
-        arguments = f'--public-r2 "{source}" "{assets}" "{output}"'
-        subprocess.run(["./gradlew", "--no-daemon", ":geo-publisher:run", f"--args={arguments}"], check=True)
+        geo_publisher.render("--public-r2", source, assets, output)
         published = set(json.loads((output / "_geo-listings.json").read_bytes()))
         listing_count = len(published)
         # Reused report pages bypass the renderer. Only keep routes for cars that

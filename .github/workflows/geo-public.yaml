@@ -31,6 +31,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - id: publisher
+        run: echo "key=$(python tools/geo_publisher.py --cache-key)" >> "$GITHUB_OUTPUT"
+      - name: Restore the GEO Publisher distribution
+        uses: actions/cache@v4
+        with:
+          path: geo-publisher/build/install/geo-publisher
+          key: geo-publisher-jdk21-${{ steps.publisher.outputs.key }}
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}

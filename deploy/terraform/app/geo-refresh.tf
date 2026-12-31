@@ -68,6 +68,12 @@ resource "aws_codebuild_project" "geo_refresh" {
     type = "NO_ARTIFACTS"
   }
 
+  # Best effort only. A fresh host builds on the first actual render.
+  cache {
+    type  = "LOCAL"
+    modes = ["LOCAL_CUSTOM_CACHE"]
+  }
+
   source {
     type      = "NO_SOURCE"
     buildspec = file("${path.module}/geo-refresh/buildspec.yml")

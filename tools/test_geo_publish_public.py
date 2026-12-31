@@ -304,8 +304,8 @@ class PublicLaunchTest(unittest.TestCase):
         storage = Bucket()
         storage.objects[APPROVALS] = b'{"version":1,"listings":{},"updatedAt":1}'
 
-        def render(command, **_):
-            site = Path(command[-1].split('"')[-2])
+        def render(mode, source, assets, site):
+            self.assertEqual("--public-r2", mode)
             site.mkdir()
             (site / "_geo-listings.json").write_text("[]")
 
@@ -318,7 +318,7 @@ class PublicLaunchTest(unittest.TestCase):
             self.assertEqual(0, pointer["listingCount"])
             return pointer["routes"]
 
-        with patch("geo_publish_public.subprocess.run", side_effect=render) as run:
+        with patch("geo_publisher.render", side_effect=render) as run:
             routes = request()
             storage.objects[APPROVALS] = b'{"version":1,"listings":{},"updatedAt":2}'
             self.assertEqual(routes, request())
@@ -331,13 +331,13 @@ class PublicLaunchTest(unittest.TestCase):
             publish_inventory(None, storage, "private")
         self.assertNotIn(f"{PREFIX}/current.json", storage.objects)
 
-        def change_while_rendering(command, **_):
-            site = Path(command[-1].split('"')[-2])
+        def change_while_rendering(mode, source, assets, site):
+            self.assertEqual("--public-r2", mode)
             site.mkdir()
             (site / "_geo-listings.json").write_text("[]")
             storage.objects[APPROVALS] = b'{"version":1,"listings":{},"updatedAt":2}'
 
-        with patch("geo_publish_public.subprocess.run", side_effect=change_while_rendering):
+        with patch("geo_publisher.render", side_effect=change_while_rendering):
             with self.assertRaisesRegex(ValueError, "approvals changed"):
                 publish_inventory(None, storage, "private")
         self.assertNotIn(f"{PREFIX}/current.json", storage.objects)
@@ -600,12 +600,12 @@ class PublicLaunchTest(unittest.TestCase):
         storage.objects[ID_KEY] = b"a" * 32
         before = storage.objects.copy()
 
-        def render(command, **_):
-            site = Path(command[-1].split('"')[-2])
+        def render(mode, source, assets, site):
+            self.assertEqual("--public-r2", mode)
             site.mkdir()
             (site / "_geo-listings.json").write_text("[]")
 
-        with patch("geo_publish_public.subprocess.run", side_effect=render):
+        with patch("geo_publisher.render", side_effect=render):
             self.assertEqual(0, publish_inventory(args, storage, "private", after_switch=notify))
         notify.assert_not_called()
         self.assertEqual(before, storage.objects)
@@ -633,8 +633,8 @@ class PublicLaunchTest(unittest.TestCase):
              "photos": [{"file": photo, "approvedForPublicDisplay": True}]} for key, photo in zip(ids, photos)
         ]}
 
-        def render(command, **_):
-            site = Path(command[-1].split('"')[-2])
+        def render(mode, source, assets, site):
+            self.assertEqual("--public-r2", mode)
             profile = json.loads((site.parent / "catalog.json").read_text())["site"]["business"]
             self.assertEqual(business["name"], profile["name"])
 
@@ -654,7 +654,7 @@ class PublicLaunchTest(unittest.TestCase):
                 viewer.write_text("verified")
 
         with patch("geo_publish_public.prepare_catalog", return_value=catalog), patch(
-            "geo_publish_public.subprocess.run", side_effect=render,
+            "geo_publisher.render", side_effect=render,
         ):
             accident = "있음"
             with_viewer = False
