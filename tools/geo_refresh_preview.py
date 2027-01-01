@@ -22,6 +22,7 @@ from geo_attach_inspection_archives import (
 )
 from geo_approval_candidates import listing_source, prepare_candidates
 from geo_detail_cache import prepare_details
+from geo_option_review import read_pending, review_options, save_pending
 from geo_disclosures import report_disclosures, vehicle_options
 from geo_photo_review import review_gallery
 from geo_preview_release import (
@@ -497,8 +498,9 @@ def main(argv=None, *, load_inventory=scan_live_inventory):
         previous = current_release(s3, bucket) if options.publish else None
         if previous is not None:
             cached = released_json(s3, bucket, previous, REPORT_CACHE)
+            inventory = load_inventory(options.cars_table, options.reference_table, options.region)
             catalog, reports, cache, reused_paths = prepare_release_inventory(
-                load_inventory(options.cars_table, options.reference_table, options.region),
+                inventory,
                 object_reader(s3, bucket), assets, salt, previous, cached,
             )
         else:
@@ -507,6 +509,9 @@ def main(argv=None, *, load_inventory=scan_live_inventory):
                 tables_for_worker=lambda: connect_tables(options.region, options.cars_table, options.reference_table),
                 include_reports=not options.ocr_only,
             )
+        if previous is not None:
+            pending = review_options(inventory[0], catalog["listings"], lambda v: public_listing_id(v, salt),
+                                     read_pending(s3, bucket, previous, PREFIX))
         stats, exclusions = review_gallery(
             catalog["listings"], s3, bucket, limit=options.ocr_limit, persist=options.publish,
         )
@@ -523,6 +528,7 @@ def main(argv=None, *, load_inventory=scan_live_inventory):
             for listing in catalog["listings"]:
                 listing.pop("approvalSource", None)
             rendered_input = release_input(catalog, cache)
+            rendered_input["optionReview"] = digest(json_bytes(pending))
             if rendered_input == released_json(s3, bucket, previous, RELEASE_INPUT):
                 changed = update_preview_review(s3, bucket, previous, approval_review, photo_exclusions)
                 status = "review metadata updated" if changed else "is current"
@@ -544,6 +550,7 @@ def main(argv=None, *, load_inventory=scan_live_inventory):
                 s3, bucket, output, previous=previous, reused_paths=restored.union(reused_paths),
                 detail_index=detail_index,
                 photo_exclusions=photo_exclusions, approval_review=approval_review,
+                option_review_index=save_pending(s3, bucket, PREFIX, pending),
             )
         print(f"Prepared {len(catalog['listings'])} active listings with archived photos and {reports} inspection reports.")
 

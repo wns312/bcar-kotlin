@@ -2,6 +2,7 @@
 import json
 import os
 import health
+import option_trace
 import re
 import time
 from collections import deque
@@ -298,8 +299,8 @@ def ensure_idle(batch):
                 raise Rejected("Pipeline active or queue state uncertain.")
 
 
-def billing_groups(claims):
-    # Do not wait for token refresh to grant or revoke financial read access.
+def read_groups(claims):
+    # Do not wait for token refresh to grant or revoke group-based read access.
     # API Gateway has verified this Cognito access token and its issuer.
     username = claims.get("username")
     if not username or not claims.get("sub"):
@@ -307,9 +308,9 @@ def billing_groups(claims):
     try:
         page = client("cognito-idp").admin_list_groups_for_user(
             UserPoolId=os.environ["OPS_POOL"], Username=username, Limit=60)
-        return {group["GroupName"] for group in page["Groups"]} & {"billing", "billing-account"}
+        return {group["GroupName"] for group in page["Groups"]} & {"billing", "billing-account", "option-readers"}
     except Exception as exc:
-        print("billing membership unavailable", type(exc).__name__)
+        print("read membership unavailable", type(exc).__name__)
         return set()
 
 
@@ -443,6 +444,8 @@ def run_draft(request_id, failed_id=None):
 
 
 def call(name, args):
+    if name == "get_vehicle_option_trace":
+        return option_trace.compare(args["listing_id"], client("dynamodb"), os.environ["CARS_TABLE"])
     if name == "get_cost_summary":
         return cost_summary()
     if name == "get_account_cost_summary":

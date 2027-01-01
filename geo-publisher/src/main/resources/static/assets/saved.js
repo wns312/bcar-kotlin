@@ -305,6 +305,7 @@ window.bcarSaved = function ({modelName, origins, normalize, matchesFilters, upd
 
   // Read only the selected public pages. An inert template keeps their scripts, frames and photos unloaded.
   const unknown = '미확인';
+  const pending = '검수 필요';
   const listingURL = car => new URL(car.car + '/', inventoryBase);
   async function readDetails(car, signal) {
     const response = await fetch(listingURL(car), {signal, referrerPolicy:'no-referrer', redirect:'error'});
@@ -323,8 +324,9 @@ window.bcarSaved = function ({modelName, origins, normalize, matchesFilters, upd
       if (value) specs.set(key.textContent.trim(), value);
     }
     const repairs = Array.from(root.querySelectorAll('.part-repairs li'), el => el.textContent.trim().replace(/ \([WX]\)$/, ''));
-    const options = new Set(Array.from(root.querySelectorAll('#vehicle-options li'), el => el.textContent.trim()).filter(Boolean));
-    return {specs, repairs, options};
+    const review = Boolean(root.querySelector('#vehicle-options [data-option-review="pending"]'));
+    const options = new Set(review ? [] : Array.from(root.querySelectorAll('#vehicle-options li'), el => el.textContent.trim()).filter(Boolean));
+    return {specs, repairs, options, review};
   }
 
   const products = get('compare-products');
@@ -412,7 +414,7 @@ window.bcarSaved = function ({modelName, origins, normalize, matchesFilters, upd
       }
       values.forEach((value, i) => {
         const cell = text('dd');
-        const content = value === unknown || value === '미기재' ? text('span', value, 'unverified') : render(value);
+        const content = value === unknown || value === pending || value === '미기재' ? text('span', value, 'unverified') : render(value);
         cell.append(text('span', chosen[i].name + ' ' + label + ' ', 'sr-only'), content);
         if (metric === 'km' && range > 0) {
           const bar = text('span', null, 'mileage-bar');
@@ -450,7 +452,7 @@ window.bcarSaved = function ({modelName, origins, normalize, matchesFilters, upd
         if (action) group.append(action);
         if (note) group.append(text('p', note, 'compare-note'));
       } else {
-        const missing = key === 'options' && !chosen.some(car => car.details?.options.size);
+        const missing = key === 'options' && !chosen.some(car => car.details?.review || car.details?.options.size);
         group.append(text('p', missing ? '등록된 옵션 정보가 없어요.' : '비교할 항목에 차이가 없어요.', 'compare-note'));
       }
       groups.append(group);
@@ -484,6 +486,7 @@ window.bcarSaved = function ({modelName, origins, normalize, matchesFilters, upd
       const available = new Set(chosen.flatMap(car => [...(car.details?.options || [])]));
       const keys = [...new Set([...optionNames.keys(), ...available])].filter(key => available.has(key));
       const listed = keys.map(key => row(optionNames.get(key) || key, car => {
+        if (car.details?.review) return pending;
         const options = car.details?.options;
         return !options?.size ? unknown : options.has(key) ? '있음' : '미기재';
       }, value => {
@@ -491,6 +494,11 @@ window.bcarSaved = function ({modelName, origins, normalize, matchesFilters, upd
         yes.prepend(icon('tick'));
         return yes;
       })).filter(Boolean);
+      const hasReview = chosen.some(car => car.details?.review);
+      if (hasReview) {
+        const status = row('검수 상태', car => car.details ? (car.details.review ? pending : '등록 정보') : unknown);
+        if (status) listed.unshift(status);
+      }
       const fold = all && listed.length > 6 && button(expanded ? '옵션 접기' : '옵션 ' + listed.length + '개 모두 보기', () => {
         expanded = !expanded;
         drawGroups();
@@ -500,7 +508,9 @@ window.bcarSaved = function ({modelName, origins, normalize, matchesFilters, upd
       }, 'compare-fold');
       if (fold) fold.setAttribute('aria-expanded', String(expanded));
       block('options', all && !expanded ? '주요 옵션' : '차량 옵션', '매물 상세 기준',
-        all && !expanded ? listed.slice(0, 6) : listed, '미기재 옵션은 장착 여부를 확인해 주세요.', fold);
+        all && !expanded ? listed.slice(0, 6) : listed, hasReview
+          ? '검수가 필요한 차량은 옵션 비교에서 제외했어요. 장착 여부는 상담할 때 확인해 주세요.'
+          : '미기재 옵션은 장착 여부를 확인해 주세요.', fold);
     }
     if (!groups.childElementCount) groups.append(text('p', '비교할 항목에 차이가 없어요.', 'compare-note'));
   }

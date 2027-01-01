@@ -66,6 +66,12 @@ resource "aws_cognito_user_group" "operators" {
   name         = "operators"
 }
 
+resource "aws_cognito_user_group" "option_readers" {
+  count        = local.ops ? 1 : 0
+  user_pool_id = aws_cognito_user_pool.ops[0].id
+  name         = "option-readers"
+}
+
 resource "aws_cognito_resource_server" "ops" {
   count        = local.ops ? 1 : 0
   user_pool_id = aws_cognito_user_pool.ops[0].id
@@ -182,6 +188,15 @@ resource "aws_iam_role_policy" "ops" {
         Resource = [aws_dynamodb_table.cars.arn, aws_dynamodb_table.asset_references[0].arn]
       },
       {
+        Effect   = "Allow"
+        Action   = "dynamodb:GetItem"
+        Resource = aws_dynamodb_table.cars.arn
+        Condition = {
+          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["carNumber", "isActive", "detail"] }
+          Null                        = { "dynamodb:Attributes" = "false" }
+        }
+      },
+      {
         Effect = "Allow", Action = "cloudwatch:GetMetricData", Resource = "*"
       },
       {
@@ -216,7 +231,7 @@ data "archive_file" "ops" {
   type        = "zip"
   output_path = "${path.module}/.terraform/ops-mcp.zip"
   dynamic "source" {
-    for_each = toset(["server.py", "operations.py", "health.py"])
+    for_each = toset(["server.py", "operations.py", "health.py", "option_trace.py"])
     content {
       filename = source.value
       content  = file("${path.module}/ops-mcp/${source.value}")

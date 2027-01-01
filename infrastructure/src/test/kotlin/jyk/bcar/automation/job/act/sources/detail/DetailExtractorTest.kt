@@ -184,8 +184,27 @@ class DetailExtractorTest {
         )
         val detail = extractor.extract(Jsoup.parse(html), "99가 1234")
         assertEquals(listOf("열선", "후방 카메라"), detail.options)
+        assertEquals(3, detail.optionEvidence?.checked)
+        assertEquals(1, detail.optionEvidence?.unchecked)
+        assertEquals(null, extractor.extract(Jsoup.parse(html.replace("checkbox_checked", "unknown"))).optionEvidence)
         assertTrue(extractor.extract(Jsoup.parse(html.replace("checkbox_checked", "unknown"))).options.isEmpty())
         assertThrows(IllegalArgumentException::class.java) { extractor.extract(Jsoup.parse(html), "11나1234") }
+    }
+
+    @Test
+    fun allCheckedIsAnObservationNotProofOfEquipment() {
+        val labels = (1..51).map { "옵션 $it" }
+        val cells = labels.joinToString("") { "<td><img src='/checkbox_checked.gif'><span>$it</span></td>" }
+        val table = "<table class='detail_category'><tr>$cells</tr></table>"
+        val html = detailHtml().replace("<div id=\"detail_box\">", "<div id=\"detail_box\">$table")
+        val parsed = extractor.extract(Jsoup.parse(html))
+        assertEquals(labels, parsed.options)
+        assertEquals(51, parsed.optionEvidence?.checked)
+        assertEquals(0, parsed.optionEvidence?.unchecked)
+        val fewer = extractor.extract(Jsoup.parse(html.replaceFirst("checkbox_checked", "checkbox_nochecked")))
+        assertEquals(labels.drop(1), fewer.options)
+        assertEquals(1, fewer.optionEvidence?.unchecked)
+        assertEquals(null, extractor.extract(Jsoup.parse(detailHtml())).optionEvidence)
     }
 
     private fun detailHtml(): String {

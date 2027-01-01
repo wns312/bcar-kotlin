@@ -15,6 +15,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 import geo_publisher
 from geo_attach_inspection_archives import connect_storage, object_reader
 from geo_detail_cache import prepare_details
+from geo_option_review import read_pending, review_options, save_pending, verify_public_options
 from geo_disclosures import checked_liens, own_dealer_match, vehicle_options
 from geo_indexnow import CUSTOMER_ORIGIN, notify_changes
 from geo_thumbnails import CARD_DIR, approved_covers, card_routes, prepare_home
@@ -406,10 +407,13 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
         )
         preview = current_release(client, bucket)
         cached = released_json(client, bucket, preview, REPORT_CACHE)
+        salt = id_key(client, bucket, read_only=dry_run)
         catalog = prepare_catalog(
-            inventory, approvals, read_object, assets, id_key(client, bucket, read_only=dry_run), group_members,
+            inventory, approvals, read_object, assets, salt, group_members,
             preview=preview, cached=cached, sellers=sellers, business=business,
         )
+        pending = review_options(inventory[0], catalog["listings"], lambda v: public_listing_id(v, salt),
+                                 read_pending(client, bucket, previous, PREFIX))
         prior_input = released_json(client, bucket, previous, RELEASE_INPUT, prefix=PREFIX)
         catalog["listingNumbers"] = listing_numbers(
             client, bucket, previous, (row["publicId"] for row in catalog["listings"]), prior_input,
@@ -424,6 +428,7 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
         apply_discovery_prices(client, bucket, catalog)
         rendered_input = release_input(catalog, report_routes, {"cardProfile": CARD_DIR})
         rendered_input["listingNumbers"] = digest(registry)
+        rendered_input["optionReview"] = digest(json_bytes(pending))
         if not dry_run and rendered_input == prior_input:
             count = previous.pointer.get("listingCount")
             if revision and previous.pointer.get("approvalRevision") != revision:
@@ -457,6 +462,7 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
         reports = len(viewers)
         # A hit pins the exact previously checked HTML and all its verification inputs.
         verify_inspection_history(catalog["listings"], published.difference(catalog.get("reusedDetails", ())), output)
+        verify_public_options(output, catalog["listings"], published, catalog.get("reusedDetails", ()))
         print("GEO home inventory:", direct_sale_counts(inventory[0], catalog, published), flush=True)
         if dry_run:
             check_approvals()
@@ -479,6 +485,7 @@ def publish_inventory(options, client, bucket, *, after_switch=None, load_invent
             publish(
                 client, bucket, output, prefix=PREFIX, previous=previous,
                 reused_paths=restored, detail_index=detail_index,
+                option_review_index=save_pending(client, bucket, PREFIX, pending),
                 photo_routes=photo_routes, report_routes=report_routes, before_switch=check_approvals,
                 derived_routes=thumbnails, derived_count=len(covers), hot_paths=hot_paths,
                 approval_revision=revision, listing_count=listing_count,

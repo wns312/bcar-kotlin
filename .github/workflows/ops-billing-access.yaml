@@ -1,4 +1,4 @@
-name: BCAR billing access
+name: BCAR read access
 
 on:
   workflow_dispatch:
@@ -8,13 +8,13 @@ on:
         required: true
         type: string
       scope:
-        description: "Account totals include all projects. Grant separately after project access."
+        description: "Options grants vehicle comparisons only. Account totals require project access."
         required: true
         type: choice
-        options: [project, account]
+        options: [project, account, options]
         default: project
       action:
-        description: "Change only billing read access for this one BCAR account"
+        description: "Change selected read access for this one BCAR account"
         required: true
         type: choice
         options: [check, grant, revoke]
@@ -43,7 +43,6 @@ jobs:
         env:
           VIEW: ${{ inputs.scope }}
           ACTION: ${{ inputs.action }}
-          PRINCIPAL: ${{ inputs.principal_ref }}
         shell: python
         run: |
           import hashlib, json, os, re, subprocess
@@ -57,7 +56,8 @@ jobs:
               return json.loads(completed.stdout or "{}")
 
           action = os.environ["ACTION"]
-          ref = os.environ["PRINCIPAL"]
+          with open(os.environ["GITHUB_EVENT_PATH"]) as event:
+              ref = json.load(event)["inputs"]["principal_ref"]
           if not re.fullmatch("[0-9a-f]{64}", ref) or action not in ("check", "grant", "revoke"):
               raise SystemExit("Invalid input")
           pools = request("list-user-pools", "--max-results", "60")["UserPools"]
@@ -78,7 +78,7 @@ jobs:
               raise SystemExit("Only a confirmed enabled account may receive access")
           subject = ["--user-pool-id", pool, "--username", account["Username"]]
 
-          group = {"project": "billing", "account": "billing-account"}[os.environ["VIEW"]]
+          group = {"project": "billing", "account": "billing-account", "options": "option-readers"}[os.environ["VIEW"]]
 
           def groups():
               return {g["GroupName"] for g in request("admin-list-groups-for-user", *subject)["Groups"]}

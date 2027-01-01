@@ -324,7 +324,7 @@ internal class SiteRenderer(
             "accident" to listing.accidentStatus.label,
             "simpleRepair" to listing.simpleRepairStatus.label,
             "partRepairs" to partRepairs(listing.partRepairs),
-            "options" to options(listing.options),
+            "options" to vehicleOptions(listing),
             "galleryControls" to galleryControls(listing.photos.size),
             "galleryThumbnails" to galleryThumbnails(listing.photos, base),
             "zoomDisabled" to if (listing.photos.isEmpty()) " disabled" else "",
@@ -739,6 +739,17 @@ internal class SiteRenderer(
             "<li>${escape(repair.part)} · $label</li>"
         }
         return if (items.isEmpty()) "미확인" else items.joinToString("", prefix = "<ul>", postfix = "</ul>")
+    }
+
+    private fun vehicleOptions(listing: PublicListing): String {
+        if (!listing.optionReviewRequired) return options(listing.options)
+        val message = if (publicSite) {
+            "등록된 옵션의 장착 여부를 확인하고 있어요. 필요한 옵션은 상담할 때 확인해 주세요."
+        } else {
+            "서로 다른 차종에 같은 옵션 조합이 등록됐습니다. 아래 항목은 장착 여부가 확인되지 않았습니다."
+        }
+        val notice = """<p class="option-review" data-option-review="pending"><strong>검수 필요</strong>$message</p>"""
+        return if (publicSite) notice else notice + options(listing.options)
     }
 
     private fun options(options: List<String>): String = if (options.isEmpty()) {

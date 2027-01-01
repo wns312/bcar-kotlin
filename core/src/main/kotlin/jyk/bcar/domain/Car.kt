@@ -166,6 +166,13 @@ fun Car.hasLeasePrice(detail: CarDetail, thisYear: Int = LocalDate.now().year): 
     return CarCategory.of(this) == CarCategory.IMPORTED || GENESIS in title
 }
 
+// Refreshed disclosures can come from a different mirror than the archived photos.
+data class OptionEvidence(
+    val source: String,
+    val checked: Int,
+    val unchecked: Int,
+)
+
 data class CarDetail(
     val category: String,
     val displacement: Int,
@@ -190,6 +197,7 @@ data class CarDetail(
     val disclosureCheckedAt: Instant? = null,
     // 원본 목록과 판매상사에서 동시에 확인한 자사 상호. 수집처의 매매유형은 별도 보존한다.
     val ownDealer: String? = null,
+    val optionEvidence: OptionEvidence? = null,
 )
 
 fun CarDetail.withDealerMatch(car: Car, dealer: String?): CarDetail {

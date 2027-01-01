@@ -126,7 +126,10 @@ internal class StaticPublisher(
                     tradeReady && disclosuresReady && entry.inspectionArchive?.snapshot != null
                 }
                 // Decide before rendering any report so a held vehicle has no public assets.
-                input.copy(listings = screenPublicPrices(eligible).filter(::writeListing))
+                // Preserve the original disclosure gate, then withhold pending values
+                // from every customer projection, including discovery and comparisons.
+                val reviewed = eligible.map { if (it.optionReviewRequired) it.copy(options = emptyList()) else it }
+                input.copy(listings = screenPublicPrices(reviewed).filter(::writeListing))
             } else {
                 input
             }
