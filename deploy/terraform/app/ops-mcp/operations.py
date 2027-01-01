@@ -2,6 +2,7 @@
 import json
 import os
 import health
+import option_trace
 import re
 import time
 from collections import deque
@@ -443,6 +444,8 @@ def run_draft(request_id, failed_id=None):
 
 
 def call(name, args):
+    if name == "get_vehicle_option_trace":
+        return option_trace.compare(args["listing_id"], client("dynamodb"), os.environ["CARS_TABLE"])
     if name == "get_cost_summary":
         return cost_summary()
     if name == "get_account_cost_summary":

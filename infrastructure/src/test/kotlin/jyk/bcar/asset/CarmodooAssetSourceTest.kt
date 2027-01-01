@@ -119,6 +119,8 @@ class CarmodooAssetSourceTest {
 
         assertEquals(listOf(site.origin.resolve("/car/carView.html?m_no=33")), requested)
         assertEquals(site.sourceKey, collected.sourceKey)
+        assertEquals(site.sourceKey, collected.optionEvidence?.source)
+        assertEquals(1, collected.optionEvidence?.checked)
         assertEquals("2019-03", collected.modelYear)
         assertEquals(listOf(photo, rear), collected.images)
         assertEquals(report, collected.carCheckSrc)
@@ -323,7 +325,8 @@ class CarmodooAssetSourceTest {
         }
         return detail.replace(
             """<div class="carContTop"><ul><li><span class="tit">차량번호</span><span class="txt">12가1234</span></li></ul></div>""",
-            """<div class="right"><div><div class="carContTop"><ul>$rows</ul></div></div></div>""",
+            """<div class="right"><div><div class="carContTop"><ul>$rows</ul></div></div></div>
+            <table class="detail_category"><tr><td><img src="/checkbox_checked.gif"><span>열선</span></td></tr></table>""",
         )
     }
 }

@@ -137,7 +137,12 @@ class CarmodooAssetSource internal constructor(
         if (report == null && detail.carCheckSrc.isNotBlank()) return diagnostics.miss(DetailMiss.INVALID_REPORT_URL)
         if (report != null && assets.inspectionReportUrl == null) diagnostics.jmeLinks++
         diagnostics.found++
-        return detail.copy(images = photos, carCheckSrc = report.orEmpty(), sourceKey = site.sourceKey)
+        return detail.copy(
+            images = photos,
+            carCheckSrc = report.orEmpty(),
+            sourceKey = site.sourceKey,
+            optionEvidence = detail.optionEvidence?.copy(source = site.sourceKey),
+        )
     }
 
     // Keep this listing link as metadata only. The archive has its own provider and document checks.

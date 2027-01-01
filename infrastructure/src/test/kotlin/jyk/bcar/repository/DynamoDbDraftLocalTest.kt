@@ -4,6 +4,7 @@ import jyk.bcar.automation.job.CollectDraftJob
 import jyk.bcar.configuration.DynamoDbProperties
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
+import jyk.bcar.domain.OptionEvidence
 import jyk.bcar.domain.UploadStatus
 import jyk.bcar.port.DraftCarSource
 import kotlinx.coroutines.runBlocking
@@ -98,17 +99,18 @@ class DynamoDbDraftLocalTest {
         val now = Instant.parse("2026-12-19T06:00:00Z")
         val refreshed = detail.copy(
             options = listOf("내비게이션", "후방 카메라"),
+            optionEvidence = OptionEvidence("carmodoo:mirror", 2, 4),
             disclosureCheckedAt = now,
             hasSeizure = null,
             hasMortgage = true,
         )
-        val observed = refreshed.copy(images = emptyList(), carCheckSrc = "", sellingDealer = "미러")
+        val observed = refreshed.copy(sourceKey = "carmodoo:mirror", images = emptyList(), carCheckSrc = "", sellingDealer = "미러")
         assertEquals(false, repository.refreshDisclosures(saved.copy(detailPageNum = "changed"), observed))
         assertEquals(true, repository.refreshDisclosures(saved, observed))
         assertEquals(false, repository.refreshDisclosures(saved, observed))
         val current = saved.copy(detail = refreshed)
         assertEquals(current, repository.findAll().single())
-        val cleared = refreshed.copy(options = emptyList(), hasSeizure = false, hasMortgage = null)
+        val cleared = refreshed.copy(optionEvidence = null, options = emptyList(), hasSeizure = false, hasMortgage = null)
         assertEquals(true, repository.refreshDisclosures(current, cleared))
         assertEquals(saved.copy(detail = cleared), repository.findAll().single())
         repository.saveAll(listOf(saved.copy(isActive = false)))

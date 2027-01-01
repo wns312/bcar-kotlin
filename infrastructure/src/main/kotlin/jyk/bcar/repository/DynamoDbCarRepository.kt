@@ -14,6 +14,7 @@ import jyk.bcar.configuration.DynamoDbProperties
 import jyk.bcar.domain.Car
 import jyk.bcar.domain.CarDetail
 import jyk.bcar.domain.CategoryTree
+import jyk.bcar.domain.OptionEvidence
 import jyk.bcar.domain.UploadStatus
 import jyk.bcar.domain.withDealerMatch
 import kotlinx.coroutines.Dispatchers
@@ -124,6 +125,12 @@ class DynamoDbCarRepository(
         )
         val set = mutableListOf("#d.disclosureCheckedAt = :checked", "#d.#options = :options")
         val remove = mutableListOf<String>()
+        if (observed.optionEvidence != null) {
+            set += "#d.optionEvidence = :evidence"
+            values[":evidence"] = evidenceItem(requireNotNull(observed.optionEvidence))
+        } else if (old.optionEvidence != null) {
+            remove += "#d.optionEvidence"
+        }
         // A different mirror may have supplied the photos. Keep their source and the original trade fields.
         val dealer = observed.ownDealer
         if (dealer != null && old.withDealerMatch(car, dealer).ownDealer != null) {
@@ -363,6 +370,10 @@ internal fun itemToCar(item: Map<String, AttributeValue>): Car =
         paid = item["paid"]?.bool() ?: false,
     )
 
+private fun evidenceItem(evidence: OptionEvidence): AttributeValue = AttributeValue.fromM(
+    mapOf("source" to s(evidence.source), "checked" to n(evidence.checked), "unchecked" to n(evidence.unchecked)),
+)
+
 private fun detailToItem(detail: CarDetail): Map<String, AttributeValue> = buildMap {
     put("category", s(detail.category))
     put("displacement", n(detail.displacement))
@@ -378,6 +389,7 @@ private fun detailToItem(detail: CarDetail): Map<String, AttributeValue> = build
     detail.hasSeizure?.let { put("hasSeizure", AttributeValue.fromBool(it)) }
     detail.hasMortgage?.let { put("hasMortgage", AttributeValue.fromBool(it)) }
     if (detail.options.isNotEmpty() || detail.disclosureCheckedAt != null) put("options", AttributeValue.fromL(detail.options.map(::s)))
+    detail.optionEvidence?.let { put("optionEvidence", evidenceItem(it)) }
     detail.disclosureCheckedAt?.let { put("disclosureCheckedAt", s(it.toString())) }
     put("carCheckSrc", s(detail.carCheckSrc))
     put("images", AttributeValue.fromL(detail.images.map(::s)))
@@ -403,6 +415,7 @@ private fun itemToDetail(item: Map<String, AttributeValue>): CarDetail =
         hasSeizure = item["hasSeizure"]?.bool(),
         hasMortgage = item["hasMortgage"]?.bool(),
         options = item["options"]?.l()?.map { it.s() }.orEmpty(),
+        optionEvidence = item["optionEvidence"]?.m()?.let { OptionEvidence(it.str("source"), it.int("checked"), it.int("unchecked")) },
         disclosureCheckedAt = item["disclosureCheckedAt"]?.s()?.let(Instant::parse),
         carCheckSrc = item.str("carCheckSrc"),
         images = item.getValue("images").l().map { it.s() },

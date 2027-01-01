@@ -3,6 +3,7 @@ package jyk.bcar.automation.job.act.sources.detail
 import jyk.bcar.automation.job.act.JobAct
 import jyk.bcar.automation.job.act.sources.CharSet
 import jyk.bcar.domain.CarDetail
+import jyk.bcar.domain.OptionEvidence
 import jyk.bcar.port.TakeoverListing
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -65,6 +66,7 @@ class DetailExtractor(
         val images = extractImages(detailBox)
         val carCheckSrc = extractCarCheckSrc(detailBox)
 
+        val (options, evidence) = extractOptions(detailBox)
         return CarDetail(
             category = topValues.category,
             displacement = parseNumeric(topValues.displacement, "cc"),
@@ -83,7 +85,8 @@ class DetailExtractor(
             images = images,
             tradeType = tradeType,
             sellingDealer = sellingDealer,
-            options = extractOptions(detailBox),
+            options = options,
+            optionEvidence = evidence,
             disclosureCheckedAt = Instant.now(),
         )
     }
@@ -173,22 +176,30 @@ class DetailExtractor(
         }
 
     // The same table lists every available option. Only the checked icon indicates selection.
-    private fun extractOptions(box: Element): List<String> {
-        val table = box.select("table.detail_category").singleOrNull() ?: return emptyList()
+    private fun extractOptions(box: Element): Pair<List<String>, OptionEvidence?> {
+        val unknown = emptyList<String>() to null
+        var unchecked = 0
+        var checked = 0
+        val table = box.select("table.detail_category").singleOrNull() ?: return unknown
         val options = linkedSetOf<String>()
         for (image in table.select("td img")) {
             val icon = image.attr("src").substringBefore('?').substringAfterLast('/')
-            if (icon == "checkbox_nochecked.gif") continue
-            if (icon != "checkbox_checked.gif") return emptyList()
+            if (icon == "checkbox_nochecked.gif") {
+                unchecked++
+                continue
+            }
+            if (icon != "checkbox_checked.gif") return unknown
+            checked++
             val label = image
                 .nextElementSibling()
                 ?.takeIf { it.normalName() == "span" }
                 ?.text()
                 ?.trim()
-            if (label.isNullOrEmpty() || label.length > 80) return emptyList()
+            if (label.isNullOrEmpty() || label.length > 80) return unknown
             options.add(label)
         }
-        return options.toList()
+        if (checked + unchecked == 0) return unknown
+        return options.toList() to OptionEvidence("thebestcar", checked, unchecked)
     }
 
     private fun extractImages(detailBox: Element): List<String> {
