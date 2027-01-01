@@ -20,7 +20,7 @@
 | `get_batch_logs` | 작업 ID로 시도별 처리량과 오류 유형을 조회한다. 실패 시 `matched_markers`에 탐지한 고정 문구를 표시하고 `error_sample`에 읽은 범위에서 일치한 마지막 12개 행의 발췌를 담는다. 최근 최대 3개 로그 스트림을 각 4페이지까지 읽는다. `truncated`가 참이면 일부 결과다. |
 | `get_batch_error_logs` | `FAILED` 작업의 ID 하나로 CloudWatch 오류 원문 일부를 조회한다. 로그 그룹과 스트림은 서버가 작업 정보에서 선택한다. |
 | `get_collection_stats` | 최근 성공한 목록 수집 건수와 그 작업 생성 이후 상세 수집 구간별 마지막 성공 실행의 처리량, 잔여, 중단 사유. |
-| `get_vehicle_option_trace` | operators 전용. 공개 상세의 `listing_id` 한 건으로 수집 근거·저장 목록·공개 목록을 비교한다. |
+| `get_vehicle_option_trace` | operators 또는 option-readers. 공개 상세의 `listing_id` 한 건으로 수집 근거·저장 목록·공개 목록을 비교한다. |
 | `get_geo_status` | 자동 갱신 및 승인 반영의 최신 상태와 최근 24시간 내 게시기 로그의 단계별 건수, 마지막으로 0대가 된 시각. 실시간 고객 화면 응답과 별도로 확인한다. |
 | `run_batch` | 운영자 전용. `confirm=collect-draft`와 새 소문자 UUID `request_id`가 필요하다. 목록만 1회 수집하고 작업 ID를 돌려준다. |
 
@@ -44,7 +44,11 @@
 
 정기 실행 50분 전부터 15분 후까지와 파이프라인 실행 중에는 제출을 막는다. MCP 요청 간에는 DynamoDB 조건부 쓰기로 15분 동안 중복 제출을 차단한다. 같은 요청은 최소 24시간 동안 이전 작업 ID를 반환한다. 제출 응답이 끊기면 같은 ID로 조회하고 최근 배치 상태부터 확인한다. 다른 시스템이 직접 제출한 작업과의 동시성까지 잠그지는 않는다.
 
-## 차량 옵션 대조 (1.4)
+## 차량 옵션 대조 (1.5)
+
+`option-readers`는 옵션 조회만 추가한다. GitHub Actions의 `BCAR read access`에서 main, scope=options로 본인의 `get_geo_status.access.principal_ref`와 대상 계정을 대조한 뒤 check, grant, revoke를 사용한다. 기존 운영자·비용 그룹을 변경하지 않는다. 그룹 소속을 실시간으로 확인하며 확인 실패 시 이 권한으로 조회할 수 없다.
+
+이 그룹의 `get_geo_status.first_car_options.listings`는 현재 홈페이지 첫차 추천 최대 6건에 같은 대조를 실행한다. 전용 도구가 아직 표시되지 않는 클라이언트에서도 공개 ID별 결과를 확인할 수 있다. 추천 구성이 바뀌면 표본도 바뀐다. 공개 ID 누락·중복이나 한도 초과, 개별 조회 실패를 확인하고 실패한 건은 미확인으로 남긴다. 외부에서 URL이나 목록을 지정할 수 없다.
 
 `get_vehicle_option_trace`에는 상세 주소의 `v`와 소문자 16진수 21자리만 입력한다. 고정된 차키캐치 도메인의 현재 공개 상세에서 등록번호와 제시신고번호를 읽고, 운영 차량 테이블에 한 번만 GetItem을 요청한다. 비활성·제시신고번호 불일치·페이지 이동·중복 필드·해석 불가 상황에서는 일치 판정을 내리지 않는다. 차량번호, 제시신고번호, 실제 옵션명과 HTML은 출력하거나 기록하지 않는다. 관리자·담당자용 에이전트 경로와 일반 조회 계정에는 제공하지 않는다.
 
@@ -68,7 +72,7 @@
 
 기존 클라이언트의 `get_geo_status`도 billing 사용자에게는 동일한 두 AWS 조회 함수를 호출해 `aws.cost`와 `aws.resources`를 함께 제공한다. 일별 값은 전용 도구에만 포함한다. `reported_usd`는 자료가 있는 날짜의 부분합이며 누락일이 있으면 월 합계 `total_usd`는 null이다. 두 그룹이 모두 있는 사용자에게만 `aws.account_cost`를 추가한다. 각 조회가 실패하면 해당 항목만 unavailable로 표시한다.
 
-권한 변경은 GitHub Actions의 `BCAR billing access`에서 main과 prod 환경을 사용한다. 본인이 인증한 `get_geo_status`의 `access.principal_ref`를 대조하고 대상과 승인 범위를 확인한 후 check, grant 또는 revoke를 선택한다. 이 참조값은 계정 식별용이며 인증 수단으로 사용할 수 없다. project 범위로 확인된 단일 사용자의 billing 소속을 변경한다. 전체 비용을 별도로 조회할 사용자에게만 account 범위로 billing-account 소속을 추가한다. project 권한을 회수할 때는 두 권한을 모두 회수한다. 배치 제출 권한은 포함되지 않는다. 토큰이나 비밀번호를 입력하지 않는다.
+권한 변경은 GitHub Actions의 `BCAR read access`에서 main과 prod 환경을 사용한다. 본인이 인증한 `get_geo_status`의 `access.principal_ref`를 대조하고 대상과 승인 범위를 확인한 후 check, grant 또는 revoke를 선택한다. 이 참조값은 계정 식별용이며 인증 수단으로 사용할 수 없다. project 범위로 확인된 단일 사용자의 billing 소속을 변경한다. 전체 비용을 별도로 조회할 사용자에게만 account 범위로 billing-account 소속을 추가한다. project 권한을 회수할 때는 두 권한을 모두 회수한다. 배치 제출 권한은 포함되지 않는다. 토큰이나 비밀번호를 입력하지 않는다.
 
 비용 조회는 전용 Lambda가 us-east-1 Cost Explorer를 호출한다. AWS에서 Cost Explorer와 Project 비용 할당 태그를 활성화하고 BCAR 태그 적용 범위를 검토한다. 기본 비용 조회는 배포 계정과 Project 태그를 모두 거른다. 공통비·미태깅 사용량은 빠지며, 태그 결과가 없다고 무비용인 것은 아니다. `project_tag_status`가 Inactive 또는 not_listed이면 태그 적용 여부를 점검한다. unknown은 설정 확인이 불가능한 경우다. 태그 설정을 변경하지 않는다. 청구 데이터는 지연되며 조회 시각은 원천의 최종 정산 시각이 아니다. 당일 최초 요청에만 두 달을 함께 조회한다. 캐시 작성 중에는 잠시 대기 후 재조회한다. 미완료 페이지나 다른 통화가 반환되면 집계를 거부한다. API 요청은 페이지당 과금될 수 있다.
 
@@ -76,7 +80,7 @@
 
 ## 배포와 확인
 
-`deploy/terraform/app`에서 기존 Terraform 경로로 관리한다. 운영에서만 `ops_mcp_enabled`를 켠다. 인증 없는 POST는 401이어야 하고 보호 리소스 메타데이터는 두 경로 모두 200이어야 한다. 조회 전용은 5개, billing만 추가하면 7개, operators만 추가하면 11개, billing과 operators가 함께 있으면 12개를 확인한다. billing과 billing-account가 있으면 계정별 비용 도구가 1개 추가된다. 테스트를 목적으로 운영 배치를 실행하지 않는다.
+`deploy/terraform/app`에서 기존 Terraform 경로로 관리한다. 운영에서만 `ops_mcp_enabled`를 켠다. 인증 없는 POST는 401이어야 하고 보호 리소스 메타데이터는 두 경로 모두 200이어야 한다. 기본 조회 전용은 5개, option-readers만 추가하면 6개, billing만 추가하면 7개, operators만 추가하면 11개, billing과 operators가 함께 있으면 12개를 확인한다. billing과 billing-account가 있으면 계정별 비용 도구가 1개 추가된다. 테스트를 목적으로 운영 배치를 실행하지 않는다.
 
 ```bash
 python3 -m unittest discover -s tools -p test_ops_mcp.py

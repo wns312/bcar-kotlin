@@ -32,7 +32,7 @@ OPERATOR_READS = {"get_vehicle_option_trace", "get_resource_status", "preview_dr
 BILLING_READS = {"get_cost_summary", "get_resource_status"}
 
 TOOLS = [
-    tool("get_vehicle_option_trace", "운영자 전용. 공개 차량 ID 한 건의 옵션 수집 근거와 저장·표시 일치 여부를 조회합니다. 실제 장착 여부는 별도 확인합니다.",
+    tool("get_vehicle_option_trace", "옵션 조회 권한 또는 운영자 전용. 공개 차량 ID 한 건의 옵션 수집 근거와 저장·표시 일치 여부를 조회합니다. 실제 장착 여부는 별도 확인합니다.",
          {"listing_id": {"type": "string", "pattern": option_trace.PUBLIC_ID}}, ["listing_id"]),
     tool("get_account_cost_summary", "별도 권한으로만 배포 계정 전체의 이번 달·지난달 AWS 비용을 조회합니다. 다른 프로젝트도 포함됩니다."),
     tool("get_cost_summary", "BCAR 프로젝트 태그 기준 이번 달과 지난달 UTC 일별·서비스별 AWS 비용. 청구 범위와 추정 여부, 누락 날짜를 확인하세요."),
@@ -50,7 +50,7 @@ TOOLS = [
     tool("get_batch_error_logs", "실패한 BCAR 배치의 최근 오류 로그 발췌. 시각·오류 원문 일부·코드 위치를 제공하고 민감한 값은 생략.",
          {"job_id": ID}, ["job_id"]),
     tool("get_collection_stats", "최근 성공한 목록 수집과 그 이후 상세 수집 구간별 처리량·잔여·중단 사유."),
-    tool("get_geo_status", "GEO 자동 갱신·승인 상태와 재고. 비용 조회 권한이 있으면 AWS 비용 및 운영 지표도 요약합니다."),
+    tool("get_geo_status", "GEO 자동 갱신·승인 상태와 재고. 옵션 조회 그룹은 첫차 추천 매물 최대 6대의 대조 결과도 받습니다. 비용 조회 권한이 있으면 AWS 비용 및 운영 지표도 요약합니다."),
     tool("run_batch", "사용자가 명시적으로 승인한 경우에만 운영 차량 목록 1회 수집. 매물을 변경하며 상세·업로드는 실행하지 않음. 재시도 시 같은 UUID 사용.",
          {"request_id": ID, "confirm": {"type": "string", "enum": ["collect-draft"]}}, ["request_id", "confirm"]),
 ]
@@ -82,7 +82,7 @@ AGENT_ROLES = {"POST /agent/mcp": "AGENT_ROLE_ID", "POST /staff-agent/mcp": "STA
 def overview(allowed, actor):
     # Older MCP clients cache the tool catalogue. Resolve both read permissions
     # from the same allowlist as tools/call. Never include financials for agents.
-    access = {"version": "1.4.0", "billing": "get_cost_summary" in allowed,
+    access = {"version": "1.5.0", "billing": "get_cost_summary" in allowed,
               "resources": "get_resource_status" in allowed}
     if actor:
         access["principal_ref"] = hashlib.sha256(("bcar-ops-v1/" + actor).encode()).hexdigest()
@@ -118,7 +118,21 @@ def overview(allowed, actor):
     return {**data, "access": access, "aws": aws}
 
 
-def rpc(message, operator, agent=False, billing=False, actor=None, account_view=False):
+def option_overview(allowed, actor):
+    # Only the dedicated group opts into extra reads on clients with a cached catalogue.
+    def picks():
+        try:
+            return option_trace.first_car_picks(operations.client("dynamodb"), os.environ["CARS_TABLE"])
+        except Exception as exc:
+            print("first car picks unavailable", type(exc).__name__)
+            return {"status": "unavailable"}
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(picks)
+        return {**overview(allowed, actor), "first_car_options": pending.result()}
+
+
+def rpc(message, operator, agent=False, billing=False, actor=None, account_view=False, option_reader=False):
     if not isinstance(message, dict):
         message = {}
     rid, method, params = message.get("id"), message.get("method"), message.get("params", {})
@@ -139,7 +153,7 @@ def rpc(message, operator, agent=False, billing=False, actor=None, account_view=
         version = params.get("protocolVersion")
         return send(result={"protocolVersion": version if version in VERSIONS else VERSIONS[0],
                             "capabilities": {"tools": {"listChanged": False}},
-                            "serverInfo": {"name": "bcar-ops", "version": "1.4.0"}})
+                            "serverInfo": {"name": "bcar-ops", "version": "1.5.0"}})
     if method == "ping":
         return send(result={})
     if method in ("resources/list", "resources/templates/list", "prompts/list"):
@@ -147,6 +161,8 @@ def rpc(message, operator, agent=False, billing=False, actor=None, account_view=
     names = AGENT_READS.copy()
     if not agent and operator:
         names.update(WRITES | OPERATOR_READS)
+    if not agent and option_reader:
+        names.add("get_vehicle_option_trace")
     if not agent and billing:
         names.update(BILLING_READS)
         if account_view:
@@ -164,7 +180,10 @@ def rpc(message, operator, agent=False, billing=False, actor=None, account_view=
         print(json.dumps({"action": name, "subject": actor, "request": args["request_id"],
                           "target": args.get("job_id")}))
     try:
-        data = overview(names, actor) if name == "get_geo_status" and not agent else operations.call(name, args)
+        if name == "get_geo_status" and not agent:
+            data = option_overview(names, actor) if option_reader else overview(names, actor)
+        else:
+            data = operations.call(name, args)
         if name in WRITES:
             print(json.dumps({"action": name, "request": args["request_id"], "job": data.get("job_id")}))
         print("tool", name, "ok")
@@ -223,7 +242,9 @@ def handler(event, context):
     method = message.get("method") if isinstance(message, dict) else None
     if not agent and method in ("tools/list", "tools/call"):
         params = message.get("params", {})
-        if method == "tools/list" or (isinstance(params, dict) and params.get("name") in BILLING_READS | {"get_geo_status", "get_account_cost_summary"}):
-            authorized = operations.billing_groups(claims)
+        live_reads = BILLING_READS | {"get_geo_status", "get_account_cost_summary", "get_vehicle_option_trace"}
+        if method == "tools/list" or (isinstance(params, dict) and params.get("name") in live_reads):
+            authorized = operations.read_groups(claims)
     return rpc(message, "operators" in groups, agent=agent, billing="billing" in authorized,
-               actor=claims.get("sub"), account_view="billing-account" in authorized)
+               actor=claims.get("sub"), option_reader="option-readers" in authorized,
+               account_view="billing-account" in authorized)

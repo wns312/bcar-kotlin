@@ -1,4 +1,5 @@
-"""Read one current public listing. Never expose the plate, dealer or option text."""
+"""Compare current public listings. Never expose the plate, dealer or option text."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from html import unescape
 from http.client import HTTPSConnection
@@ -14,10 +15,16 @@ PROJECTION = ("#active, #d.presentationNumber, #d.#options, #d.disclosureChecked
 
 
 def public_page(listing_id):
+    if not re.fullmatch(PUBLIC_ID, listing_id):
+        raise ValueError("Invalid public ID")
+    return _read(f"/cars/{listing_id}/")
+
+
+def _read(path):
     # A fixed origin, no redirects, no cookies, no caller-supplied URL or lookup key.
     conn = HTTPSConnection(HOST, timeout=4)
     try:
-        conn.request("GET", f"/cars/{listing_id}/", headers={"User-Agent": "BCAR-Ops-Option-Trace/1"})
+        conn.request("GET", path, headers={"User-Agent": "BCAR-Ops-Option-Trace/1"})
         response = conn.getresponse()
         if response.status != 200 or response.headers.get_content_type() != "text/html":
             return None
@@ -94,3 +101,21 @@ def compare(listing_id, db, table):
         result.update(option_source=source_kind(evidence["source"]["S"]), checked_icons=checked,
                       unchecked_icons=unchecked, all_icons_checked=unchecked == 0)
     return result
+
+
+def first_car_picks(db, table):
+    """Bound the compatibility view to the homepage first-car selection."""
+    home = _read("/") or ""
+    ids = re.findall(r'<article class="card" data-pick="first-car" data-car="(v[0-9a-f]{21})"', home)
+    if not 1 <= len(ids) <= 6 or len(set(ids)) != len(ids):
+        return {"status": "picks_unavailable"}
+
+    def one(listing_id):
+        try:
+            return compare(listing_id, db, table)
+        except Exception as exc:
+            print("option comparison unavailable", type(exc).__name__)
+            return {"status": "unavailable"}
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return {"listings": dict(zip(ids, pool.map(one, ids)))}

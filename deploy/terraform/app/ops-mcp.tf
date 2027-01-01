@@ -66,6 +66,12 @@ resource "aws_cognito_user_group" "operators" {
   name         = "operators"
 }
 
+resource "aws_cognito_user_group" "option_readers" {
+  count        = local.ops ? 1 : 0
+  user_pool_id = aws_cognito_user_pool.ops[0].id
+  name         = "option-readers"
+}
+
 resource "aws_cognito_resource_server" "ops" {
   count        = local.ops ? 1 : 0
   user_pool_id = aws_cognito_user_pool.ops[0].id

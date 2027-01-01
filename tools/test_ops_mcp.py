@@ -489,7 +489,7 @@ class OperationTests(unittest.TestCase):
 @patch.dict(os.environ, ENV, COST_FUNCTION="cost", BILLING_ACCOUNT="local", COST_PROJECT="bcar",
             CACHE_TABLE="cache", AGENT_FUNCTIONS='{"staff":"staff"}', CARS_TABLE="cars", ASSETS_TABLE="refs")
 class FinanceTests(unittest.TestCase):
-    @patch.object(operations, "billing_groups",return_value={"billing"})
+    @patch.object(operations, "read_groups",return_value={"billing"})
     @patch.object(operations, "call")
     def test_billing_separate_from_operators(self, call, groups):
         groups.return_value = set()
@@ -692,7 +692,7 @@ class OptionTraceTests(unittest.TestCase):
         return message("tools/call", name=self.tool, arguments={"listing_id": self.pid, **extra})
 
     @patch.object(operations, "client")
-    def test_operator_only_and_no_lookup_overrides(self, client):
+    def test_default_access_and_lookup_overrides_denied(self, client):
         self.assertIn("error", rpc(self.request()))
         for args in [{"listing_id": "../x"}, {"listing_id": "99가1234"}, {"url": "https://example.org"},
                      {"table": "other"}, {"listing_id": self.pid + "/"}]:
@@ -701,6 +701,71 @@ class OptionTraceTests(unittest.TestCase):
         spec = next(t for t in rpc(message("tools/list"), True)["result"]["tools"] if t["name"] == self.tool)
         self.assertTrue(spec["annotations"]["readOnlyHint"])
         client.assert_not_called()
+
+    @patch.dict(os.environ, OPS_POOL="pool")
+    @patch("option_trace.first_car_picks", return_value={"listings": {pid: {"status": "compared"}}})
+    @patch.object(operations, "client")
+    @patch.object(operations, "call", return_value={"status": "compared"})
+    def test_option_reader_has_one_extra_read_and_live_revocation(self, call, client, picks):
+        def send(payload):
+            request = event(payload)
+            request["requestContext"]["authorizer"]["jwt"]["claims"].update(
+                username="private", sub="subject", **{"cognito:groups": "[option-readers]"})
+            return json.loads(server.handler(request, None)["body"])
+
+        lookup = client.return_value.admin_list_groups_for_user
+        lookup.return_value = {"Groups": [{"GroupName": "option-readers"}]}
+        names = {t["name"] for t in send(message("tools/list"))["result"]["tools"]}
+        self.assertEqual(server.AGENT_READS | {self.tool}, names)
+        for other in server.WRITES | {"preview_draft", "get_resource_status", "get_cost_summary"}:
+            self.assertIn("error", send(message("tools/call", name=other)))
+        call.assert_not_called()
+        self.assertIn("result", send(self.request()))
+        geo = message("tools/call", name="get_geo_status")
+        result = send(geo)["result"]["structuredContent"]
+        self.assertEqual(picks.return_value, result["first_car_options"])
+        self.assertNotIn("aws", result)
+        lookup.return_value = {"Groups": [{"GroupName": "billing"}, {"GroupName": "billing-account"}]}
+        self.assertIn("error", send(self.request()))
+        self.assertNotIn("first_car_options", send(geo)["result"]["structuredContent"])
+        lookup.side_effect = RuntimeError("membership unknown")
+        self.assertIn("error", send(self.request()))
+        self.assertNotIn("first_car_options", send(geo)["result"]["structuredContent"])
+        picks.assert_called_once()
+
+    @patch("option_trace.first_car_picks")
+    def test_agents_never_receive_option_reads(self, picks):
+        def send(payload):
+            return json.loads(server.rpc(payload, True, agent=True, option_reader=True)["body"])
+        self.assertIn("error", send(self.request()))
+        with patch.object(operations, "call", return_value={}):
+            data = send(message("tools/call", name="get_geo_status"))["result"]["structuredContent"]
+        self.assertNotIn("first_car_options", data)
+        picks.assert_not_called()
+
+    @patch("option_trace.compare")
+    @patch("option_trace._read")
+    def test_homepage_bounded_validated_ids_and_individual_failure(self, read, compare):
+        import option_trace
+        ids = ["v" + str(i) * 21 for i in range(7)]
+        def page(keys):
+            return "".join(f'<article class="card" data-pick="first-car" data-car="{key}">' for key in keys)
+        for invalid in ([], ids, ids[:1] * 2, ["../nonpublic"]):
+            read.return_value = page(invalid)
+            self.assertEqual("picks_unavailable", option_trace.first_car_picks(None, "cars")["status"])
+        compare.assert_not_called()
+        def single(key, db, table):
+            if key == ids[0]:
+                raise RuntimeError("private")
+            return {"status": "compared"}
+        compare.side_effect = single
+        read.return_value = page(ids[:6])
+        listings = option_trace.first_car_picks(None, "cars")["listings"]
+        read.assert_called_with("/")
+        self.assertEqual(ids[:6], list(listings))
+        self.assertEqual({"status": "unavailable"}, listings[ids[0]])
+        self.assertEqual(5, sum(x["status"] == "compared" for x in listings.values()))
+        self.assertNotIn("private", str(listings))
 
     @patch("option_trace.public_page", return_value=html)
     @patch.object(operations, "client")
