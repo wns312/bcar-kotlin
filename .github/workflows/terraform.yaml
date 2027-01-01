@@ -20,7 +20,7 @@ on:
         options: [plan, apply]
         default: plan
       scope:
-        description: "Update only the operations MCP code and read policy, or plan all resources"
+        description: "Operations MCP and read access only, or all resources"
         type: choice
         options: [all, ops-mcp]
         default: all
@@ -94,7 +94,7 @@ jobs:
         run: |
           args=()
           if [[ "$SCOPE" == ops-mcp ]]; then
-            args+=('-target=aws_lambda_function.ops[0]' '-target=aws_iam_role_policy.ops[0]')
+            args+=('-target=aws_lambda_function.ops[0]' '-target=aws_iam_role_policy.ops[0]' '-target=aws_cognito_user_group.option_readers[0]')
           elif [[ "$SCOPE" != all && -n "$SCOPE" ]]; then
             exit 1
           fi
@@ -108,6 +108,8 @@ jobs:
             all(.resource_changes[]?;
               (.change.actions == ["no-op"]) or
               (.mode == "data" and .change.actions == ["read"]) or
+              (.address == "aws_cognito_user_group.option_readers[0]" and .change.actions == ["create"]
+                and .change.after.name == "option-readers" and .change.after.role_arn == null) or
               ((.address == "aws_lambda_function.ops[0]" or .address == "aws_iam_role_policy.ops[0]")
                 and .change.actions == ["update"]))
           '
