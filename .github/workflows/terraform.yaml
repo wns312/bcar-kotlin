@@ -19,6 +19,11 @@ on:
         type: choice
         options: [plan, apply]
         default: plan
+      scope:
+        description: "Update only the operations MCP code and read policy, or plan all resources"
+        type: choice
+        options: [all, ops-mcp]
+        default: all
 
 env:
   TF_IN_AUTOMATION: "true"
@@ -73,6 +78,7 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.13.1"
+          terraform_wrapper: false
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -81,7 +87,30 @@ jobs:
           aws-region: ${{ secrets.AWS_REGION }}
 
       - run: terraform init -backend-config=backend-${{ inputs.environment }}.hcl
-      - run: terraform plan -var-file=env/${{ inputs.environment }}.tfvars -lock-timeout=5m -no-color -out=tfplan
+      - name: Plan requested scope
+        env:
+          TARGET_ENV: ${{ inputs.environment }}
+          SCOPE: ${{ inputs.scope }}
+        run: |
+          args=()
+          if [[ "$SCOPE" == ops-mcp ]]; then
+            args+=('-target=aws_lambda_function.ops[0]' '-target=aws_iam_role_policy.ops[0]')
+          elif [[ "$SCOPE" != all && -n "$SCOPE" ]]; then
+            exit 1
+          fi
+          terraform plan -var-file="env/$TARGET_ENV.tfvars" -lock-timeout=5m -no-color -out=tfplan "${args[@]}"
+
+      # Targeting includes dependencies. Never apply changes to those in a scoped deployment.
+      - name: Reject unexpected MCP changes
+        if: inputs.scope == 'ops-mcp'
+        run: |
+          terraform show -json tfplan | jq -e '
+            all(.resource_changes[]?;
+              (.change.actions == ["no-op"]) or
+              (.mode == "data" and .change.actions == ["read"]) or
+              ((.address == "aws_lambda_function.ops[0]" or .address == "aws_iam_role_policy.ops[0]")
+                and .change.actions == ["update"]))
+          '
 
       - if: inputs.action == 'apply'
         run: terraform apply -lock-timeout=5m -no-color tfplan

@@ -7,6 +7,7 @@ import os
 import re
 
 import operations
+import option_trace
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 UUID = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
@@ -27,10 +28,12 @@ def tool(name, description, properties=None, required=None):
 
 
 WRITES = {"run_batch", "retry_failed_draft", "cancel_queued_draft"}
-OPERATOR_READS = {"get_resource_status", "preview_draft"}
+OPERATOR_READS = {"get_vehicle_option_trace", "get_resource_status", "preview_draft"}
 BILLING_READS = {"get_cost_summary", "get_resource_status"}
 
 TOOLS = [
+    tool("get_vehicle_option_trace", "운영자 전용. 공개 차량 ID 한 건의 옵션 수집 근거와 저장·표시 일치 여부를 조회합니다. 실제 장착 여부는 별도 확인합니다.",
+         {"listing_id": {"type": "string", "pattern": option_trace.PUBLIC_ID}}, ["listing_id"]),
     tool("get_account_cost_summary", "별도 권한으로만 배포 계정 전체의 이번 달·지난달 AWS 비용을 조회합니다. 다른 프로젝트도 포함됩니다."),
     tool("get_cost_summary", "BCAR 프로젝트 태그 기준 이번 달과 지난달 UTC 일별·서비스별 AWS 비용. 청구 범위와 추정 여부, 누락 날짜를 확인하세요."),
     tool("get_resource_status", "BCAR DynamoDB 용량·최근 24시간 사용량과 운영 Lambda 배포 상태."),
@@ -79,7 +82,7 @@ AGENT_ROLES = {"POST /agent/mcp": "AGENT_ROLE_ID", "POST /staff-agent/mcp": "STA
 def overview(allowed, actor):
     # Older MCP clients cache the tool catalogue. Resolve both read permissions
     # from the same allowlist as tools/call. Never include financials for agents.
-    access = {"version": "1.3.0", "billing": "get_cost_summary" in allowed,
+    access = {"version": "1.4.0", "billing": "get_cost_summary" in allowed,
               "resources": "get_resource_status" in allowed}
     if actor:
         access["principal_ref"] = hashlib.sha256(("bcar-ops-v1/" + actor).encode()).hexdigest()
@@ -136,7 +139,7 @@ def rpc(message, operator, agent=False, billing=False, actor=None, account_view=
         version = params.get("protocolVersion")
         return send(result={"protocolVersion": version if version in VERSIONS else VERSIONS[0],
                             "capabilities": {"tools": {"listChanged": False}},
-                            "serverInfo": {"name": "bcar-ops", "version": "1.3.0"}})
+                            "serverInfo": {"name": "bcar-ops", "version": "1.4.0"}})
     if method == "ping":
         return send(result={})
     if method in ("resources/list", "resources/templates/list", "prompts/list"):

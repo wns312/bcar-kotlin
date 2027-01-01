@@ -104,7 +104,7 @@ class ProtocolTests(unittest.TestCase):
     @patch.object(operations, "call")
     def test_readers_cannot_submit_and_no_batch_overrides(self, call):
         self.assertEqual(5, len(rpc(message("tools/list"))["result"]["tools"]))
-        self.assertEqual(10, len(rpc(message("tools/list"), True)["result"]["tools"]))
+        self.assertEqual(11, len(rpc(message("tools/list"), True)["result"]["tools"]))
         args = dict(request_id=ID, confirm="collect-draft")
         for admin, bad in [(False, args), (True, {}), (True, dict(args, command="other")),
                            (True, dict(args, confirm="sync-upload")), (True, dict(args, request_id="bad"))]:
@@ -678,3 +678,83 @@ class FinanceTests(unittest.TestCase):
             operations.cost_summary()
         self.assertEqual("linked_account",operations.call("get_account_cost_summary",{})["scope"])
         self.assertEqual(b'{"scope":"account"}',client.return_value.invoke.call_args.kwargs["Payload"])
+
+
+@patch.dict(os.environ, {**ENV, "CARS_TABLE": "cars"})
+class OptionTraceTests(unittest.TestCase):
+    pid = "v" + "b" * 21
+    tool = "get_vehicle_option_trace"
+    html = (f'<link rel="canonical" href="https://chakeycatch.com/cars/{pid}/">'
+            '<dt>자동차등록번호</dt><dd>99가1234</dd><dt>제시신고번호</dt><dd>12345</dd>'
+            '<div id="vehicle-options"><ul class="vehicle-options"><li>A &amp; B</li><li>열선</li></ul></div>')
+
+    def request(self, **extra):
+        return message("tools/call", name=self.tool, arguments={"listing_id": self.pid, **extra})
+
+    @patch.object(operations, "client")
+    def test_operator_only_and_no_lookup_overrides(self, client):
+        self.assertIn("error", rpc(self.request()))
+        for args in [{"listing_id": "../x"}, {"listing_id": "99가1234"}, {"url": "https://example.org"},
+                     {"table": "other"}, {"listing_id": self.pid + "/"}]:
+            self.assertIn("error", rpc(self.request(**args), True))
+        self.assertNotIn(self.tool, server.AGENT_READS | server.BILLING_READS)
+        spec = next(t for t in rpc(message("tools/list"), True)["result"]["tools"] if t["name"] == self.tool)
+        self.assertTrue(spec["annotations"]["readOnlyHint"])
+        client.assert_not_called()
+
+    @patch("option_trace.public_page", return_value=html)
+    @patch.object(operations, "client")
+    def test_same_filing_only_no_raw_fields_or_legacy_source_guess(self, client, page):
+        db = client.return_value
+        detail = {"presentationNumber": {"S": "12345"}, "sourceKey": {"S": "carmodoo:original"},
+                  "options": {"L": [{"S": "A & B"}, {"S": " 열선 "}, {"S": "열선"}]}}
+        item = {"isActive": {"BOOL": True}, "detail": {"M": detail}}
+        db.get_item.return_value = {"Item": item}
+
+        def read():
+            reply = rpc(self.request(), True)["result"]
+            self.assertFalse(reply["isError"])
+            for raw in ["99가1234", "12345", "A & B", "열선", "original", "mirror", "비공개"]:
+                self.assertNotIn(raw, json.dumps(reply, ensure_ascii=False))
+            return reply["structuredContent"]
+
+        result = read()
+        self.assertTrue(result["same_ordered_options"])
+        self.assertEqual("unknown", result["option_source"])
+        self.assertEqual("unknown", result["detail_source"])
+        self.assertEqual(3, result["stored_count"])
+        self.assertEqual(2, result["unique_count"])
+        req = db.get_item.call_args.kwargs
+        self.assertEqual("cars", req["TableName"])
+        self.assertEqual({"carNumber": {"S": "99가1234"}}, req["Key"])
+        self.assertNotIn("seller", req["ProjectionExpression"])
+        detail["optionEvidence"] = {"M": {"source": {"S": "thebestcar"}, "checked": {"N": "3"}, "unchecked": {"N": "0"}}}
+        detail["options"]["L"] = [{"S": "비공개"}]
+        result = read()
+        self.assertEqual("thebestcar", result["option_source"])
+        self.assertTrue(result["all_icons_checked"])
+        self.assertFalse(result["same_ordered_options"])
+        self.assertEqual((1, 2), (result["only_stored"], result["only_public"]))
+        detail["options"]["L"] = []
+        self.assertEqual({"status": "stored_options_unavailable"}, read())
+        detail["presentationNumber"] = {"S": "67890"}
+        self.assertEqual({"status": "current_listing_unconfirmed"}, read())
+        detail["presentationNumber"] = {"S": "12345"}
+        item["isActive"] = {"BOOL": False}
+        self.assertEqual({"status": "current_listing_unconfirmed"}, read())
+
+    @patch("option_trace.HTTPSConnection")
+    @patch.object(operations, "client")
+    def test_redirect_ambiguous_or_wrong_page_never_reads_dynamo(self, client, https):
+        response = https.return_value.getresponse.return_value
+        response.status = 302
+        self.assertEqual("public_detail_unavailable", rpc(self.request(), True)["result"]["structuredContent"]["status"])
+        https.assert_called_once_with("chakeycatch.com", timeout=4)
+        response.read.assert_not_called()
+        response.status = 200
+        response.headers.get_content_type.return_value = "text/html"
+        for page in (self.html * 2, self.html.replace(self.pid, "other"), self.html.replace("99가1234", "bad"),
+                     self.html.replace("12345", ""), self.html.replace("vehicle-options", "unknown")):
+            response.read.return_value = page.encode()
+            self.assertEqual("public_detail_unavailable", rpc(self.request(), True)["result"]["structuredContent"]["status"])
+        client.return_value.get_item.assert_not_called()
