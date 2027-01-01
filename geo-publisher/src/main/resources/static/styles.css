@@ -1705,6 +1705,24 @@ footer p span {
   background: #e9edf1;
 }
 
+.option-review {
+  margin: 0 0 12px;
+  padding: 16px;
+  background: #f4f7ff;
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.6;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.option-review strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--navy);
+}
+
 .vehicle-options {
   display: flex;
   flex-wrap: wrap;

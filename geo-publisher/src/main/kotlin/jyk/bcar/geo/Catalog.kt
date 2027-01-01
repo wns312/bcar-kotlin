@@ -51,6 +51,7 @@ internal data class ListingInput(
     val hasMortgage: Boolean? = null,
     val seller: Map<String, String> = emptyMap(),
     val sellingPriceManwon: Long? = null,
+    val optionReviewRequired: Boolean = false,
 )
 
 internal data class InspectionReportInput(
@@ -144,6 +145,7 @@ internal data class PublicListing(
     val hasMortgage: Boolean? = null,
     val seller: Map<String, String> = emptyMap(),
     val sellingPriceManwon: Long? = null,
+    val optionReviewRequired: Boolean = false,
 ) {
     val accidentStatus get() = InspectionStatus.from(inspectionArchive?.history?.accident)
     val simpleRepairStatus get() = InspectionStatus.from(inspectionArchive?.history?.simpleRepair)
@@ -285,6 +287,7 @@ internal class CatalogProjector(
             input.hasMortgage,
             input.seller,
             input.sellingPriceManwon,
+            input.optionReviewRequired,
         )
     }
 

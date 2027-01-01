@@ -82,7 +82,7 @@ AGENT_ROLES = {"POST /agent/mcp": "AGENT_ROLE_ID", "POST /staff-agent/mcp": "STA
 def overview(allowed, actor):
     # Older MCP clients cache the tool catalogue. Resolve both read permissions
     # from the same allowlist as tools/call. Never include financials for agents.
-    access = {"version": "1.5.0", "billing": "get_cost_summary" in allowed,
+    access = {"version": "1.5.1", "billing": "get_cost_summary" in allowed,
               "resources": "get_resource_status" in allowed}
     if actor:
         access["principal_ref"] = hashlib.sha256(("bcar-ops-v1/" + actor).encode()).hexdigest()
@@ -153,7 +153,7 @@ def rpc(message, operator, agent=False, billing=False, actor=None, account_view=
         version = params.get("protocolVersion")
         return send(result={"protocolVersion": version if version in VERSIONS else VERSIONS[0],
                             "capabilities": {"tools": {"listChanged": False}},
-                            "serverInfo": {"name": "bcar-ops", "version": "1.5.0"}})
+                            "serverInfo": {"name": "bcar-ops", "version": "1.5.1"}})
     if method == "ping":
         return send(result={})
     if method in ("resources/list", "resources/templates/list", "prompts/list"):

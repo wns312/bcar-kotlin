@@ -808,6 +808,23 @@ class OptionTraceTests(unittest.TestCase):
         item["isActive"] = {"BOOL": False}
         self.assertEqual({"status": "current_listing_unconfirmed"}, read())
 
+    @patch("option_trace.public_page")
+    @patch.object(operations, "client")
+    def test_pending_options_are_withheld_not_an_empty_source(self, client, page):
+        db = client.return_value
+        db.get_item.return_value = {"Item": {"isActive": {"BOOL": True}, "detail": {"M": {
+            "presentationNumber": {"S": "12345"}, "options": {"L": [{"S": "A"}]}
+        }}}}
+        page.return_value = self.html.replace(
+            '<ul class="vehicle-options"><li>A &amp; B</li><li>열선</li></ul>',
+            '<p class="option-review" data-option-review="pending"><strong>검수 필요</strong>안내</p>')
+        result = rpc(self.request(), True)["result"]["structuredContent"]
+        self.assertEqual("review_required", result["status"])
+        self.assertEqual((1, 0, None), (result["stored_count"], result["public_count"], result["same_ordered_options"]))
+        page.return_value += '<div id="vehicle-options"><ul class="vehicle-options"><li>A</li></ul></div>'
+        self.assertEqual("public_detail_unavailable", rpc(self.request(), True)["result"]["structuredContent"]["status"])
+        db.get_item.assert_called_once()
+
     @patch("option_trace.HTTPSConnection")
     @patch.object(operations, "client")
     def test_redirect_ambiguous_or_wrong_page_never_reads_dynamo(self, client, https):

@@ -215,7 +215,7 @@ def publish(
     client, bucket, site, *, photo_exclusions=None, previous=None, reused_paths=(),
     prefix=PREFIX, photo_routes=None, report_routes=None, before_switch=None, approval_review=None,
     approval_revision=None, listing_count=None, progress=None, derived_routes=(), derived_count=0, hot_paths=(),
-    after_switch=None, detail_index=None,
+    after_switch=None, detail_index=None, option_review_index=None,
 ):
     previous = previous if previous is not None else current_release(client, bucket, prefix=prefix)
     buckets = {}
@@ -297,6 +297,8 @@ def publish(
         if name in partition:
             entrypoints[name] = partition[name]
     pointer = {"version": 1, "routes": routes, "entrypoints": entrypoints}
+    if option_review_index is not None:
+        pointer["optionReviewIndex"] = option_review_index
     if detail_index is not None:
         pointer["detailIndex"] = detail_index
     if prefix == "geo-public/inventory":
