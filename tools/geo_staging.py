@@ -108,12 +108,17 @@ class StagingTest(unittest.TestCase):
         self.assertTrue(all(first[detail_path(pid)] == changed[detail_path(pid)] for pid in ids))
         self.assertEqual(first["reports/" + ids[0] + "/index.html"], changed["reports/" + ids[0] + "/index.html"])
         rows[0]["priceManwon"] += 1
+        rows[1]["optionReviewRequired"] = True
         rows.pop()
-        revised = build(1, changed_assets=True)
+        revised = build(2, changed_assets=True)
         self.assertNotIn(detail_path(ids[-1]), revised)
         self.assertNotIn(f"reports/{ids[-1]}/index.html", revised)
         self.assertNotEqual(changed[detail_path(ids[0])], revised[detail_path(ids[0])])
-        self.assertTrue(all(changed[detail_path(pid)] == revised[detail_path(pid)] for pid in ids[1:-1]))
+        self.assertTrue(all(changed[detail_path(pid)] == revised[detail_path(pid)] for pid in ids[2:-1]))
+        body = storage.objects[f"{prefix}/objects/{revised[detail_path(ids[1])]}"].decode()
+        self.assertIn('data-option-review="pending"', body)
+        self.assertEqual(not public, 'class="vehicle-options"' in body)
+        self.assertEqual(not public, '열선' in body)
         build(len(rows), changed_assets=True, cold=True)
 
     def test_private(self):

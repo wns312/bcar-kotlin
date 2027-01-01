@@ -40,12 +40,16 @@ def public_fields(page, listing_id):
     plates = re.findall(r"<dt>자동차등록번호</dt><dd>([^<]+)</dd>", page)
     filings = re.findall(r"<dt>제시신고번호</dt><dd>([^<]+)</dd>", page)
     lists = re.findall(r'<div id="vehicle-options"><ul class="vehicle-options">(.*?)</ul></div>', page, re.S)
-    if len(plates) != 1 or len(filings) != 1 or len(lists) != 1:
+    held = re.findall(r'<div id="vehicle-options"><p class="option-review" data-option-review="pending">'
+                      r'<strong>검수 필요</strong>[^<]+</p></div>', page)
+    if len(plates) != 1 or len(filings) != 1 or len(lists) + len(held) != 1 or page.count('id="vehicle-options"') != 1:
         return None
     if not re.fullmatch(r"(?:[가-힣]{2})?[0-9]{2,3}[가-힣][0-9]{4}", plates[0]):
         return None
     if not re.fullmatch(r"[0-9][0-9-]{2,31}", filings[0]):
         return None
+    if held:
+        return plates[0], filings[0], None
     items = re.findall(r"<li>([^<]+)</li>", lists[0])
     if not items or "".join(f"<li>{item}</li>" for item in items) != lists[0]:
         return None
@@ -79,9 +83,11 @@ def compare(listing_id, db, table):
     if not raw or not all(isinstance(v.get("S"), str) and v["S"].strip() for v in raw):
         return {"status": "stored_options_unavailable"}
     stored = list(dict.fromkeys(v["S"].strip() for v in raw))
+    withheld = published is None
+    published = published or []
     result = {
-        "status": "compared", "stored_count": len(raw), "unique_count": len(stored),
-        "public_count": len(published), "same_ordered_options": stored == published,
+        "status": "review_required" if withheld else "compared", "stored_count": len(raw), "unique_count": len(stored),
+        "public_count": len(published), "same_ordered_options": None if withheld else stored == published,
         "only_stored": len(set(stored) - set(published)),
         "only_public": len(set(published) - set(stored)),
         "option_source": "unknown", "detail_source": source_kind(detail.get("sourceKey", {}).get("S", "")),
